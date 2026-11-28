@@ -59,9 +59,19 @@ class KdeStatusNotifierTray:
             self.open_web_ui()
             return
 
+        import sys
         from pathlib import Path
 
-        icon_path = Path(__file__).resolve().parents[3] / "jarvis_icon.png"
+        meipass = getattr(sys, "_MEIPASS", None)
+        base_dir = (
+            Path(sys.executable).resolve().parent
+            if getattr(sys, "frozen", False)
+            else Path(__file__).resolve().parents[3]
+        )
+        icon_candidates = [base_dir / "jarvis_icon.png"]
+        if meipass:
+            icon_candidates.append(Path(meipass) / "jarvis_icon.png")
+        icon_path = next((p for p in icon_candidates if p.is_file()), icon_candidates[0])
         if icon_path.is_file():
             img = Image.open(icon_path).convert("RGBA").resize((64, 64))
         else:

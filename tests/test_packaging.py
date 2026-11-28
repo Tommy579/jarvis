@@ -142,6 +142,7 @@ def test_resolution_meipass_quand_binaire_gele(tmp_path, monkeypatch) -> None:
     import sys
 
     from jarvis_core.api.server import _resolve_base_root, _resolve_config_dir, _resolve_web_dist
+    from jarvis_core.resources import resolve_rust_binary
 
     exe_dir = tmp_path / "app"
     exe_dir.mkdir()
@@ -152,9 +153,13 @@ def test_resolution_meipass_quand_binaire_gele(tmp_path, monkeypatch) -> None:
     (meipass / "config").mkdir(parents=True)
     (meipass / "web" / "dist").mkdir(parents=True)
     (meipass / "web" / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+    rust_dll = meipass / "jarvis_rust_core.dll"
+    rust_dll.write_bytes(b"MZ")
 
     monkeypatch.delenv("JARVIS_APP_ROOT", raising=False)
     monkeypatch.delenv("JARVIS_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("JARVIS_WEB_DIST", raising=False)
+    monkeypatch.delenv("JARVIS_RUST_LIB", raising=False)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(fake_exe))
     monkeypatch.setattr(sys, "_MEIPASS", str(meipass), raising=False)
@@ -163,6 +168,7 @@ def test_resolution_meipass_quand_binaire_gele(tmp_path, monkeypatch) -> None:
     assert base == exe_dir.resolve()
     assert _resolve_config_dir(base) == (meipass / "config").resolve()
     assert _resolve_web_dist(base) == (meipass / "web" / "dist").resolve()
+    assert resolve_rust_binary(base) == rust_dll.resolve()
 
     # Si l'utilisateur depose config/ ou web/dist/ a cote de l'exe, ils sont prioritaires.
     (exe_dir / "config").mkdir()
@@ -170,6 +176,21 @@ def test_resolution_meipass_quand_binaire_gele(tmp_path, monkeypatch) -> None:
     (exe_dir / "web" / "dist" / "index.html").write_text("<html>override</html>", encoding="utf-8")
     assert _resolve_config_dir(base) == (exe_dir / "config").resolve()
     assert _resolve_web_dist(base) == (exe_dir / "web" / "dist").resolve()
+
+
+def test_resolution_rust_binary_en_mode_dev(tmp_path, monkeypatch) -> None:
+    """Hors mode gele, resolve_rust_binary trouve la bibliotheque dans src-rust/target/."""
+    from jarvis_core.resources import resolve_rust_binary
+
+    monkeypatch.delenv("JARVIS_RUST_LIB", raising=False)
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+
+    target_dir = tmp_path / "src-rust" / "target" / "x86_64-pc-windows-msvc" / "release"
+    target_dir.mkdir(parents=True)
+    dll_path = target_dir / "jarvis_rust_core.dll"
+    dll_path.write_bytes(b"MZ")
+
+    assert resolve_rust_binary(tmp_path) == dll_path.resolve()
 
 
 def test_specs_pyinstaller_embarquent_ressources_et_imports_caches() -> None:

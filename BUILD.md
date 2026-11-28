@@ -68,16 +68,16 @@ where cl        # doit trouver cl.exe
 Sans `cl.exe`, `pip install` échoue sur les paquets compilés et `cargo build` échoue avec
 `linker link.exe not found`.
 
-### Rust stable (optionnel — module `src-rust/`)
+### Rust stable (module `src-rust/`)
 
 - <https://rustup.rs/> puis `rustup default stable` et `rustup target add x86_64-pc-windows-msvc`.
-- Vérification : `cargo --version` et `cargo build --manifest-path src-rust\Cargo.toml`.
+- Vérification : `cargo --version` et `cargo build --release --manifest-path src-rust\Cargo.toml --target x86_64-pc-windows-msvc`.
 
-Le crate `jarvis_rust_core` est aujourd'hui une bibliothèque Rust pure (aucun binding
-Python) : le binaire fonctionne sans lui. Si le crate est compilé en bibliothèque partagée
-(`crate-type = ["cdylib"]` ou pyo3 → `jarvis_rust_core.dll`), `packaging/spec_common.py`
-la détecte dans `src-rust/target/{release,debug}/` et l'embarque automatiquement à côté de
-`jarvis.exe`. Aucune modification de spec n'est nécessaire.
+Le crate `jarvis_rust_core` est configuré en `crate-type = ["cdylib", "rlib"]` et produit
+`jarvis_rust_core.dll` sous Windows. `scripts/build_windows.ps1` le compile automatiquement
+avant l'étape PyInstaller (si `cargo` est disponible) et `packaging/spec_common.py` l'embarque
+dans le bundle ; `jarvis_core.resources.resolve_rust_binary()` le résout à l'exécution via
+`sys._MEIPASS` (mode gelé) ou `src-rust/target/` (mode dev).
 
 ### Optionnel
 
@@ -95,14 +95,15 @@ Depuis la racine du dépôt, dans PowerShell :
 powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
 ```
 
-Le script enchaîne 5 étapes :
+Le script enchaîne 6 étapes :
 
 1. dépendances Python + PyInstaller (`pip install -e packages\... pyinstaller`) ;
 2. `npm ci && npm run build` dans `web/` ;
-3. `python -m PyInstaller packaging\jarvis_core.spec --noconfirm --clean` ;
-4. assemblage de `dist\JARVIS\` : copie de `config\`, `web\dist\`, `.env.example`, icônes,
+3. `cargo build --release --manifest-path src-rust\Cargo.toml --target x86_64-pc-windows-msvc` ;
+4. `python -m PyInstaller packaging\jarvis_core.spec --noconfirm --clean` ;
+5. assemblage de `dist\JARVIS\` : copie de `config\`, `web\dist\`, `.env.example`, `jarvis_rust_core.dll`, icônes,
    README et génération de `JARVIS-debug.cmd` (lancement avec console visible) ;
-5. archive `dist\JARVIS-windows-x64.zip`.
+6. archive `dist\JARVIS-windows-x64.zip`.
 
 Options :
 
@@ -110,6 +111,8 @@ Options :
 |---|---|
 | `-SkipInstall` | ne réinstalle pas les dépendances Python (CI, venv déjà prêt) |
 | `-SkipFrontend` | réutilise `web\dist\` existant |
+| `-SkipRust` | ignore la compilation Cargo du module Rust |
+| `-RustTarget <triple>` | cible Cargo (par défaut `x86_64-pc-windows-msvc`) |
 | `-NoZip` | ne crée pas l'archive ZIP |
 
 Sortie attendue :
@@ -134,14 +137,20 @@ python -m PyInstaller jarvis.spec --noconfirm --clean
 
 ## 3. Résolution des chemins à l'exécution
 
+- La résolution est centralisée dans `jarvis_core.resources` (`resolve_base_root`,
+  `resolve_bundled_root`, `resolve_web_dist`, `resolve_config_dir`, `resolve_rust_binary`) et
+  utilisée par `jarvis_core.api.server`, `jarvis_core.cli`, `jarvis_core.doctor` et
+  `packaging/launcher.py`.
 - `packaging/launcher.py` calcule la racine applicative (`JARVIS_APP_ROOT`, sinon le dossier
   de l'exe), crée `.env` avec un `JARVIS_API_TOKEN` aléatoire, démarre uvicorn sur
   `127.0.0.1:8765` (ou un port libre), attend `/api/health` puis ouvre l'interface.
-- `jarvis_core.api.server` résout chaque ressource indépendamment : d'abord à côté de l'exe
-  (`config/`, `web/dist/` — modifiables sans rebuild), puis dans le bundle
-  (`sys._MEIPASS`) quand le binaire est gelé.
+- Chaque ressource est résolue avec priorité au dossier de l'exe (`config/`, `web/dist/` —
+  modifiables sans rebuild), puis repli sur `sys._MEIPASS` quand `getattr(sys, 'frozen', False)`
+  est actif (et vice-versa pour le binaire Rust `jarvis_rust_core.dll` extrait dans `_MEIPASS`).
+- En développement et en Docker, `getattr(sys, 'frozen', False)` vaut `False` et les chemins
+  relatifs du dépôt sont utilisés sans changement.
 - Surcharges utiles : `JARVIS_APP_ROOT`, `JARVIS_RESOURCE_ROOT`, `JARVIS_CONFIG_DIR`,
-  `JARVIS_DATA_DIR`, `JARVIS_ENV_PATH`, `JARVIS_PORT`.
+  `JARVIS_WEB_DIST`, `JARVIS_RUST_LIB`, `JARVIS_DATA_DIR`, `JARVIS_ENV_PATH`, `JARVIS_PORT`.
 
 ---
 

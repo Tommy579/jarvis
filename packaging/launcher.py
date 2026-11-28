@@ -21,6 +21,12 @@ from pathlib import Path
 
 def app_root() -> Path:
     """Repertoire de travail de l'application (a cote de l'exe, ou dossier du bundle)."""
+    try:
+        from jarvis_core.resources import resolve_base_root
+
+        return resolve_base_root()
+    except ImportError:
+        pass
     override = os.environ.get("JARVIS_APP_ROOT", "").strip()
     if override:
         return Path(override).expanduser().resolve()
@@ -31,6 +37,12 @@ def app_root() -> Path:
 
 def resource_root() -> Path:
     """Racine des ressources embarquees (web/dist, config) : bundle ou depot."""
+    try:
+        from jarvis_core.resources import resolve_resource_root
+
+        return resolve_resource_root(app_root())
+    except ImportError:
+        pass
     root = app_root()
     if (root / "web" / "dist" / "index.html").is_file():
         return root

@@ -115,10 +115,13 @@ EXCLUDES = (
     "tests",
 )
 
-# Module Rust (src-rust/) : s'il est compile en bibliotheque partagee (crate-type
-# ["cdylib"] / pyo3), PyInstaller doit le copier a cote du binaire. Le crate actuel est
-# une rlib pure, donc la liste reste vide tant qu'aucun .dll/.so/.pyd n'existe.
+# Module Rust (src-rust/) : compile en bibliotheque partagee (crate-type = ["cdylib", "rlib"]),
+# PyInstaller l'embarque dans le bundle (`sys._MEIPASS` / dossier du binaire).
 RUST_BINARY_GLOBS = (
+    "src-rust/target/*/release/jarvis_rust_core.dll",
+    "src-rust/target/*/release/jarvis_rust_core.pyd",
+    "src-rust/target/*/release/libjarvis_rust_core.so",
+    "src-rust/target/*/release/libjarvis_rust_core.dylib",
     "src-rust/target/release/jarvis_rust_core.dll",
     "src-rust/target/release/libjarvis_rust_core.so",
     "src-rust/target/release/libjarvis_rust_core.dylib",
@@ -166,7 +169,14 @@ def collect_datas(root: Path) -> list[tuple[str, str]]:
     if config_dir.is_dir():
         datas.append((str(config_dir), "config"))
 
-    for extra in (".env.example", "README.md", "CHANGELOG.md", "LICENSE"):
+    for extra in (
+        ".env.example",
+        "README.md",
+        "CHANGELOG.md",
+        "LICENSE",
+        "jarvis_icon.ico",
+        "jarvis_icon.png",
+    ):
         path = root / extra
         if path.is_file():
             datas.append((str(path), "."))
@@ -183,9 +193,12 @@ def collect_datas(root: Path) -> list[tuple[str, str]]:
 def collect_binaries(root: Path) -> list[tuple[str, str]]:
     """Bibliotheques natives du module Rust, si elles ont ete compilees."""
     binaries: list[tuple[str, str]] = []
+    seen_names: set[str] = set()
     for pattern in RUST_BINARY_GLOBS:
         for path in sorted(root.glob(pattern)):
-            binaries.append((str(path), "."))
+            if path.is_file() and path.name not in seen_names:
+                seen_names.add(path.name)
+                binaries.append((str(path), "."))
     return binaries
 
 

@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .backup import BackupError, backup_dir_for, check_database_integrity, latest_backup
+from .resources import resolve_web_dist
 
 STATUS_ORDER = {"ok": 0, "warn": 1, "fail": 2}
 LLM_KEY_ENV = ("OPENROUTER_API_KEY", "GEMINI_API_KEY", "OLLAMA_BASE_URL")
@@ -198,7 +199,7 @@ def collect_checks(
     checks.append(_data_permissions_check(data_path))
     checks.append(_backup_check(data_path))
 
-    ui_index = root / "web" / "dist" / "index.html"
+    ui_index = resolve_web_dist(root) / "index.html"
     if ui_index.is_file():
         checks.append(CheckResult("interface web", "ok", "web/dist compile."))
     else:

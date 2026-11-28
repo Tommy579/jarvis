@@ -16,7 +16,6 @@ import re
 import secrets
 import shutil
 import subprocess
-import sys
 import threading
 import time
 import uuid
@@ -128,6 +127,15 @@ from ..memory.schema import MemoryDatabase, utc_now_iso
 from ..memory.storage import MemoryStorage
 from ..notifications.policy import PolicyStore
 from ..onboarding.service import OnboardingService
+from ..resources import (
+    resolve_base_root as _resolve_base_root,
+)
+from ..resources import (
+    resolve_config_dir as _resolve_config_dir,
+)
+from ..resources import (
+    resolve_web_dist as _resolve_web_dist,
+)
 from ..runtime import JarvisRuntime, build_runtime
 from ..scheduler.briefings import agenda_from_events, build_evening_review, build_morning_briefing
 from ..scheduler.routines import RoutineScheduler
@@ -288,77 +296,6 @@ class CameraController:
         if not raw:
             return None
         return base64.b64encode(raw).decode("ascii")
-
-
-def _resolve_base_root() -> Path:
-    """Racine de l'application : dossier de l'exe (binaire gele) ou depot (source).
-
-    Permet a l'empaquetage PyInstaller de conserver `.env`, `config/` et `jarvis-data/`
-    a cote du binaire au lieu du dossier temporaire du bundle.
-    """
-    override = os.environ.get("JARVIS_APP_ROOT", "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parents[4]
-
-
-def _bundled_root() -> Path | None:
-    """Dossier temporaire du bundle PyInstaller (`sys._MEIPASS`), ou None hors binaire gele.
-
-    PyInstaller extrait `datas` dans ce dossier au demarrage : c'est la seule copie des
-    ressources (`web/dist`, `config/`) quand l'utilisateur lance l'exe depuis un dossier
-    ou ces fichiers n'ont pas ete copies a cote du binaire.
-    """
-    if not getattr(sys, "frozen", False):
-        return None
-    bundled = getattr(sys, "_MEIPASS", None)
-    return Path(bundled).resolve() if bundled else None
-
-
-def _candidate_roots(base_root: Path | None = None) -> list[Path]:
-    """Racines ou chercher les ressources : dossier de l'exe (modifiable) puis bundle."""
-    roots: list[Path] = []
-    for root in (base_root or _resolve_base_root(), _bundled_root()):
-        if root is not None and root not in roots:
-            roots.append(root)
-    return roots
-
-
-def _resolve_resource_root(base_root: Path | None = None) -> Path:
-    """Racine des ressources embarquees (web/dist, config) : bundle ou depot."""
-    override = os.environ.get("JARVIS_RESOURCE_ROOT", "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
-    roots = _candidate_roots(base_root)
-    for root in roots:
-        if (root / "web" / "dist" / "index.html").is_file() or (root / "config").is_dir():
-            return root
-    return roots[0]
-
-
-def _resolve_config_dir(base_root: Path | None = None) -> Path:
-    """Repertoire de configuration : JARVIS_CONFIG_DIR, a cote de l'exe, ou dans le bundle."""
-    override = os.environ.get("JARVIS_CONFIG_DIR", "").strip()
-    if override:
-        return Path(override).expanduser()
-    roots = _candidate_roots(base_root)
-    for root in roots:
-        candidate = root / "config"
-        if candidate.is_dir():
-            return candidate
-    return roots[0] / "config"
-
-
-def _resolve_web_dist(base_root: Path | None = None) -> Path:
-    """Repertoire du frontend compile (web/dist) : a cote de l'exe ou dans le bundle."""
-    roots = _candidate_roots(base_root)
-    for root in roots:
-        candidate = root / "web" / "dist"
-        if (candidate / "index.html").is_file():
-            return candidate
-    return roots[0] / "web" / "dist"
 
 
 class JarvisCoreState:

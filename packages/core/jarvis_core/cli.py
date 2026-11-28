@@ -10,7 +10,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-ROOT_DIR = Path(__file__).resolve().parents[3]
+from jarvis_core.resources import resolve_base_root, resolve_config_dir
+
+ROOT_DIR = resolve_base_root()
 if not os.environ.get("PYTEST_CURRENT_TEST"):
     load_dotenv(ROOT_DIR / ".env", override=False)
 for p in (
@@ -45,7 +47,7 @@ async def _run_chat_cmd(model: str) -> int:
     data_dir = Path(os.environ.get("JARVIS_DATA_DIR", str(ROOT_DIR / "jarvis-data"))).expanduser()
     try:
         runtime = build_runtime(
-            data_dir=data_dir, config_dir=ROOT_DIR / "config", allow_offline=False
+            data_dir=data_dir, config_dir=resolve_config_dir(ROOT_DIR), allow_offline=False
         )
     except RuntimeError as exc:
         print(f"Erreur : {exc}")
@@ -190,7 +192,9 @@ async def _run_notify_test_cmd(args: argparse.Namespace) -> int:
     from jarvis_core.runtime import build_runtime
 
     data_dir = Path(os.environ.get("JARVIS_DATA_DIR", str(ROOT_DIR / "jarvis-data"))).expanduser()
-    runtime = build_runtime(data_dir=data_dir, config_dir=ROOT_DIR / "config", allow_offline=True)
+    runtime = build_runtime(
+        data_dir=data_dir, config_dir=resolve_config_dir(ROOT_DIR), allow_offline=True
+    )
     msg = args.message or "Test de notification Jarvis"
     channel = args.channel
     sender = runtime.channels.get(channel)
