@@ -27,7 +27,9 @@ from pydantic import BaseModel, Field
 from .registry import ToolRegistry, ToolSpec
 
 
-def _clamp_pct(val: float, default: float = 50.0) -> float:
+def _clamp_pct(val: Any, default: float = 50.0) -> float:
+    """Ramene un pourcentage arbitraire (valeur absente ou invalide incluse) dans [4, 96]."""
+
     try:
         num = float(val)
     except (TypeError, ValueError):

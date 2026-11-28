@@ -34,6 +34,9 @@ make install-full   # ajoute les extras voice (faster-whisper, onnxruntime) et m
 Les dependances sont declarees dans les trois `pyproject.toml` du workspace : une installation
 neuve n'a besoin d'aucun autre fichier de dependances.
 
+Pour construire l'executable Windows (`dist\JARVIS\`) : voir `BUILD.md` (prerequis Python,
+Node, MSVC, Rust, puis `scripts\build_windows.ps1`).
+
 ## Configuration
 
 Creez un fichier `.env` a la racine (ou copiez `.env.example`) et renseignez au moins une cle LLM :

@@ -33,6 +33,7 @@ ENV/
 # App specific
 *.spec
 !packaging/*.spec
+!jarvis.spec
 *.bat
 *.bak
 *.exe

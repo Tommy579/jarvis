@@ -270,13 +270,17 @@ async def test_telegram_never_truncates_or_adds_suite_marker(tmp_path: Path) -> 
     wiki = MarkdownWiki(tmp_path / "wiki", auto_git=False)
     storage = MemoryStorage(tmp_path / "mem.db")
     engine = MemoryEngine(storage=storage, wiki=wiki)
-    tg_context = engine.assemble_context(query="Explique moi en detail", history=[], channel="telegram")
+    tg_context = engine.assemble_context(
+        query="Explique moi en detail", history=[], channel="telegram"
+    )
     tg_system_text = "\n".join(m.content for m in tg_context if m.role == Role.SYSTEM)
     assert "[suite]" not in tg_system_text.lower()
     assert "... [suite]" not in tg_system_text.lower()
 
     # 2. AgentLoop sur Telegram livre le texte complet (> 320 chars) et nettoie tout marqueur
-    long_body = " ".join(f"Phrase detaillee numero {i} avec explication complete." for i in range(1, 25))
+    long_body = " ".join(
+        f"Phrase detaillee numero {i} avec explication complete." for i in range(1, 25)
+    )
     llm_raw_reply = f"{long_body}\n\n... [suite]"
     captured_messages: list[list] = []
 
@@ -293,7 +297,9 @@ async def test_telegram_never_truncates_or_adds_suite_marker(tmp_path: Path) -> 
             captured_messages.append(list(messages))
             yield StreamDelta(
                 text=llm_raw_reply,
-                usage=Usage(model="mock-agent", provider="mock", tokens_in=10, tokens_out=100, cost_usd=0.0),
+                usage=Usage(
+                    model="mock-agent", provider="mock", tokens_in=10, tokens_out=100, cost_usd=0.0
+                ),
             )
 
     router = LLMRouter(

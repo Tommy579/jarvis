@@ -152,7 +152,12 @@ def main() -> int:
     os.environ.setdefault("JARVIS_API_TOKEN", token)
     os.environ.setdefault("JARVIS_HOST", "127.0.0.1")
     os.environ.setdefault("JARVIS_PORT", str(port))
-    os.environ["JARVIS_CONFIG_DIR"] = str(resources / "config")
+    # `config/` peut vivre a cote de l'exe (modifiable) ou dans le bundle : on ne force la
+    # variable que si le dossier existe reellement, sinon server.py applique sa resolution.
+    for candidate in (resources / "config", root / "config"):
+        if candidate.is_dir():
+            os.environ["JARVIS_CONFIG_DIR"] = str(candidate)
+            break
 
     print(f"racine={root} ressources={resources} port={port}")
 
