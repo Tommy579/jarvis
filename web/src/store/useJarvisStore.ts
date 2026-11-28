@@ -106,6 +106,100 @@ export interface JarvisStoreState {
   closeArtifact: () => void;
 }
 
+const ARTIFACT_STORAGE_KEY = "jarvis_active_artifact";
+const PROMPT_HISTORY_STORAGE_KEY = "jarvis_prompt_history";
+const MAX_PROMPT_HISTORY = 50;
+
+export function cleanUserPrompt(text: string): string {
+  return (text || "").replace(/^\[Workspace actif\s*:[^\]]*\]\s*/i, "").trim();
+}
+
+export function mergePromptHistory(older: string[], newer: string[]): string[] {
+  const dedup = (items: string[]): string[] => {
+    const res: string[] = [];
+    for (const raw of items) {
+      const clean = cleanUserPrompt(raw);
+      if (clean && res[res.length - 1] !== clean) {
+        res.push(clean);
+      }
+    }
+    return res;
+  };
+  const a = dedup(older);
+  const b = dedup(newer);
+  if (a.length === 0) return b.slice(-MAX_PROMPT_HISTORY);
+  if (b.length === 0) return a.slice(-MAX_PROMPT_HISTORY);
+  const maxOverlap = Math.min(a.length, b.length);
+  let overlap = 0;
+  for (let k = maxOverlap; k >= 1; k -= 1) {
+    let matches = true;
+    for (let i = 0; i < k; i += 1) {
+      if (a[a.length - k + i] !== b[i]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      overlap = k;
+      break;
+    }
+  }
+  return dedup([...a, ...b.slice(overlap)]).slice(-MAX_PROMPT_HISTORY);
+}
+
+export function extractUserPrompts(messages: ChatMessage[]): string[] {
+  const out: string[] = [];
+  for (const m of messages) {
+    if (m.role !== "user") continue;
+    const clean = cleanUserPrompt(m.content);
+    if (clean && out[out.length - 1] !== clean) {
+      out.push(clean);
+    }
+  }
+  return out.slice(-MAX_PROMPT_HISTORY);
+}
+
+export function readPromptHistory(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(PROMPT_HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return mergePromptHistory(
+      [],
+      parsed.filter((item): item is string => typeof item === "string")
+    );
+  } catch {
+    return [];
+  }
+}
+
+function persistPromptHistory(prompts: string[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      PROMPT_HISTORY_STORAGE_KEY,
+      JSON.stringify(prompts.slice(-MAX_PROMPT_HISTORY))
+    );
+  } catch {
+    // stockage indisponible
+  }
+}
+
+function persistActiveArtifact(artifact: VisualArtifactPayload | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (artifact) {
+      window.localStorage.setItem(ARTIFACT_STORAGE_KEY, JSON.stringify(artifact));
+    } else {
+      window.localStorage.removeItem(ARTIFACT_STORAGE_KEY);
+    }
+  } catch {
+    // stockage indisponible
+  }
+}
+
 const DEFAULT_SENSORS: SensorState[] = [
   { sensor: "screen", active: true, paused: false, detail: "Capture a la demande" },
   { sensor: "mic", active: false, paused: true, detail: "Micro en pause" },
@@ -297,7 +391,10 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
   },
   setAudioMetrics: (audio) => set({ audio }),
   setMicLevel: (micLevel) => set({ micLevel }),
-  setMessages: (messages) => set({ messages }),
+  setMessages: (messages) => {
+    persistPromptHistory(mergePromptHistory(readPromptHistory(), extractUserPrompts(messages)));
+    set({ messages });
+  },
   setApprovals: (approvals) => set({ approvals }),
   // Fusionne la liste serveur avec les entrees arrivees en WebSocket : un remplacement sec
   // faisait disparaitre toute approbation recue entre deux sondages (5 s).
@@ -392,6 +489,10 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
 
   appendUserMessage: (text, overwriteLast = false) =>
     set((prev) => {
+      const cleanPrompt = cleanUserPrompt(text);
+      if (cleanPrompt) {
+        persistPromptHistory(mergePromptHistory(readPromptHistory(), [cleanPrompt]));
+      }
       const newMsg: ChatMessage = {
         id: `user_${Date.now()}`,
         role: "user",
@@ -435,14 +536,16 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
 
   setError: (lastError) => set({ lastError }),
 
-  setActiveArtifact: (artifact) =>
+  setActiveArtifact: (artifact) => {
+    persistActiveArtifact(artifact);
     set({
       activeArtifact: artifact,
       artifactStepIndex: 0,
       artifactPlaying: Boolean(artifact?.auto_play),
       artifactMinimized: false,
       artifactViewMode: artifact?.mode ?? "3d",
-    }),
+    });
+  },
 
   setArtifactStepIndex: (index) =>
     set((prev) => {
@@ -454,13 +557,15 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
   setArtifactPlaying: (artifactPlaying) => set({ artifactPlaying }),
   setArtifactMinimized: (artifactMinimized) => set({ artifactMinimized }),
   setArtifactViewMode: (artifactViewMode) => set({ artifactViewMode }),
-  closeArtifact: () =>
+  closeArtifact: () => {
+    persistActiveArtifact(null);
     set({
       activeArtifact: null,
       artifactStepIndex: 0,
       artifactPlaying: false,
       artifactMinimized: false,
-    }),
+    });
+  },
 
   handleServerEvent: (event) => {
     switch (event.type) {
@@ -703,12 +808,23 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
       }
       case "visual.artifact": {
         const p = event.payload as VisualArtifactPayload;
+        persistActiveArtifact(p);
         set({
           activeArtifact: p,
           artifactStepIndex: 0,
           artifactPlaying: Boolean(p.auto_play),
           artifactMinimized: false,
           artifactViewMode: p.mode ?? "3d",
+        });
+        break;
+      }
+      case "visual.artifact.close": {
+        persistActiveArtifact(null);
+        set({
+          activeArtifact: null,
+          artifactStepIndex: 0,
+          artifactPlaying: false,
+          artifactMinimized: false,
         });
         break;
       }

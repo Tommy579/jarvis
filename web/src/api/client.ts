@@ -27,6 +27,7 @@ import type {
   SystemAutostartConfig,
   UpdateStatus,
   VersionInfo,
+  VisualArtifactPayload,
   VoiceProfilesConfig,
   VoiceVerifyResult,
   WikiPage,
@@ -101,6 +102,17 @@ export const apiClient = {
   getMessages: () => requestJson<ChatMessage[]>("/api/messages"),
   clearMessages: () =>
     requestJson<{ cleared: number }>("/api/messages/clear", {
+      method: "POST",
+    }),
+  getActiveVisualArtifact: () =>
+    requestJson<{ artifact: VisualArtifactPayload | null }>("/api/visual-artifact"),
+  closeVisualArtifact: (opts?: { keepalive?: boolean }) =>
+    requestJson<{ closed: boolean }>("/api/visual-artifact", {
+      method: "DELETE",
+      ...(opts?.keepalive ? { keepalive: true } : {}),
+    }),
+  openVisualArtifactWindow: () =>
+    requestJson<{ opened: boolean }>("/api/visual-artifact/window/open", {
       method: "POST",
     }),
   sendMessage: (text: string) =>

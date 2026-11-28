@@ -7,7 +7,14 @@ from typing import Any
 
 import pytest
 from jarvis_core.runtime import build_runtime
-from jarvis_core.tools.visual_artifact import PresentVisualArtifactArgs, VisualArtifactToolkit
+from jarvis_core.tools.visual_artifact import (
+    PresentVisualArtifactArgs,
+    VisualArtifactToolkit,
+    format_visual_artifact_telegram_steps,
+    render_visual_artifact_media,
+    render_visual_artifact_step_svg,
+    should_auto_close_visual_artifact,
+)
 from jarvis_shared.models import ToolCall
 from jarvis_shared.ws_protocol import ServerWsEvent
 from pydantic import TypeAdapter, ValidationError
@@ -196,3 +203,138 @@ def test_oversized_payload_is_rejected() -> None:
             elements=[{"id": f"e{i}", "label": "x"} for i in range(81)],
             steps=[{"title": "E", "spoken_text": "s"}],
         )
+
+
+@pytest.mark.asyncio
+async def test_should_auto_close_visual_artifact_on_topic_change() -> None:
+    emitted: list[tuple[str, dict[str, Any]]] = []
+    toolkit = VisualArtifactToolkit(on_ws_event=lambda ev, payload: emitted.append((ev, payload)))
+
+    await toolkit.present_visual_artifact(
+        title="Montage LED sur Raspberry Pi",
+        subtitle="GPIO 17 vers GND",
+        elements=[
+            {"id": "rpi", "kind": "board", "label": "Raspberry Pi"},
+            {"id": "led", "kind": "led", "label": "LED Rouge"},
+        ],
+        steps=[
+            {
+                "title": "Connexion",
+                "spoken_text": "Branche la LED sur la broche GPIO 17.",
+                "reveal_elements": ["rpi", "led"],
+            }
+        ],
+    )
+    assert toolkit.active_artifact is not None
+
+    assert (
+        should_auto_close_visual_artifact(
+            "Et sur quelle broche brancher la LED ?", toolkit.active_artifact
+        )
+        is False
+    )
+    assert (
+        should_auto_close_visual_artifact(
+            "Mets ma playlist sur Apple Music", toolkit.active_artifact
+        )
+        is True
+    )
+    assert (
+        should_auto_close_visual_artifact("Quel temps fait-il demain ?", toolkit.active_artifact)
+        is True
+    )
+    assert should_auto_close_visual_artifact("/clear", toolkit.active_artifact) is True
+
+    assert toolkit.close_active_artifact(reason="topic_change") is True
+    assert toolkit.active_artifact is None
+    assert emitted[-1] == ("visual.artifact.close", {"reason": "topic_change"})
+    # Deja fermee : aucun nouvel evenement emis
+    assert toolkit.close_active_artifact(reason="topic_change") is False
+    assert len(emitted) == 2
+
+
+@pytest.mark.asyncio
+async def test_telegram_visual_artifact_rendering_and_gateway_delivery() -> None:
+    from jarvis_core.channels.telegram import TelegramGateway
+
+    toolkit = VisualArtifactToolkit()
+    await toolkit.present_visual_artifact(
+        title="Montage LED sur Raspberry Pi",
+        subtitle="GPIO 17 vers GND",
+        elements=[
+            {"id": "rpi", "kind": "board", "label": "Raspberry Pi", "x": 28, "y": 50},
+            {
+                "id": "led",
+                "kind": "led",
+                "label": "LED Rouge",
+                "color": "#ef4444",
+                "x": 74,
+                "y": 50,
+            },
+            {
+                "id": "w1",
+                "kind": "wire",
+                "label": "GPIO 17",
+                "from_id": "rpi",
+                "to_id": "led",
+                "from_pin": "GPIO 17",
+                "to_pin": "Anode",
+            },
+        ],
+        steps=[
+            {
+                "title": "Placer la carte",
+                "spoken_text": "Repère la broche GPIO 17 sur le Raspberry Pi.",
+                "annotation": "Pin 11",
+                "reveal_elements": ["rpi"],
+                "highlight_elements": ["rpi"],
+            },
+            {
+                "title": "Relier la LED",
+                "spoken_text": "Connecte la LED Rouge à la broche GPIO 17.",
+                "reveal_elements": ["led", "w1"],
+                "highlight_elements": ["led"],
+                "active_connections": ["w1"],
+            },
+        ],
+    )
+    assert toolkit.active_artifact is not None
+
+    formatted = format_visual_artifact_telegram_steps(
+        toolkit.active_artifact, "Voici le montage demandé."
+    )
+    assert "Voici le montage demandé." in formatted
+    assert (
+        "1. Placer la carte : Repère la broche GPIO 17 sur le Raspberry Pi. [Pin 11]" in formatted
+    )
+    assert "2. Relier la LED : Connecte la LED Rouge à la broche GPIO 17." in formatted
+
+    svg = render_visual_artifact_step_svg(toolkit.active_artifact, 1)
+    assert "<svg" in svg
+    assert "Raspberry Pi" in svg
+    assert "LED Rouge" in svg
+
+    media = render_visual_artifact_media(toolkit.active_artifact)
+    assert media is not None
+    media_bytes, media_name, media_kind = media
+    assert len(media_bytes) > 100
+    assert media_kind in ("animation", "photo")
+    assert media_name in ("motion.mp4", "schema.png")
+
+    pending = [media]
+
+    async def _fake_on_text(_txt: str) -> str:
+        return formatted
+
+    gw = TelegramGateway(
+        bot_token="123456:ABCDEF_fake_token_1234567890",
+        allowed_chat_id=42,
+        on_text=_fake_on_text,
+        pop_visual_media=lambda: pending.pop(0) if pending else None,
+    )
+    res = await gw.handle_text(42, "Explique le montage LED", user_id=42)
+    assert res.authorized is True
+    assert res.media_bytes == media_bytes
+    assert res.media_filename == media_name
+    assert res.media_kind == media_kind
+    assert "1. Placer la carte" in res.reply_text

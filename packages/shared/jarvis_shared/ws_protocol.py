@@ -332,6 +332,15 @@ class VisualArtifactEvent(BaseModel):
     payload: VisualArtifactPayload
 
 
+class VisualArtifactClosePayload(BaseModel):
+    reason: str = "topic_change"
+
+
+class VisualArtifactCloseEvent(BaseModel):
+    type: Literal["visual.artifact.close"] = "visual.artifact.close"
+    payload: VisualArtifactClosePayload
+
+
 ServerWsEvent = Annotated[
     Union[
         StateEvent,
@@ -349,6 +358,7 @@ ServerWsEvent = Annotated[
         SubagentStatusEvent,
         SupervisorInterventionEvent,
         VisualArtifactEvent,
+        VisualArtifactCloseEvent,
     ],
     Field(discriminator="type"),
 ]

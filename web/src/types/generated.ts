@@ -289,6 +289,15 @@ export interface VisualArtifactEvent {
   payload: VisualArtifactPayload;
 }
 
+export interface VisualArtifactClosePayload {
+  reason: string;
+}
+
+export interface VisualArtifactCloseEvent {
+  type: "visual.artifact.close";
+  payload: VisualArtifactClosePayload;
+}
+
 export interface ToolCallRecord {
   id: string;
   name: string;
@@ -749,4 +758,4 @@ export interface BackupConfig {
 }
 
 export type ClientWsEvent = UserTextEvent | UserAudioEvent | ActionApproveEvent | AlertAckEvent | SettingsModelEvent | SensorsToggleEvent | UserInterruptEvent;
-export type ServerWsEvent = StateEvent | TranscriptPartialEvent | TranscriptFinalEvent | AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent | TtsChunkEvent | MicLevelEvent | ApprovalRequestEvent | AlertEvent | GoalUpdatedEvent | SubagentStatusEvent | SupervisorInterventionEvent | VisualArtifactEvent;
+export type ServerWsEvent = StateEvent | TranscriptPartialEvent | TranscriptFinalEvent | AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent | TtsChunkEvent | MicLevelEvent | ApprovalRequestEvent | AlertEvent | GoalUpdatedEvent | SubagentStatusEvent | SupervisorInterventionEvent | VisualArtifactEvent | VisualArtifactCloseEvent;

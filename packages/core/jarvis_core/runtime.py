@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
 import secrets as _secrets
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -28,7 +27,11 @@ from jarvis_core.agent.loop import AgentLoop
 from jarvis_core.agent.orchestrator import GoalManager, GoalToolkit
 from jarvis_core.attention.engine import AttentionDecision, AttentionEngine
 from jarvis_core.attention.presence import PresenceDetector
-from jarvis_core.channels.telegram import TelegramGateway, build_alert_keyboard
+from jarvis_core.channels.telegram import (
+    TelegramGateway,
+    build_alert_keyboard,
+    strip_telegram_continuation_markers,
+)
 from jarvis_core.llm.base import LLMProvider
 from jarvis_core.llm.catalog import ModelSelectionCatalog
 from jarvis_core.llm.gemini import GeminiProvider
@@ -189,6 +192,7 @@ class JarvisRuntime:
     goal_manager: GoalManager | None = None
     mcp_manager: MCPClientManager | None = None
     browser_toolkit: BrowserToolkit | None = None
+    visual_artifact_toolkit: VisualArtifactToolkit | None = None
     scheduler: Any = None
     action_token_secret: str = ""
 
@@ -202,7 +206,7 @@ UI_CHANNELS = frozenset({"sphere", "sphere_alert", "toast", "web", "desktop", "v
 
 
 def _strip_suite_marker(text: str) -> str:
-    return re.sub(r"\s*(?:\.\.\.\s*)?\[suite\]\s*$", "", text or "", flags=re.IGNORECASE).strip()
+    return strip_telegram_continuation_markers(text)
 
 
 def _format_alert_telegram_message(notif: NotificationRecord, decision: AttentionDecision) -> str:
@@ -429,7 +433,8 @@ def build_runtime(
     IntegrationToolkit().register_all(registry)
     DesktopA11yToolkit().register_all(registry)
     CLIAgentToolkit().register_all(registry)
-    VisualArtifactToolkit(on_ws_event=on_ws_event).register_all(registry)
+    visual_artifact_toolkit = VisualArtifactToolkit(on_ws_event=on_ws_event)
+    visual_artifact_toolkit.register_all(registry)
 
     mcp_manager = MCPClientManager(registry)
     mcp_manager.load_from_yaml(config_dir / "mcp.yaml")
@@ -550,5 +555,6 @@ def build_runtime(
         goal_manager=goal_manager,
         mcp_manager=mcp_manager,
         browser_toolkit=browser_toolkit,
+        visual_artifact_toolkit=visual_artifact_toolkit,
         action_token_secret=action_token_secret,
     )

@@ -23,8 +23,10 @@ from jarvis_shared.models import (
 )
 from pydantic import BaseModel, Field
 
+from jarvis_core.channels.telegram import strip_telegram_continuation_markers
 from jarvis_core.llm.base import BudgetExceededError, ProviderError
 from jarvis_core.llm.router import LLMRouter
+from jarvis_core.memory.engine import strip_telegram_suite_prompt_instructions
 from jarvis_core.tools.registry import (
     TOOL_USAGE_KEY,
     ToolRegistry,
@@ -414,11 +416,20 @@ class AgentLoop:
         )
         self.history.append(user_msg)
 
+        effective_channel = str(channel or (live_state or {}).get("channel") or "").strip().lower()
+        is_telegram = effective_channel.startswith("telegram")
+        effective_live_state = {"channel": channel, **(live_state or {})}
+
         require_trusted_provider = False
         # Assemblage du contexte sous budget de tokens (~6 000 tokens hors historique)
         if self.system_prompt_override is not None:
+            sys_prompt = (
+                strip_telegram_suite_prompt_instructions(self.system_prompt_override)
+                if is_telegram
+                else self.system_prompt_override
+            )
             context_messages = [
-                Message(role=Role.SYSTEM, content=self.system_prompt_override),
+                Message(role=Role.SYSTEM, content=sys_prompt),
                 *self.history,
             ]
         elif self.memory_engine is not None:
@@ -430,14 +441,20 @@ class AgentLoop:
             context_messages = self.memory_engine.assemble_context(
                 query=user_input,
                 history=self.history,
-                live_state=live_state or {"channel": channel},
+                live_state=effective_live_state,
                 provider_trusted=provider_trusted,
+                channel=channel,
             )
         else:
             from jarvis_core.memory.engine import DEFAULT_PERSONA_PROMPT
 
+            sys_prompt = (
+                strip_telegram_suite_prompt_instructions(DEFAULT_PERSONA_PROMPT)
+                if is_telegram
+                else DEFAULT_PERSONA_PROMPT
+            )
             context_messages = [
-                Message(role=Role.SYSTEM, content=DEFAULT_PERSONA_PROMPT),
+                Message(role=Role.SYSTEM, content=sys_prompt),
                 *self.history,
             ]
 
@@ -648,7 +665,9 @@ class AgentLoop:
 
                 if not turn_tool_calls:
                     await self._cancel_in_flight(in_flight_tool_tasks)
-                    if not preserve_full_output:
+                    if is_telegram:
+                        final_text = strip_telegram_continuation_markers(final_text)
+                    elif not preserve_full_output:
                         final_text = ensure_concise_response(final_text)
                     assistant_msg = Message(role=Role.ASSISTANT, content=final_text)
                     self.history.append(assistant_msg)
@@ -879,7 +898,9 @@ class AgentLoop:
                 )
             )
 
-        if not preserve_full_output:
+        if is_telegram:
+            final_text = strip_telegram_continuation_markers(final_text)
+        elif not preserve_full_output:
             final_text = ensure_concise_response(final_text)
         self._set_state(AgentState.IDLE)
         return AgentTurnResult(

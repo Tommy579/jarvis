@@ -1,4 +1,7 @@
+import { createElement, useRef, useState, type ChangeEvent } from "react";
+import { fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useSlashComposer } from "../lib/useSlashComposer";
 import {
   AudioEngine,
   BARGE_IN_BASE_THRESHOLD,
@@ -378,6 +381,13 @@ describe("useJarvisStore", () => {
     st.interruptSpeech();
     expect(useJarvisStore.getState().artifactPlaying).toBe(false);
 
+    useJarvisStore.getState().handleServerEvent({
+      type: "visual.artifact.close",
+      payload: { reason: "topic_change" },
+    });
+    expect(useJarvisStore.getState().activeArtifact).toBeNull();
+    expect(useJarvisStore.getState().artifactPlaying).toBe(false);
+
     useJarvisStore.getState().closeArtifact();
     expect(useJarvisStore.getState().activeArtifact).toBeNull();
   });
@@ -710,5 +720,55 @@ describe("AudioEngine helpers", () => {
     expect(useJarvisStore.getState().wakeWordThreshold).toBe(0.75);
     useJarvisStore.getState().setWakeWordThreshold(0.22);
     expect(useJarvisStore.getState().wakeWordThreshold).toBe(0.22);
+  });
+});
+
+function ComposerHarness() {
+  const [val, setVal] = useState("brouillon");
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+  const { resetSlashMenu, handleKeyDown } = useSlashComposer({
+    value: val,
+    setValue: setVal,
+    inputRef: ref,
+    onSubmitText: () => setVal(""),
+    onExecuteCommand: () => setVal(""),
+  });
+  return createElement("textarea", {
+    ref,
+    "aria-label": "Zone de texte test",
+    value: val,
+    onChange: (e: ChangeEvent<HTMLTextAreaElement>) => {
+      setVal(e.target.value);
+      resetSlashMenu();
+    },
+    onKeyDown: handleKeyDown,
+  });
+}
+
+describe("useSlashComposer rappel d'historique ArrowUp/ArrowDown", () => {
+  beforeEach(() => {
+    window.localStorage.removeItem("jarvis_prompt_history");
+    resetStore();
+  });
+
+  it("rappelle le dernier prompt sur ArrowUp puis revient au brouillon avec ArrowDown", () => {
+    useJarvisStore.getState().appendUserMessage("[Workspace actif : ~/proj]\nPremier prompt");
+    useJarvisStore.getState().appendUserMessage("Deuxième prompt");
+
+    const { getByLabelText } = render(createElement(ComposerHarness));
+    const textarea = getByLabelText("Zone de texte test") as HTMLTextAreaElement;
+    textarea.setSelectionRange(0, 0);
+
+    fireEvent.keyDown(textarea, { key: "ArrowUp" });
+    expect(textarea.value).toBe("Deuxième prompt");
+
+    fireEvent.keyDown(textarea, { key: "ArrowUp" });
+    expect(textarea.value).toBe("Premier prompt");
+
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    expect(textarea.value).toBe("Deuxième prompt");
+
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    expect(textarea.value).toBe("brouillon");
   });
 });

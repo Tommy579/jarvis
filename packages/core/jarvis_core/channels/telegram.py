@@ -19,6 +19,15 @@ _MAX_BLOCKED_ATTEMPTS = 500
 _TG_BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{16,}")
 
 
+_TELEGRAM_CONTINUATION_MARKER_RE = re.compile(
+    r"(?:"
+    r"(?:\.\.\.|…)\s*\[[^\]\n]{1,40}\]"
+    r"|\[\s*(?:(?:la\s+)?suite(?:\s+[^\]\n]{0,30}|\s*(?:\.\.\.|…))?|[àa]\s+suivre(?:\s*(?:\.\.\.|…))?|continu(?:ed?|ation)(?:\s*(?:\.\.\.|…))?|more(?:\s*(?:\.\.\.|…))?|\.{2,}|…)\s*\]"
+    r")",
+    flags=re.IGNORECASE,
+)
+
+
 def redact_telegram_secrets(text: str, bot_token: str = "") -> str:
     """Masque tout jeton Telegram (bot<id>:<secret>) avant journalisation."""
     cleaned = _TG_BOT_TOKEN_RE.sub("bot***", str(text or ""))
@@ -28,10 +37,66 @@ def redact_telegram_secrets(text: str, bot_token: str = "") -> str:
     return cleaned
 
 
-def _cap_telegram_text(text: str, limit: int = MAX_TELEGRAM_REPLY_CHARS) -> str:
-    if len(text) <= limit:
-        return text
-    return text[: max(1, limit - 1)] + "…"
+def strip_telegram_continuation_markers(text: str) -> str:
+    """Supprime '... [suite]' et tout marqueur de continuation entre crochets pour Telegram."""
+    cleaned = _TELEGRAM_CONTINUATION_MARKER_RE.sub("", text or "")
+    cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def split_telegram_text(text: str, limit: int = MAX_TELEGRAM_REPLY_CHARS) -> list[str]:
+    """Nettoie les marqueurs de continuation et découpe sans tronquer sous la limite Telegram."""
+    cleaned = strip_telegram_continuation_markers(text)
+    if not cleaned:
+        return []
+    chunk_limit = max(1, int(limit))
+    if len(cleaned) <= chunk_limit:
+        return [cleaned]
+
+    chunks: list[str] = []
+    remaining = cleaned
+    min_natural = max(1, chunk_limit // 3)
+    while remaining:
+        if len(remaining) <= chunk_limit:
+            chunks.append(remaining)
+            break
+        window = remaining[:chunk_limit]
+        cut = -1
+        for sep, keep_sep in (
+            ("\n\n", False),
+            ("\n", False),
+            (". ", True),
+            ("! ", True),
+            ("? ", True),
+            (" ", False),
+        ):
+            pos = window.rfind(sep)
+            if pos >= min_natural:
+                cut = pos + (1 if keep_sep else 0)
+                break
+        if cut <= 0:
+            for sep, keep_sep in (
+                ("\n\n", False),
+                ("\n", False),
+                (". ", True),
+                ("! ", True),
+                ("? ", True),
+                (" ", False),
+            ):
+                pos = window.rfind(sep)
+                if pos > 0:
+                    cut = pos + (1 if keep_sep else 0)
+                    break
+        if cut <= 0:
+            cut = chunk_limit
+        piece = remaining[:cut].rstrip()
+        if not piece:
+            piece = remaining[:chunk_limit]
+            cut = chunk_limit
+        chunks.append(piece)
+        remaining = remaining[cut:].lstrip()
+    return chunks
 
 
 @dataclass(slots=True)
@@ -40,6 +105,9 @@ class TelegramMessageResult:
     reply_text: str
     voice_ogg: bytes | None = None
     inline_keyboard: list[list[dict[str, str]]] | None = None
+    media_bytes: bytes | None = None
+    media_filename: str | None = None
+    media_kind: str | None = None
 
 
 def build_approval_keyboard(approval_id: str) -> list[list[dict[str, str]]]:
@@ -167,6 +235,7 @@ class TelegramGateway:
         on_command: Callable[[str, str], Awaitable[str]] | None = None,
         on_approval: Callable[[str, bool], Awaitable[str]] | None = None,
         on_alert_ack: Callable[[str, bool], Awaitable[str]] | None = None,
+        pop_visual_media: Callable[[], tuple[bytes, str, str] | None] | None = None,
     ) -> None:
         self.bot_token = bot_token or os.environ.get("TELEGRAM_BOT_TOKEN", "")
         raw_chat = (
@@ -181,6 +250,7 @@ class TelegramGateway:
         self.on_command = on_command
         self.on_approval = on_approval
         self.on_alert_ack = on_alert_ack
+        self.pop_visual_media = pop_visual_media
         self.blocked_attempts: list[int] = []
 
     def is_authorized(self, chat_id: int, user_id: int | None = None) -> bool:
@@ -220,7 +290,7 @@ class TelegramGateway:
                 ),
             )
         if self.on_command:
-            reply = await self.on_command(cmd, arg.strip())
+            reply = strip_telegram_continuation_markers(await self.on_command(cmd, arg.strip()))
             return TelegramMessageResult(authorized=True, reply_text=reply)
         if cmd in ("start", "help"):
             return TelegramMessageResult(
@@ -249,8 +319,15 @@ class TelegramGateway:
                 user_id=user_id,
             )
         if self.on_text:
-            reply = await self.on_text(stripped)
-            return TelegramMessageResult(authorized=True, reply_text=reply)
+            reply = strip_telegram_continuation_markers(await self.on_text(stripped))
+            visual = self.pop_visual_media() if self.pop_visual_media is not None else None
+            return TelegramMessageResult(
+                authorized=True,
+                reply_text=reply,
+                media_bytes=visual[0] if visual else None,
+                media_filename=visual[1] if visual else None,
+                media_kind=visual[2] if visual else None,
+            )
         return TelegramMessageResult(authorized=True, reply_text=f"Recu : {stripped}")
 
     async def handle_voice(
@@ -264,8 +341,14 @@ class TelegramGateway:
             )
         if self.on_voice:
             reply_text, ogg_bytes = await self.on_voice(audio_bytes)
+            visual = self.pop_visual_media() if self.pop_visual_media is not None else None
             return TelegramMessageResult(
-                authorized=True, reply_text=reply_text, voice_ogg=ogg_bytes
+                authorized=True,
+                reply_text=strip_telegram_continuation_markers(reply_text),
+                voice_ogg=ogg_bytes,
+                media_bytes=visual[0] if visual else None,
+                media_filename=visual[1] if visual else None,
+                media_kind=visual[2] if visual else None,
             )
         return TelegramMessageResult(authorized=True, reply_text="Message vocal recu.")
 
@@ -280,7 +363,9 @@ class TelegramGateway:
             )
         safe_caption = (caption or "").strip()[:MAX_CAPTION_CHARS]
         if self.on_photo:
-            reply = await self.on_photo(image_bytes, safe_caption)
+            reply = strip_telegram_continuation_markers(
+                await self.on_photo(image_bytes, safe_caption)
+            )
             return TelegramMessageResult(authorized=True, reply_text=reply)
         return TelegramMessageResult(
             authorized=True, reply_text="Photo transmise au module vision."
@@ -297,7 +382,9 @@ class TelegramGateway:
         if len(parts) == 3 and parts[0] == "approve" and parts[2] in ("yes", "no"):
             approved = parts[2] == "yes"
             if self.on_approval:
-                reply = await self.on_approval(parts[1], approved)
+                reply = strip_telegram_continuation_markers(
+                    await self.on_approval(parts[1], approved)
+                )
                 return TelegramMessageResult(authorized=True, reply_text=reply)
             return TelegramMessageResult(
                 authorized=True,
@@ -306,7 +393,9 @@ class TelegramGateway:
         if len(parts) == 2 and parts[0] in ("ack", "noisy"):
             too_noisy = parts[0] == "noisy"
             if self.on_alert_ack:
-                reply = await self.on_alert_ack(parts[1], too_noisy)
+                reply = strip_telegram_continuation_markers(
+                    await self.on_alert_ack(parts[1], too_noisy)
+                )
                 return TelegramMessageResult(authorized=True, reply_text=reply)
             return TelegramMessageResult(
                 authorized=True, reply_text=f"Alerte {parts[1]} acquittee."
@@ -356,6 +445,40 @@ class TelegramGateway:
                 ]
             )
 
+        async def _answer_split(
+            message: Message,
+            text: str,
+            markup: InlineKeyboardMarkup | None = None,
+        ) -> None:
+            chunks = split_telegram_text(text)
+            for idx, chunk in enumerate(chunks):
+                chunk_markup = markup if idx == len(chunks) - 1 else None
+                await message.answer(chunk, parse_mode=None, reply_markup=chunk_markup)
+
+        async def _send_visual_media(message: Message, res: TelegramMessageResult) -> None:
+            if not res.media_bytes:
+                return
+            try:
+                if res.media_kind == "animation":
+                    await message.answer_animation(
+                        BufferedInputFile(
+                            res.media_bytes, filename=res.media_filename or "motion.mp4"
+                        ),
+                        parse_mode=None,
+                    )
+                else:
+                    await message.answer_photo(
+                        BufferedInputFile(
+                            res.media_bytes, filename=res.media_filename or "schema.png"
+                        ),
+                        parse_mode=None,
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Echec envoi media visuel Telegram: %s",
+                    redact_telegram_secrets(str(exc), self.bot_token),
+                )
+
         @dp.message(F.text)
         async def _on_text(message: Message) -> None:
             sender_id = getattr(message.from_user, "id", None)
@@ -367,24 +490,30 @@ class TelegramGateway:
             )
             clean_text = text[6:].strip() if text.lower().startswith("/vocal") else text
             res = await self.handle_text(message.chat.id, clean_text, user_id=sender_id)
-            if res.authorized and res.reply_text:
+            clean_reply = strip_telegram_continuation_markers(res.reply_text)
+            if res.authorized and clean_reply:
+                await _send_visual_media(message, res)
+                markup = _to_markup(res.inline_keyboard)
                 if wants_voice or res.voice_ogg:
                     voice_bytes = res.voice_ogg or await asyncio.to_thread(
-                        self.synthesize_voice, res.reply_text
+                        self.synthesize_voice, clean_reply
                     )
                     if voice_bytes:
-                        await message.answer_voice(
-                            BufferedInputFile(voice_bytes, filename="jarvis.mp3"),
-                            caption=_cap_telegram_text(res.reply_text, 1024),
-                            parse_mode=None,
-                            reply_markup=_to_markup(res.inline_keyboard),
-                        )
+                        if len(clean_reply) <= MAX_CAPTION_CHARS:
+                            await message.answer_voice(
+                                BufferedInputFile(voice_bytes, filename="jarvis.mp3"),
+                                caption=clean_reply,
+                                parse_mode=None,
+                                reply_markup=markup,
+                            )
+                        else:
+                            await message.answer_voice(
+                                BufferedInputFile(voice_bytes, filename="jarvis.mp3"),
+                                parse_mode=None,
+                            )
+                            await _answer_split(message, clean_reply, markup=markup)
                         return
-                await message.answer(
-                    _cap_telegram_text(res.reply_text),
-                    parse_mode=None,
-                    reply_markup=_to_markup(res.inline_keyboard),
-                )
+                await _answer_split(message, clean_reply, markup=markup)
 
         @dp.message(F.voice | F.audio)
         async def _on_voice(message: Message) -> None:
@@ -408,23 +537,29 @@ class TelegramGateway:
                     )
                     return
                 res = await self.handle_voice(message.chat.id, audio_bytes, user_id=sender_id)
-                if res.authorized and res.reply_text:
+                clean_reply = strip_telegram_continuation_markers(res.reply_text)
+                if res.authorized and clean_reply:
+                    await _send_visual_media(message, res)
+                    markup = _to_markup(res.inline_keyboard)
                     voice_bytes = res.voice_ogg or await asyncio.to_thread(
-                        self.synthesize_voice, res.reply_text
+                        self.synthesize_voice, clean_reply
                     )
                     if voice_bytes:
-                        await message.answer_voice(
-                            BufferedInputFile(voice_bytes, filename="jarvis.mp3"),
-                            caption=_cap_telegram_text(res.reply_text, 1024),
-                            parse_mode=None,
-                            reply_markup=_to_markup(res.inline_keyboard),
-                        )
+                        if len(clean_reply) <= MAX_CAPTION_CHARS:
+                            await message.answer_voice(
+                                BufferedInputFile(voice_bytes, filename="jarvis.mp3"),
+                                caption=clean_reply,
+                                parse_mode=None,
+                                reply_markup=markup,
+                            )
+                        else:
+                            await message.answer_voice(
+                                BufferedInputFile(voice_bytes, filename="jarvis.mp3"),
+                                parse_mode=None,
+                            )
+                            await _answer_split(message, clean_reply, markup=markup)
                         return
-                    await message.answer(
-                        _cap_telegram_text(res.reply_text),
-                        parse_mode=None,
-                        reply_markup=_to_markup(res.inline_keyboard),
-                    )
+                    await _answer_split(message, clean_reply, markup=markup)
             except Exception as exc:
                 logger.error(
                     "Erreur traitement audio Telegram: %s",
@@ -456,8 +591,9 @@ class TelegramGateway:
                 res = await self.handle_photo(
                     message.chat.id, img_bytes, message.caption or "", user_id=sender_id
                 )
-                if res.authorized and res.reply_text:
-                    await message.answer(_cap_telegram_text(res.reply_text), parse_mode=None)
+                clean_reply = strip_telegram_continuation_markers(res.reply_text)
+                if res.authorized and clean_reply:
+                    await _answer_split(message, clean_reply)
             except Exception as exc:
                 logger.error(
                     "Erreur photo Telegram: %s",

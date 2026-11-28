@@ -88,7 +88,7 @@ $BrowserPaths = @(
 $Browser = $BrowserPaths | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 if ($Browser) {
-    Start-Process -FilePath $Browser -ArgumentList "--app=$AppUrl", "--window-size=$($env:JARVIS_WINDOW_SIZE)"
+    Start-Process -FilePath $Browser -ArgumentList "--disable-popup-blocking", "--app=$AppUrl", "--window-size=$($env:JARVIS_WINDOW_SIZE)"
 } else {
     Start-Process $AppUrl
 }

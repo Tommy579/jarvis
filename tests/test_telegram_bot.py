@@ -246,3 +246,129 @@ async def test_telegram_execute_gui_commands(tmp_path: Path, monkeypatch) -> Non
     tint_out = await execute_telegram_command(state, "tint", "")
     assert "Accent" in tint_out
     assert "Usage : /goal" in await execute_telegram_command(state, "goal", "")
+
+
+@pytest.mark.asyncio
+async def test_telegram_never_truncates_or_adds_suite_marker(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from jarvis_core.agent.loop import AgentLoop
+    from jarvis_core.channels.telegram import (
+        MAX_TELEGRAM_REPLY_CHARS,
+        split_telegram_text,
+        strip_telegram_continuation_markers,
+    )
+    from jarvis_core.llm.base import LLMProvider
+    from jarvis_core.llm.router import LLMRouter, RoleRoute
+    from jarvis_core.memory.engine import MemoryEngine
+    from jarvis_core.memory.storage import MemoryStorage
+    from jarvis_core.memory.wiki import MarkdownWiki
+    from jarvis_core.tools.registry import ToolRegistry
+    from jarvis_shared.models import ModelCapabilities, Role, StreamDelta, Usage
+
+    # 1. Le prompt systeme assemble pour Telegram ne contient aucune consigne [suite]
+    wiki = MarkdownWiki(tmp_path / "wiki", auto_git=False)
+    storage = MemoryStorage(tmp_path / "mem.db")
+    engine = MemoryEngine(storage=storage, wiki=wiki)
+    tg_context = engine.assemble_context(query="Explique moi en detail", history=[], channel="telegram")
+    tg_system_text = "\n".join(m.content for m in tg_context if m.role == Role.SYSTEM)
+    assert "[suite]" not in tg_system_text.lower()
+    assert "... [suite]" not in tg_system_text.lower()
+
+    # 2. AgentLoop sur Telegram livre le texte complet (> 320 chars) et nettoie tout marqueur
+    long_body = " ".join(f"Phrase detaillee numero {i} avec explication complete." for i in range(1, 25))
+    llm_raw_reply = f"{long_body}\n\n... [suite]"
+    captured_messages: list[list] = []
+
+    class _MockProvider(LLMProvider):
+        name = "mock"
+
+        async def fetch_available_models(self) -> dict[str, ModelCapabilities]:
+            return {}
+
+        async def complete(self, *args, **kwargs) -> StreamDelta:
+            return StreamDelta(text=llm_raw_reply)
+
+        async def stream(self, messages, *args, **kwargs):
+            captured_messages.append(list(messages))
+            yield StreamDelta(
+                text=llm_raw_reply,
+                usage=Usage(model="mock-agent", provider="mock", tokens_in=10, tokens_out=100, cost_usd=0.0),
+            )
+
+    router = LLMRouter(
+        providers={"mock": _MockProvider()},
+        roles={"agent": RoleRoute(role_name="agent", model="mock-agent", provider="mock")},
+    )
+    loop = AgentLoop(router=router, tool_registry=ToolRegistry(), memory_engine=engine)
+    turn_res = await loop.run_turn("Donne tous les details", channel="telegram")
+
+    prompt_sent = "\n".join(m.content for m in captured_messages[0] if m.role == Role.SYSTEM)
+    assert "[suite]" not in prompt_sent.lower()
+    assert "... [suite]" not in turn_res.text.lower()
+    assert "[suite]" not in turn_res.text.lower()
+    assert len(turn_res.text) > 320
+    assert "Phrase detaillee numero 24 avec explication complete." in turn_res.text
+
+    # 3. Nettoyage de tout marqueur de continuation entre crochets et decoupage > 4096 chars
+    assert strip_telegram_continuation_markers("Texte utile [à suivre]") == "Texte utile"
+    assert strip_telegram_continuation_markers("Texte utile... [continued]") == "Texte utile"
+    assert strip_telegram_continuation_markers("Texte utile [suite...]") == "Texte utile"
+
+    very_long_reply = "\n\n".join(
+        f"Paragraphe {i} : " + ("contenu detaille sans perte " * 12) for i in range(1, 30)
+    )
+    assert len(very_long_reply) > MAX_TELEGRAM_REPLY_CHARS
+    chunks = split_telegram_text(f"{very_long_reply} ... [suite]")
+    assert len(chunks) >= 2
+    assert all(len(c) <= MAX_TELEGRAM_REPLY_CHARS for c in chunks)
+    joined = "\n\n".join(chunks)
+    assert "... [suite]" not in joined
+    assert "[suite]" not in joined
+    assert "Paragraphe 1 :" in joined
+    assert "Paragraphe 29 :" in joined
+
+    # 4. execute_telegram_text et TelegramGateway + dispatcher envoient tous les morceaux complets
+    state = JarvisCoreState(data_dir=tmp_path / "state_data")
+    state.ensure_runtime()
+    state.runtime.agent = loop
+    exec_out = await execute_telegram_text(state, "Donne tous les details")
+    assert "... [suite]" not in exec_out
+    assert "Phrase detaillee numero 24" in exec_out
+
+    async def _long_on_text(_text: str) -> str:
+        return f"{very_long_reply} ... [suite]"
+
+    gw = TelegramGateway(
+        bot_token="123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11",
+        allowed_chat_id=123456,
+        on_text=_long_on_text,
+    )
+    gw_res = await gw.handle_text(123456, "Donne la suite")
+    assert gw_res.authorized is True
+    assert "... [suite]" not in gw_res.reply_text
+    assert "Paragraphe 29 :" in gw_res.reply_text
+
+    _bot, dp = gw.build_aiogram_dispatcher()
+    text_handler = next(
+        obs.callback for obs in dp.message.handlers if obs.callback.__name__ == "_on_text"
+    )
+    answered: list[str] = []
+
+    async def _fake_answer(chunk: str, **kwargs) -> None:
+        answered.append(chunk)
+
+    fake_msg = SimpleNamespace(
+        chat=SimpleNamespace(id=123456),
+        from_user=SimpleNamespace(id=123456),
+        text="Donne un rapport complet",
+        answer=_fake_answer,
+    )
+    await text_handler(fake_msg)
+    assert len(answered) >= 2
+    assert all(len(c) <= MAX_TELEGRAM_REPLY_CHARS for c in answered)
+    full_sent = "\n\n".join(answered)
+    assert "... [suite]" not in full_sent
+    assert "[suite]" not in full_sent
+    assert "Paragraphe 1 :" in full_sent
+    assert "Paragraphe 29 :" in full_sent

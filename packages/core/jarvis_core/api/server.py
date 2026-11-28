@@ -354,6 +354,9 @@ class JarvisCoreState:
         self.ws_broadcast_queues: set[asyncio.Queue[tuple[str, dict[str, Any]]]] = set()
         self._ws_fanout_tasks: list[asyncio.Task[Any]] = []
         self._last_proactive_alert_ts: float = 0.0
+        self.active_visual_artifact: dict[str, Any] | None = None
+        self.pending_telegram_visual: dict[str, Any] | None = None
+        self._visual_window_proc: Any | None = None
         self._consumed_action_tokens: OrderedDict[str, float] = OrderedDict()
         self._consumed_action_approvals: OrderedDict[str, float] = OrderedDict()
         self._consumed_oauth_codes: OrderedDict[str, float] = OrderedDict()
@@ -454,7 +457,37 @@ class JarvisCoreState:
         else:
             self.blacklist = default_blacklist
 
+    def _terminate_visual_window(self) -> None:
+        proc = self._visual_window_proc
+        self._visual_window_proc = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+        except Exception:
+            pass
+
+    def close_visual_artifact(self, reason: str = "topic_change") -> bool:
+        """Ferme l'artefact visuel actif s'il n'a pas deja ete ferme par l'utilisateur."""
+        has_proc = self._visual_window_proc is not None
+        if self.active_visual_artifact is None and not has_proc:
+            return False
+        self.active_visual_artifact = None
+        if self.runtime is not None and self.runtime.visual_artifact_toolkit is not None:
+            self.runtime.visual_artifact_toolkit.active_artifact = None
+        self._terminate_visual_window()
+        self._broadcast_ws_event("visual.artifact.close", {"reason": reason})
+        return True
+
     def _broadcast_ws_event(self, event_type: str, payload: dict[str, Any]) -> None:
+        if event_type == "visual.artifact":
+            self.active_visual_artifact = dict(payload)
+        elif event_type == "visual.artifact.close":
+            self.active_visual_artifact = None
+            if self.runtime is not None and self.runtime.visual_artifact_toolkit is not None:
+                self.runtime.visual_artifact_toolkit.active_artifact = None
+            self._terminate_visual_window()
         for q in list(self.ws_broadcast_queues):
             if q.full():
                 try:
@@ -737,12 +770,19 @@ class JarvisCoreState:
         self,
         text: str,
         *,
+        channel: str = "web",
+        preserve_full_output: bool = False,
         on_delta: Any | None = None,
         on_tool_call: Any | None = None,
         on_tool_result: Any | None = None,
         on_done: Any | None = None,
     ) -> ChatMessage:
         runtime = self.ensure_runtime()
+        if self.active_visual_artifact is not None:
+            from jarvis_core.tools.visual_artifact import should_auto_close_visual_artifact
+
+            if should_auto_close_visual_artifact(text, self.active_visual_artifact):
+                self.close_visual_artifact(reason="topic_change")
         msg_id = f"msg_{uuid.uuid4().hex[:12]}"
         user_msg = self.db.add_message("user", text)
 
@@ -755,6 +795,7 @@ class JarvisCoreState:
         tools_payload: list[dict[str, Any]] = []
         emitted_delta = False
         had_error = False
+        presented_visual_in_turn = False
 
         async def _handle_delta(chunk: str) -> None:
             nonlocal emitted_delta
@@ -765,6 +806,11 @@ class JarvisCoreState:
                 await on_delta(msg_id, chunk)
 
         async def _handle_tool_call(tc: ToolCall) -> None:
+            nonlocal presented_visual_in_turn
+            if tc.name == "present_visual_artifact":
+                presented_visual_in_turn = True
+            elif self.active_visual_artifact is not None:
+                self.close_visual_artifact(reason="topic_change")
             spec = runtime.tool_registry.get(tc.name)
             risk_val = int(spec.risk) if spec else 0
             calls_by_id[tc.id] = (tc, risk_val)
@@ -782,17 +828,32 @@ class JarvisCoreState:
                 await on_tool_result(record)
 
         usages: list[Any] = []
+        is_telegram = str(channel or "").strip().lower().startswith("telegram")
         try:
             turn_res = await runtime.agent.run_turn(
                 user_input=text,
-                channel="web",
+                channel=channel,
                 role_name="agent",
                 images=images,
                 on_delta=_handle_delta,
                 on_tool_call=_handle_tool_call,
                 on_tool_result=_handle_tool_result,
+                preserve_full_output=preserve_full_output or is_telegram,
             )
             reply = turn_res.text.strip() or "Tache executee."
+            if is_telegram:
+                from jarvis_core.channels.telegram import strip_telegram_continuation_markers
+
+                reply = strip_telegram_continuation_markers(reply) or reply
+                if presented_visual_in_turn and self.active_visual_artifact is not None:
+                    from jarvis_core.tools.visual_artifact import (
+                        format_visual_artifact_telegram_steps,
+                    )
+
+                    self.pending_telegram_visual = dict(self.active_visual_artifact)
+                    reply = format_visual_artifact_telegram_steps(
+                        self.active_visual_artifact, reply
+                    )
             usages = list(turn_res.usages)
         except asyncio.CancelledError:
             self.db.delete_message(user_msg.id)
@@ -1557,6 +1618,8 @@ def _default_auto_model(core_state: JarvisCoreState) -> str:
 
 async def execute_telegram_text(core_state: JarvisCoreState, text: str) -> str:
     """Traite un message texte Telegram en conservant le workspace actif et le mode auto/ask."""
+    from jarvis_core.channels.telegram import strip_telegram_continuation_markers
+
     rt = core_state.runtime
     if rt and getattr(rt, "attention", None):
         rt.attention.presence.record_telegram_activity()
@@ -1567,8 +1630,12 @@ async def execute_telegram_text(core_state: JarvisCoreState, text: str) -> str:
         else text
     )
     payload = _with_telegram_workspace(core_state, effective_text)
-    res = await core_state.run_chat_turn(payload)
-    return res.content
+    res = await core_state.run_chat_turn(
+        payload,
+        channel="telegram",
+        preserve_full_output=True,
+    )
+    return strip_telegram_continuation_markers(res.content)
 
 
 def _tg_format_status(core_state: JarvisCoreState) -> str:
@@ -1680,7 +1747,10 @@ def _tg_format_settings(core_state: JarvisCoreState) -> str:
 
 async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: str) -> str:
     """Execute une commande slash Telegram en s'alignant sur les commandes GUI et Bot."""
-    from jarvis_core.channels.telegram import TELEGRAM_HELP_TEXT
+    from jarvis_core.channels.telegram import (
+        TELEGRAM_HELP_TEXT,
+        strip_telegram_continuation_markers,
+    )
 
     rt = core_state.runtime
     if rt and getattr(rt, "attention", None):
@@ -1719,8 +1789,12 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
         core_state.db.set_setting("telegram_workspace", display_ws)
         if not prompt_after:
             return f"Workspace actif défini sur : {display_ws}"
-        res = await core_state.run_chat_turn(f"[Workspace actif : {display_ws}]\n{prompt_after}")
-        return res.content
+        res = await core_state.run_chat_turn(
+            f"[Workspace actif : {display_ws}]\n{prompt_after}",
+            channel="telegram",
+            preserve_full_output=True,
+        )
+        return strip_telegram_continuation_markers(res.content)
     if cmd == "ask":
         if not arg:
             core_state.db.set_setting("telegram_terminal_mode", "ask")
@@ -1728,15 +1802,23 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
                 "Mode Ask activé sur Telegram : approbation requise à partir du niveau 3. "
                 "Tapez /auto pour revenir en mode Auto."
             )
-        res = await core_state.run_chat_turn(_with_telegram_workspace(core_state, f"/ask {arg}"))
-        return res.content
+        res = await core_state.run_chat_turn(
+            _with_telegram_workspace(core_state, f"/ask {arg}"),
+            channel="telegram",
+            preserve_full_output=True,
+        )
+        return strip_telegram_continuation_markers(res.content)
     if cmd in ("local", "council", "moa"):
         target_model = "qwen3.5:2b" if cmd == "local" else "gemini-3.1-pro-preview"
         _backup_telegram_auto_model(core_state)
         core_state.update_role_model("agent", target_model)
         if arg:
-            res = await core_state.run_chat_turn(_with_telegram_workspace(core_state, arg))
-            return res.content
+            res = await core_state.run_chat_turn(
+                _with_telegram_workspace(core_state, arg),
+                channel="telegram",
+                preserve_full_output=True,
+            )
+            return strip_telegram_continuation_markers(res.content)
         return (
             f"Modèle local activé ({target_model})."
             if cmd == "local"
@@ -1797,19 +1879,29 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
         )
     if cmd == "brief":
         res = await core_state.run_chat_turn(
-            "Fais-moi un résumé concis des notifications et événements récents."
+            "Fais-moi un résumé concis des notifications et événements récents.",
+            channel="telegram",
+            preserve_full_output=True,
         )
-        return res.content
+        return strip_telegram_continuation_markers(res.content)
     if cmd == "remember":
         if not arg:
             return "Usage : /remember <fait à mémoriser>"
-        res = await core_state.run_chat_turn(f"Mémorise ce fait : {arg}")
-        return res.content
+        res = await core_state.run_chat_turn(
+            f"Mémorise ce fait : {arg}",
+            channel="telegram",
+            preserve_full_output=True,
+        )
+        return strip_telegram_continuation_markers(res.content)
     if cmd == "forget":
         if not arg:
             return "Usage : /forget <fait à oublier>"
-        res = await core_state.run_chat_turn(f"Oublie ce fait : {arg}")
-        return res.content
+        res = await core_state.run_chat_turn(
+            f"Oublie ce fait : {arg}",
+            channel="telegram",
+            preserve_full_output=True,
+        )
+        return strip_telegram_continuation_markers(res.content)
     if cmd == "quiet":
         rt = core_state.ensure_runtime()
         if rt.policy_store is None:
@@ -1952,7 +2044,10 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             tg_chat = os.environ.get("TELEGRAM_ALLOWED_CHAT_ID", "").strip()
             if tg_token and tg_chat:
                 try:
-                    from jarvis_core.channels.telegram import TelegramGateway
+                    from jarvis_core.channels.telegram import (
+                        TelegramGateway,
+                        strip_telegram_continuation_markers,
+                    )
 
                     async def _tg_text(text: str) -> str:
                         return await execute_telegram_text(core_state, text)
@@ -1971,9 +2066,11 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                         if not transcript or transcript.strip().upper() == "SILENCE":
                             return ("Aucune parole distincte détectée dans ce message vocal.", None)
                         res = await core_state.run_chat_turn(
-                            f"[Message vocal transcrit] : {transcript}"
+                            f"[Message vocal transcrit] : {transcript}",
+                            channel="telegram",
+                            preserve_full_output=True,
                         )
-                        return (res.content, None)
+                        return (strip_telegram_continuation_markers(res.content), None)
 
                     async def _tg_photo(image_bytes: bytes, caption: str) -> str:
                         rt = core_state.runtime
@@ -1987,10 +2084,12 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                                 channel="telegram",
                                 role_name="vision" if "vision" in rt.router.roles else "agent",
                                 images=[ImageAttachment(mime_type="image/jpeg", base64_data=b64)],
+                                preserve_full_output=True,
                             )
+                            clean_text = strip_telegram_continuation_markers(turn_res.text)
                             core_state.db.add_message("user", f"[Photo envoyée] {prompt}")
-                            core_state.db.add_message("assistant", turn_res.text)
-                            return turn_res.text
+                            core_state.db.add_message("assistant", clean_text)
+                            return clean_text
                         except Exception as exc:
                             return f"Erreur analyse photo : {exc}"
 
@@ -2036,6 +2135,15 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                     async def _tg_cmd(cmd: str, arg: str) -> str:
                         return await execute_telegram_command(core_state, cmd, arg)
 
+                    def _tg_pop_visual_media() -> tuple[bytes, str, str] | None:
+                        art = core_state.pending_telegram_visual
+                        core_state.pending_telegram_visual = None
+                        if not art:
+                            return None
+                        from jarvis_core.tools.visual_artifact import render_visual_artifact_media
+
+                        return render_visual_artifact_media(art)
+
                     tg_gateway = TelegramGateway(
                         bot_token=tg_token,
                         allowed_chat_id=tg_chat,
@@ -2045,6 +2153,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                         on_command=_tg_cmd,
                         on_approval=_tg_approval,
                         on_alert_ack=_tg_alert_ack,
+                        pop_visual_media=_tg_pop_visual_media,
                     )
                     telegram_bot, telegram_dp = tg_gateway.build_aiogram_dispatcher()
 
@@ -2340,7 +2449,73 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
 
     @application.post("/api/messages/clear")
     def clear_messages() -> dict[str, int]:
+        core_state.close_visual_artifact(reason="conversation_cleared")
         return {"cleared": core_state.db.clear_messages()}
+
+    # === Fenetre visuelle dediee ===
+
+    @application.get("/api/visual-artifact")
+    def get_active_visual_artifact() -> dict[str, Any]:
+        return {"artifact": core_state.active_visual_artifact}
+
+    @application.delete("/api/visual-artifact")
+    def delete_active_visual_artifact() -> dict[str, bool]:
+        closed = core_state.close_visual_artifact(reason="user_closed")
+        return {"closed": closed}
+
+    @application.post("/api/visual-artifact/window/open")
+    def open_visual_artifact_window(request: Request) -> dict[str, bool]:
+        if core_state._visual_window_proc is not None:
+            try:
+                if core_state._visual_window_proc.poll() is None:
+                    return {"opened": True}
+            except Exception:
+                pass
+            core_state._visual_window_proc = None
+
+        browser_bin = (
+            "/usr/lib/chromium/chromium"
+            if Path("/usr/lib/chromium/chromium").is_file()
+            else shutil.which("chromium")
+            or shutil.which("chromium-browser")
+            or shutil.which("google-chrome-stable")
+        )
+        if not browser_bin:
+            return {"opened": False}
+
+        config_home = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+        user_data_dir = Path(config_home).expanduser() / "chromium-jarvis"
+        port = request.url.port or 8765
+        host = (
+            request.url.hostname
+            if request.url.hostname in ("localhost", "127.0.0.1", "::1")
+            else "localhost"
+        )
+        scheme = "https" if request.url.scheme == "https" else "http"
+        visual_url = f"{scheme}://{host}:{port}/visual"
+        expected = os.environ.get("JARVIS_API_TOKEN", "").strip()
+        cookie_val = request.cookies.get(_SESSION_COOKIE_NAME)
+        if expected and not (cookie_val and verify_session_cookie(expected, cookie_val)):
+            visual_url = f"{visual_url}?token={quote(expected)}"
+
+        try:
+            proc = subprocess.Popen(
+                [
+                    browser_bin,
+                    f"--user-data-dir={user_data_dir}",
+                    "--disable-popup-blocking",
+                    f"--app={visual_url}",
+                    "--window-size=980,660",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            core_state._visual_window_proc = proc
+            return {"opened": True}
+        except OSError:
+            logger.warning("Ouverture de la fenetre visuelle Chromium impossible")
+            return {"opened": False}
 
     @application.post("/api/voice/transcribe")
     async def transcribe_voice(payload: VoiceTranscribeRequest) -> dict[str, str]:

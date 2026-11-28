@@ -22,6 +22,14 @@ import { Icon } from "./Icon";
 
 interface VisualArtifactWindowProps {
   audioEngine: AudioEngine;
+  standalone?: boolean;
+  voiceSyncEnabled?: boolean;
+  onControlChange?: (ctrl: {
+    stepIndex?: number;
+    playing?: boolean;
+    viewMode?: "2d" | "3d";
+  }) => void;
+  onCloseWindow?: () => void;
 }
 
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
@@ -178,25 +186,16 @@ function Scene2DMotion({
         aria-label={artifact.title}
       >
         <defs>
-          <pattern id="jarvis-grid-minor" width="25" height="25" patternUnits="userSpaceOnUse">
+          <pattern id="jarvis-grid" width="40" height="40" patternUnits="userSpaceOnUse">
             <path
-              d="M 25 0 L 0 0 0 25"
+              d="M 40 0 L 0 0 0 40"
               fill="none"
-              stroke="rgba(56, 189, 248, 0.08)"
-              strokeWidth="1"
-            />
-          </pattern>
-          <pattern id="jarvis-grid-major" width="100" height="100" patternUnits="userSpaceOnUse">
-            <rect width="100" height="100" fill="url(#jarvis-grid-minor)" />
-            <path
-              d="M 100 0 L 0 0 0 100"
-              fill="none"
-              stroke="rgba(56, 189, 248, 0.18)"
+              stroke="rgba(148, 163, 184, 0.045)"
               strokeWidth="1"
             />
           </pattern>
           <filter id="jarvis-glow" x="-40%" y="-40%" width="180%" height="180%">
-            <feGaussianBlur stdDeviation="6" result="blur" />
+            <feGaussianBlur stdDeviation="5" result="blur" />
             <feMerge>
               <feMergeNode in="blur" />
               <feMergeNode in="SourceGraphic" />
@@ -214,7 +213,7 @@ function Scene2DMotion({
           </marker>
         </defs>
 
-        <rect width={W} height={H} fill="url(#jarvis-grid-major)" />
+        <rect width={W} height={H} fill="url(#jarvis-grid)" />
 
         {/* Connexions (câbles / flèches) */}
         <g>
@@ -258,32 +257,37 @@ function Scene2DMotion({
                     transition={{ duration: 0.9, repeat: Infinity, ease: "linear" }}
                   />
                 )}
-                {(conn.label || conn.from_pin || conn.to_pin) && (
-                  <g transform={`translate(${(x1 + x2) / 2}, ${(y1 + y2) / 2 - 12})`}>
-                    <rect
-                      x={-68}
-                      y={-12}
-                      width={136}
-                      height={22}
-                      rx={6}
-                      fill="rgba(9, 15, 24, 0.88)"
-                      stroke={strokeColor}
-                      strokeOpacity={0.6}
-                      strokeWidth={1}
-                    />
-                    <text
-                      textAnchor="middle"
-                      y={3}
-                      fill="#e2e8f0"
-                      fontSize="11"
-                      fontFamily="var(--font-mono)"
-                    >
-                      {conn.from_pin && conn.to_pin
+                {(conn.label || conn.from_pin || conn.to_pin) &&
+                  (() => {
+                    const labelText =
+                      conn.from_pin && conn.to_pin
                         ? `${conn.from_pin} → ${conn.to_pin}`
-                        : conn.label}
-                    </text>
-                  </g>
-                )}
+                        : (conn.label ?? "");
+                    const labelW = Math.max(58, Math.min(168, labelText.length * 7 + 18));
+                    return (
+                      <g transform={`translate(${(x1 + x2) / 2}, ${(y1 + y2) / 2 - 12})`}>
+                        <rect
+                          x={-labelW / 2}
+                          y={-11}
+                          width={labelW}
+                          height={22}
+                          rx={6}
+                          fill="rgba(6, 10, 16, 0.88)"
+                          stroke="rgba(148, 163, 184, 0.28)"
+                          strokeWidth={1}
+                        />
+                        <text
+                          textAnchor="middle"
+                          y={3}
+                          fill="#e2e8f0"
+                          fontSize="11"
+                          fontFamily="var(--font-mono)"
+                        >
+                          {labelText}
+                        </text>
+                      </g>
+                    );
+                  })()}
               </g>
             );
           })}
@@ -311,12 +315,12 @@ function Scene2DMotion({
               <motion.g
                 key={el.id}
                 data-element-id={el.id}
-                initial={{ opacity: 0, scale: 0.82 }}
+                initial={{ opacity: 0, scale: 0.86 }}
                 animate={{
-                  opacity: 1,
-                  scale: isHighlighted ? 1.06 : 1,
+                  opacity: highlightedIds.size > 0 && !isHighlighted ? 0.72 : 1,
+                  scale: isHighlighted ? 1.04 : 1,
                 }}
-                exit={{ opacity: 0, scale: 0.85 }}
+                exit={{ opacity: 0, scale: 0.88 }}
                 transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
                 style={{ transformOrigin: `${cx}px ${cy}px` }}
               >
@@ -328,11 +332,10 @@ function Scene2DMotion({
                     height={h + 20}
                     rx={14}
                     fill="none"
-                    stroke="#38bdf8"
+                    stroke={color}
                     strokeWidth={2}
-                    strokeDasharray="6 4"
-                    animate={{ opacity: [0.35, 1, 0.35] }}
-                    transition={{ duration: 1.4, repeat: Infinity }}
+                    animate={{ strokeOpacity: [0.25, 0.75, 0.25] }}
+                    transition={{ duration: 1.8, repeat: Infinity, ease: "easeInOut" }}
                   />
                 )}
 
@@ -717,6 +720,7 @@ function Scene3DInteractive({
   activeConnIds: Set<string>;
 }) {
   const [orbit, setOrbit] = useState({ theta: 0.35, phi: 0.92, distance: 10.5 });
+  const [interacted, setInteracted] = useState(false);
   const dragRef = useRef<{ active: boolean; x: number; y: number }>({
     active: false,
     x: 0,
@@ -751,6 +755,7 @@ function Scene3DInteractive({
       className="artifact-canvas artifact-canvas--3d"
       data-testid="artifact-3d-view"
       onPointerDown={(e) => {
+        setInteracted(true);
         dragRef.current = { active: true, x: e.clientX, y: e.clientY };
       }}
       onPointerMove={(e) => {
@@ -771,6 +776,7 @@ function Scene3DInteractive({
         dragRef.current.active = false;
       }}
       onWheel={(e) => {
+        setInteracted(true);
         setOrbit((prev) => ({
           ...prev,
           distance: Math.max(5.5, Math.min(18, prev.distance + e.deltaY * 0.008)),
@@ -778,11 +784,11 @@ function Scene3DInteractive({
       }}
     >
       <Canvas dpr={[1, 2]} camera={{ position: [3, 5.5, 8.5], fov: 42 }}>
-        <color attach="background" args={["#070d16"]} />
+        <color attach="background" args={["#060a10"]} />
         <ambientLight intensity={0.7} />
         <directionalLight position={[6, 10, 5]} intensity={1.3} color="#e0f2fe" />
         <directionalLight position={[-6, 4, -5]} intensity={0.5} color="#38bdf8" />
-        <gridHelper args={[18, 24, "#1e3a5f", "#0f2035"]} />
+        <gridHelper args={[18, 20, "#142235", "#0b1422"]} />
 
         <CameraRig focusTarget={focusTarget} orbit={orbit} />
 
@@ -825,7 +831,9 @@ function Scene3DInteractive({
           );
         })}
       </Canvas>
-      <div className="artifact-3d-hint">Glisser pour pivoter · Molette pour zoomer</div>
+      {!interacted && (
+        <div className="artifact-3d-hint">Glisser pour pivoter · Molette pour zoomer</div>
+      )}
     </div>
   );
 }
@@ -834,16 +842,20 @@ function Scene3DInteractive({
  *  Fenêtre dédiée synchronisée à la voix
  * ========================================================================== */
 
-export function VisualArtifactWindow({ audioEngine }: VisualArtifactWindowProps) {
+export function VisualArtifactWindow({
+  audioEngine,
+  standalone = false,
+  voiceSyncEnabled = true,
+  onControlChange,
+  onCloseWindow,
+}: VisualArtifactWindowProps) {
   const artifact = useJarvisStore((s) => s.activeArtifact);
   const stepIndex = useJarvisStore((s) => s.artifactStepIndex);
   const playing = useJarvisStore((s) => s.artifactPlaying);
-  const minimized = useJarvisStore((s) => s.artifactMinimized);
   const viewMode = useJarvisStore((s) => s.artifactViewMode);
 
   const setStepIndex = useJarvisStore((s) => s.setArtifactStepIndex);
   const setPlaying = useJarvisStore((s) => s.setArtifactPlaying);
-  const setMinimized = useJarvisStore((s) => s.setArtifactMinimized);
   const setViewMode = useJarvisStore((s) => s.setArtifactViewMode);
   const closeArtifact = useJarvisStore((s) => s.closeArtifact);
 
@@ -851,9 +863,9 @@ export function VisualArtifactWindow({ audioEngine }: VisualArtifactWindowProps)
   const [speakingStep, setSpeakingStep] = useState(false);
   const webglAvailable = useMemo(() => detectWebGLSupport(), []);
 
-  // Synchronisation Voix <-> Étape visuelle
+  // Synchronisation Voix <-> Étape visuelle (active seulement en autonome sans fenêtre principale)
   useEffect(() => {
-    if (!artifact || !playing || artifact.steps.length === 0) {
+    if (!voiceSyncEnabled || !artifact || !playing || artifact.steps.length === 0) {
       setSpeakingStep(false);
       return;
     }
@@ -887,7 +899,7 @@ export function VisualArtifactWindow({ audioEngine }: VisualArtifactWindowProps)
       cancelled = true;
       setSpeakingStep(false);
     };
-  }, [artifact, stepIndex, playing, audioEngine, setPlaying, setStepIndex]);
+  }, [voiceSyncEnabled, artifact, stepIndex, playing, audioEngine, setPlaying, setStepIndex]);
 
   if (!artifact) return null;
 
@@ -898,112 +910,53 @@ export function VisualArtifactWindow({ audioEngine }: VisualArtifactWindowProps)
   const totalSteps = artifact.steps.length;
   const effectiveMode = viewMode === "3d" && webglAvailable ? "3d" : "2d";
 
-  if (minimized) {
-    return (
-      <div className="artifact-pill" data-testid="visual-artifact-pill">
-        <span className="artifact-pill__dot" aria-hidden="true" />
-        <span className="artifact-pill__title">{artifact.title}</span>
-        {totalSteps > 0 && (
-          <span className="badge mono">
-            {stepIndex + 1}/{totalSteps}
-          </span>
-        )}
-        <button
-          type="button"
-          className="btn btn--sm btn--primary"
-          onClick={() => setMinimized(false)}
-        >
-          Ouvrir
-        </button>
-        <button
-          type="button"
-          className="icon-btn icon-btn--sm"
-          aria-label="Fermer la fenêtre visuelle"
-          onClick={() => {
-            audioEngine.stopPlayback();
-            closeArtifact();
-          }}
-        >
-          <Icon name="x" size={14} />
-        </button>
-      </div>
-    );
-  }
+  const handleClose = () => {
+    if (onCloseWindow) {
+      onCloseWindow();
+      return;
+    }
+    audioEngine.stopPlayback();
+    closeArtifact();
+  };
+
+  const handleModeSwitch = (mode: "2d" | "3d") => {
+    setViewMode(mode);
+    onControlChange?.({ viewMode: mode });
+  };
+
+  const handleStepSelect = (nextStep: number) => {
+    audioEngine.stopPlayback();
+    setStepIndex(nextStep);
+    onControlChange?.({ stepIndex: nextStep });
+  };
+
+  const handleTogglePlay = () => {
+    if (playing) {
+      audioEngine.stopPlayback();
+      setPlaying(false);
+      onControlChange?.({ playing: false });
+      return;
+    }
+    if (stepIndex >= totalSteps - 1) {
+      setStepIndex(0);
+      setPlaying(true);
+      onControlChange?.({ stepIndex: 0, playing: true });
+    } else {
+      setPlaying(true);
+      onControlChange?.({ playing: true });
+    }
+  };
 
   return (
     <motion.aside
-      className={`artifact-window ${fullscreen ? "artifact-window--fullscreen" : ""}`}
+      className={`artifact-window ${standalone ? "artifact-window--standalone" : fullscreen ? "artifact-window--fullscreen" : ""}`}
       data-testid="visual-artifact-window"
       aria-label={`Fenêtre visuelle : ${artifact.title}`}
-      initial={{ opacity: 0, y: 16, scale: 0.98 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 12 }}
-      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
     >
-      <header className="artifact-window__head">
-        <div className="artifact-window__meta">
-          <span className="badge badge--info">{CATEGORY_LABELS[artifact.category]}</span>
-          <div>
-            <h2 className="artifact-window__title">{artifact.title}</h2>
-            {artifact.subtitle && (
-              <p className="artifact-window__sub">{artifact.subtitle}</p>
-            )}
-          </div>
-        </div>
-
-        <div className="artifact-window__actions">
-          <div className="artifact-mode-switch" role="group" aria-label="Mode de rendu">
-            <button
-              type="button"
-              className={`artifact-mode-btn ${effectiveMode === "2d" ? "is-active" : ""}`}
-              onClick={() => setViewMode("2d")}
-            >
-              2D Motion
-            </button>
-            <button
-              type="button"
-              className={`artifact-mode-btn ${effectiveMode === "3d" ? "is-active" : ""}`}
-              disabled={!webglAvailable}
-              title={webglAvailable ? "Vue 3D interactive" : "WebGL indisponible"}
-              onClick={() => setViewMode("3d")}
-            >
-              3D
-            </button>
-          </div>
-
-          <button
-            type="button"
-            className="icon-btn icon-btn--sm"
-            aria-label="Réduire"
-            title="Réduire"
-            onClick={() => setMinimized(true)}
-          >
-            <span style={{ fontWeight: 700, lineHeight: 1 }}>−</span>
-          </button>
-          <button
-            type="button"
-            className="icon-btn icon-btn--sm"
-            aria-label={fullscreen ? "Quitter le plein écran" : "Plein écran"}
-            title={fullscreen ? "Quitter le plein écran" : "Plein écran"}
-            onClick={() => setFullscreen((v) => !v)}
-          >
-            <Icon name="maximize" size={14} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn icon-btn--sm"
-            aria-label="Fermer"
-            title="Fermer"
-            onClick={() => {
-              audioEngine.stopPlayback();
-              closeArtifact();
-            }}
-          >
-            <Icon name="x" size={14} />
-          </button>
-        </div>
-      </header>
-
       <div className="artifact-window__stage">
         {effectiveMode === "3d" ? (
           <Scene3DErrorBoundary
@@ -1031,55 +984,110 @@ export function VisualArtifactWindow({ audioEngine }: VisualArtifactWindowProps)
             activeConnIds={activeConnIds}
           />
         )}
-
-        {currentStep?.annotation && (
-          <div className="artifact-annotation">{currentStep.annotation}</div>
-        )}
       </div>
+
+      <header className="artifact-window__head">
+        <div className="artifact-window__meta">
+          <span className="artifact-window__category">{CATEGORY_LABELS[artifact.category]}</span>
+          <div className="artifact-window__headings">
+            <h2 className="artifact-window__title">{artifact.title}</h2>
+            {artifact.subtitle && <p className="artifact-window__sub">{artifact.subtitle}</p>}
+          </div>
+        </div>
+
+        <div className="artifact-window__actions">
+          <div className="artifact-mode-switch" role="group" aria-label="Mode de rendu">
+            <button
+              type="button"
+              className={`artifact-mode-btn ${effectiveMode === "2d" ? "is-active" : ""}`}
+              onClick={() => handleModeSwitch("2d")}
+            >
+              2D
+            </button>
+            <button
+              type="button"
+              className={`artifact-mode-btn ${effectiveMode === "3d" ? "is-active" : ""}`}
+              disabled={!webglAvailable}
+              title={webglAvailable ? "Vue 3D interactive" : "WebGL indisponible"}
+              onClick={() => handleModeSwitch("3d")}
+            >
+              3D
+            </button>
+          </div>
+
+          {!standalone && (
+            <button
+              type="button"
+              className="icon-btn icon-btn--sm"
+              aria-label={fullscreen ? "Quitter le plein écran" : "Plein écran"}
+              title={fullscreen ? "Quitter le plein écran" : "Plein écran"}
+              onClick={() => setFullscreen((v) => !v)}
+            >
+              <Icon name="maximize" size={14} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="icon-btn icon-btn--sm"
+            aria-label="Fermer"
+            title="Fermer"
+            onClick={handleClose}
+          >
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      </header>
 
       {currentStep && (
         <div className="artifact-window__footer">
-          <div className="artifact-step-copy">
-            <div className="artifact-step-copy__head">
-              <span className="badge mono">
-                Étape {stepIndex + 1} / {totalSteps}
-              </span>
-              <strong>{currentStep.title}</strong>
-            </div>
-            <p className="artifact-step-copy__spoken">
-              {speakingStep ? (
-                <span className="text-wave">{currentStep.spoken_text}</span>
-              ) : (
-                currentStep.spoken_text
-              )}
-            </p>
+          <div className="artifact-step-dots" role="tablist" aria-label="Étapes du montage">
+            {artifact.steps.map((st, idx) => (
+              <button
+                key={st.index}
+                type="button"
+                role="tab"
+                aria-selected={idx === stepIndex}
+                className={`artifact-step-dot ${idx === stepIndex ? "is-active" : idx < stepIndex ? "is-done" : ""}`}
+                title={st.title}
+                onClick={() => handleStepSelect(idx)}
+              />
+            ))}
           </div>
 
-          <div className="artifact-controls">
-            <div className="cluster">
+          <div className="artifact-dock-row">
+            <div className="artifact-step-copy">
+              <div className="artifact-step-copy__head">
+                <span className="artifact-step-counter">
+                  {String(stepIndex + 1).padStart(2, "0")} / {String(totalSteps).padStart(2, "0")}
+                </span>
+                <strong>{currentStep.title}</strong>
+                {currentStep.annotation && (
+                  <span className="artifact-annotation">{currentStep.annotation}</span>
+                )}
+              </div>
+              <p className="artifact-step-copy__spoken">
+                {speakingStep ? (
+                  <span className="text-wave">{currentStep.spoken_text}</span>
+                ) : (
+                  currentStep.spoken_text
+                )}
+              </p>
+            </div>
+
+            <div className="artifact-controls">
               <button
                 type="button"
                 className="btn btn--sm"
                 disabled={stepIndex <= 0}
-                onClick={() => {
-                  audioEngine.stopPlayback();
-                  setStepIndex(stepIndex - 1);
-                }}
+                onClick={() => handleStepSelect(stepIndex - 1)}
               >
                 Précédent
               </button>
               <button
                 type="button"
                 className="btn btn--sm btn--primary"
-                onClick={() => {
-                  if (playing) {
-                    audioEngine.stopPlayback();
-                    setPlaying(false);
-                  } else {
-                    if (stepIndex >= totalSteps - 1) setStepIndex(0);
-                    setPlaying(true);
-                  }
-                }}
+                onClick={handleTogglePlay}
               >
                 <Icon name={playing ? "pause" : "play"} size={14} />
                 {playing ? "Pause" : "Lire"}
@@ -1088,44 +1096,10 @@ export function VisualArtifactWindow({ audioEngine }: VisualArtifactWindowProps)
                 type="button"
                 className="btn btn--sm"
                 disabled={stepIndex >= totalSteps - 1}
-                onClick={() => {
-                  audioEngine.stopPlayback();
-                  setStepIndex(stepIndex + 1);
-                }}
+                onClick={() => handleStepSelect(stepIndex + 1)}
               >
                 Suivant
               </button>
-              <button
-                type="button"
-                className="btn btn--ghost btn--sm"
-                title="Rejouer depuis le début"
-                onClick={() => {
-                  audioEngine.stopPlayback();
-                  setStepIndex(0);
-                  setPlaying(true);
-                }}
-              >
-                <Icon name="refresh" size={14} />
-              </button>
-            </div>
-
-            <div className="artifact-step-dots" role="tablist" aria-label="Étapes du montage">
-              {artifact.steps.map((st, idx) => (
-                <button
-                  key={st.index}
-                  type="button"
-                  role="tab"
-                  aria-selected={idx === stepIndex}
-                  className={`artifact-step-dot ${idx === stepIndex ? "is-active" : idx < stepIndex ? "is-done" : ""}`}
-                  title={st.title}
-                  onClick={() => {
-                    audioEngine.stopPlayback();
-                    setStepIndex(idx);
-                  }}
-                >
-                  {idx + 1}
-                </button>
-              ))}
             </div>
           </div>
         </div>

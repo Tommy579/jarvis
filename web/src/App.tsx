@@ -20,7 +20,7 @@ import { HomePage } from "./pages/HomePage";
 import { AudioEngine } from "./sphere/AudioEngine";
 import { useJarvisStore, type ThinkingMode } from "./store/useJarvisStore";
 import { toast } from "./store/useToastStore";
-import type { SensorName } from "./types/generated";
+import type { SensorName, VisualArtifactPayload } from "./types/generated";
 import { JarvisWsClient } from "./ws/client";
 
 const AlertsApprovalsPage = lazy(() =>
@@ -48,7 +48,28 @@ const VisualArtifactWindow = lazy(() =>
   }))
 );
 
-type AppRoute = "/" | "/conversation" | "/goals" | "/alerts" | "/memory" | "/config" | "/not-found";
+type AppRoute = "/" | "/conversation" | "/goals" | "/alerts" | "/memory" | "/config" | "/visual" | "/not-found";
+
+const VISUAL_CHANNEL_NAME = "jarvis_visual_channel";
+
+type VisualSyncMessage =
+  | { type: "artifact:open"; artifact: VisualArtifactPayload }
+  | {
+      type: "artifact:sync";
+      artifact: VisualArtifactPayload | null;
+      stepIndex: number;
+      playing: boolean;
+      viewMode: "2d" | "3d";
+    }
+  | { type: "artifact:ready" }
+  | {
+      type: "artifact:control";
+      stepIndex?: number;
+      playing?: boolean;
+      viewMode?: "2d" | "3d";
+    }
+  | { type: "artifact:user_closed" }
+  | { type: "artifact:close" };
 
 interface RouteMeta {
   path: Exclude<AppRoute, "/not-found">;
@@ -147,11 +168,18 @@ type SectionErrors = Partial<Record<BootstrapSection, string>>;
 function resolveRoute(pathname: string): AppRoute {
   const clean = pathname !== "/" && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
   if (clean === "" || clean === "/") return "/";
+  if (clean === "/visual") return "/visual";
   const match = ROUTES.find((r) => r.path === clean);
   return match ? match.path : "/not-found";
 }
 
 function getRouteMeta(route: AppRoute): { title: string; description: string } {
+  if (route === "/visual") {
+    return {
+      title: "JARVIS 2.0 | Studio Visuel",
+      description: "Fenêtre dédiée Motion 2D et Modèle 3D interactif synchronisé à la voix.",
+    };
+  }
   const found = ROUTES.find((r) => r.path === route);
   if (found) return { title: found.title, description: found.description };
   return {
@@ -180,10 +208,18 @@ export function App() {
   const ttsReceivedRef = useRef(false);
   const spokenPrefixRef = useRef("");
   const artifactEmittedThisTurnRef = useRef(false);
+  const visualWindowRef = useRef<Window | null>(null);
+  const visualChannelRef = useRef<BroadcastChannel | null>(null);
+  const closedByRemoteRef = useRef(false);
+  const isVisualRoute = route === "/visual";
+  const [mainSynced, setMainSynced] = useState(false);
   const { resolved: resolvedScheme, system: systemScheme } = useColorScheme();
 
   const wsConnected = useJarvisStore((s) => s.wsConnected);
   const activeArtifact = useJarvisStore((s) => s.activeArtifact);
+  const artifactStepIndex = useJarvisStore((s) => s.artifactStepIndex);
+  const artifactPlaying = useJarvisStore((s) => s.artifactPlaying);
+  const artifactViewMode = useJarvisStore((s) => s.artifactViewMode);
   const sphereState = useJarvisStore((s) => s.sphereState);
   const activeModel = useJarvisStore((s) => s.activeModel);
   const wakeWordEnabled = useJarvisStore((s) => s.wakeWordEnabled);
@@ -374,6 +410,25 @@ export function App() {
     const envWs = import.meta.env.VITE_WS_URL as string | undefined;
     const wsUrl = envWs && envWs.length > 0 ? envWs : `${protocol}://${window.location.host}/ws`;
 
+    const openOrFocusVisualWindow = () => {
+      const existing = visualWindowRef.current;
+      if (existing && !existing.closed) {
+        existing.focus();
+        return;
+      }
+      const win = window.open(
+        "/visual",
+        "jarvis_visual_artifact",
+        "popup=yes,width=980,height=660"
+      );
+      if (win) {
+        visualWindowRef.current = win;
+        win.focus();
+      } else {
+        void apiClient.openVisualArtifactWindow().catch(() => undefined);
+      }
+    };
+
     const client = new JarvisWsClient({
       url: wsUrl,
       token,
@@ -386,8 +441,39 @@ export function App() {
         }
         if (ev.type === "visual.artifact") {
           artifactEmittedThisTurnRef.current = true;
+          closedByRemoteRef.current = false;
+          handleServerEvent(ev);
+          if (!isVisualRoute) {
+            visualChannelRef.current?.postMessage({
+              type: "artifact:open",
+              artifact: ev.payload,
+            } satisfies VisualSyncMessage);
+            openOrFocusVisualWindow();
+          }
+          return;
+        }
+        if (ev.type === "visual.artifact.close") {
+          if (useJarvisStore.getState().activeArtifact) {
+            audioEngine.stopPlayback();
+          }
+          handleServerEvent(ev);
+          if (!isVisualRoute) {
+            visualChannelRef.current?.postMessage({ type: "artifact:close" } satisfies VisualSyncMessage);
+            const popup = visualWindowRef.current;
+            if (popup && !popup.closed) {
+              popup.close();
+            }
+            visualWindowRef.current = null;
+          } else {
+            closedByRemoteRef.current = true;
+            window.close();
+          }
+          return;
         }
         handleServerEvent(ev);
+        if (isVisualRoute) {
+          return;
+        }
         if (ev.type === "tool.call" && !ttsReceivedRef.current && !spokenPrefixRef.current) {
           const streamed = useJarvisStore.getState().streamingText.trim();
           if (streamed.length >= 12) {
@@ -428,6 +514,7 @@ export function App() {
         if (active) setWsConnected(connected);
       },
       onTtsChunk: (audioBase64) => {
+        if (isVisualRoute) return;
         ttsReceivedRef.current = true;
         // Texte en cours de lecture : permet au moteur audio de reconnaitre son propre echo.
         const streamed = useJarvisStore.getState().streamingText;
@@ -440,11 +527,13 @@ export function App() {
     wsClientRef.current = client;
     client.connect();
 
-    // Chargement initial : chaque section gere son propre echec. allSettled reste
-    // la ceinture de securite si un loader laissait echapper une exception.
-    void Promise.allSettled(
-      BOOTSTRAP_SECTIONS.map((section) => loadBootstrapSection(section))
-    );
+    if (!isVisualRoute) {
+      // Chargement initial : chaque section gere son propre echec. allSettled reste
+      // la ceinture de securite si un loader laissait echapper une exception.
+      void Promise.allSettled(
+        BOOTSTRAP_SECTIONS.map((section) => loadBootstrapSection(section))
+      );
+    }
 
     return () => {
       active = false;
@@ -456,6 +545,7 @@ export function App() {
   }, [
     audioEngine,
     handleServerEvent,
+    isVisualRoute,
     loadBootstrapSection,
     setActiveModel,
     setAlerts,
@@ -465,6 +555,161 @@ export function App() {
     setThinkingMode,
     setWsConnected,
   ]);
+
+  // Synchronisation inter-fenetres (fenetre principale <-> /visual)
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") {
+      visualChannelRef.current = null;
+      return;
+    }
+    const ch = new BroadcastChannel(VISUAL_CHANNEL_NAME);
+    visualChannelRef.current = ch;
+
+    ch.onmessage = (ev: MessageEvent<VisualSyncMessage>) => {
+      const msg = ev.data;
+      if (!msg || typeof msg !== "object") return;
+      if (!isVisualRoute) {
+        if (msg.type === "artifact:ready") {
+          const st = useJarvisStore.getState();
+          ch.postMessage({
+            type: "artifact:sync",
+            artifact: st.activeArtifact,
+            stepIndex: st.artifactStepIndex,
+            playing: st.artifactPlaying,
+            viewMode: st.artifactViewMode,
+          } satisfies VisualSyncMessage);
+        } else if (msg.type === "artifact:control") {
+          if (msg.stepIndex !== undefined || msg.playing !== undefined) {
+            audioEngine.stopPlayback();
+          }
+          const st = useJarvisStore.getState();
+          if (typeof msg.stepIndex === "number") st.setArtifactStepIndex(msg.stepIndex);
+          if (typeof msg.playing === "boolean") st.setArtifactPlaying(msg.playing);
+          if (msg.viewMode === "2d" || msg.viewMode === "3d") st.setArtifactViewMode(msg.viewMode);
+        } else if (msg.type === "artifact:user_closed") {
+          if (useJarvisStore.getState().activeArtifact) {
+            audioEngine.stopPlayback();
+          }
+          useJarvisStore.getState().closeArtifact();
+          visualWindowRef.current = null;
+          void apiClient.closeVisualArtifact().catch(() => undefined);
+        }
+        return;
+      }
+
+      if (msg.type === "artifact:open") {
+        setMainSynced(true);
+        closedByRemoteRef.current = false;
+        handleServerEvent({ type: "visual.artifact", payload: msg.artifact });
+      } else if (msg.type === "artifact:sync") {
+        setMainSynced(true);
+        const st = useJarvisStore.getState();
+        if (msg.artifact && st.activeArtifact?.id !== msg.artifact.id) {
+          st.setActiveArtifact(msg.artifact);
+        } else if (!msg.artifact && st.activeArtifact) {
+          st.closeArtifact();
+        }
+        if (msg.artifact) {
+          st.setArtifactStepIndex(msg.stepIndex);
+          st.setArtifactPlaying(msg.playing);
+          st.setArtifactViewMode(msg.viewMode);
+        }
+      } else if (msg.type === "artifact:close") {
+        closedByRemoteRef.current = true;
+        audioEngine.stopPlayback();
+        useJarvisStore.getState().closeArtifact();
+        window.close();
+      }
+    };
+
+    if (isVisualRoute) {
+      try {
+        const raw = window.localStorage.getItem("jarvis_active_artifact");
+        if (raw && !useJarvisStore.getState().activeArtifact) {
+          const parsed = JSON.parse(raw) as VisualArtifactPayload;
+          if (parsed && parsed.id) {
+            useJarvisStore.getState().setActiveArtifact(parsed);
+          }
+        }
+      } catch {
+        // ignore
+      }
+      void apiClient
+        .getActiveVisualArtifact()
+        .then((res) => {
+          const st = useJarvisStore.getState();
+          if (res.artifact && st.activeArtifact?.id !== res.artifact.id) {
+            st.setActiveArtifact(res.artifact);
+          } else if (!res.artifact && st.activeArtifact) {
+            st.closeArtifact();
+          }
+        })
+        .catch(() => undefined);
+      ch.postMessage({ type: "artifact:ready" } satisfies VisualSyncMessage);
+
+      const handlePageHide = () => {
+        if (!closedByRemoteRef.current && useJarvisStore.getState().activeArtifact) {
+          ch.postMessage({ type: "artifact:user_closed" } satisfies VisualSyncMessage);
+          useJarvisStore.getState().closeArtifact();
+          void apiClient.closeVisualArtifact({ keepalive: true }).catch(() => undefined);
+        }
+      };
+      window.addEventListener("pagehide", handlePageHide);
+      return () => {
+        window.removeEventListener("pagehide", handlePageHide);
+        ch.close();
+        visualChannelRef.current = null;
+      };
+    }
+
+    return () => {
+      ch.close();
+      visualChannelRef.current = null;
+    };
+  }, [audioEngine, handleServerEvent, isVisualRoute]);
+
+  // Diffusion de l'etat de lecture vers /visual depuis la fenetre principale
+  useEffect(() => {
+    if (isVisualRoute || !visualChannelRef.current) return;
+    visualChannelRef.current.postMessage({
+      type: "artifact:sync",
+      artifact: activeArtifact,
+      stepIndex: artifactStepIndex,
+      playing: artifactPlaying,
+      viewMode: artifactViewMode,
+    } satisfies VisualSyncMessage);
+  }, [activeArtifact, artifactPlaying, artifactStepIndex, artifactViewMode, isVisualRoute]);
+
+  // Narration vocale synchronisee depuis la fenetre principale (evite les doublons d'echo)
+  useEffect(() => {
+    if (isVisualRoute || !activeArtifact || !artifactPlaying || activeArtifact.steps.length === 0) {
+      return;
+    }
+    const step = activeArtifact.steps[artifactStepIndex];
+    if (!step) {
+      useJarvisStore.getState().setArtifactPlaying(false);
+      return;
+    }
+    let cancelled = false;
+    void audioEngine
+      .speakText(step.spoken_text, apiClient.speakVoice, { fallbackSilentWait: true })
+      .then((completed) => {
+        if (cancelled) return;
+        const st = useJarvisStore.getState();
+        if (!completed) {
+          st.setArtifactPlaying(false);
+          return;
+        }
+        if (artifactStepIndex < activeArtifact.steps.length - 1) {
+          st.setArtifactStepIndex(artifactStepIndex + 1);
+        } else {
+          st.setArtifactPlaying(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeArtifact, artifactPlaying, artifactStepIndex, audioEngine, isVisualRoute]);
 
   const handleSelectModel = useCallback(
     (model: string) => {
@@ -1014,6 +1259,7 @@ export function App() {
   }, [voiceMode, audioEngine, stopActiveVoiceRecord]);
 
   useEffect(() => {
+    if (isVisualRoute) return;
     if (micActive) {
       startMicListening();
     } else {
@@ -1025,7 +1271,7 @@ export function App() {
         setSphereState(st.wsConnected ? "idle" : "offline");
       }
     }
-  }, [micActive, wakeWordEnabled, startMicListening, audioEngine, setSphereState, setVoiceMode]);
+  }, [isVisualRoute, micActive, wakeWordEnabled, startMicListening, audioEngine, setSphereState, setVoiceMode]);
 
   const handleInterrupt = useCallback(() => {
     wasInterruptedRef.current = true;
@@ -1144,6 +1390,48 @@ export function App() {
       ...sensorCommands,
     ];
   }, [handleInterrupt, handleToggleSensor, navigate, resolvedScheme, sensors, setTheme, systemScheme, theme]);
+
+  if (isVisualRoute) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div className="artifact-standalone-app" data-testid="visual-standalone-app">
+          {activeArtifact ? (
+            <Suspense fallback={null}>
+              <VisualArtifactWindow
+                audioEngine={audioEngine}
+                standalone
+                voiceSyncEnabled={!mainSynced}
+                onControlChange={(ctrl) => {
+                  visualChannelRef.current?.postMessage({
+                    type: "artifact:control",
+                    ...ctrl,
+                  } satisfies VisualSyncMessage);
+                }}
+                onCloseWindow={() => {
+                  closedByRemoteRef.current = true;
+                  audioEngine.stopPlayback();
+                  visualChannelRef.current?.postMessage({
+                    type: "artifact:user_closed",
+                  } satisfies VisualSyncMessage);
+                  useJarvisStore.getState().closeArtifact();
+                  void apiClient.closeVisualArtifact().catch(() => undefined);
+                  window.close();
+                }}
+              />
+            </Suspense>
+          ) : (
+            <div className="artifact-empty-state">
+              <p className="muted">Aucun visuel actif.</p>
+              <button type="button" className="btn btn--sm" onClick={() => window.close()}>
+                Fermer la fenêtre
+              </button>
+            </div>
+          )}
+          <Toaster />
+        </div>
+      </MotionConfig>
+    );
+  }
 
   return (
     <MotionConfig reducedMotion="user">
@@ -1319,11 +1607,6 @@ export function App() {
           </AnimatePresence>
         </main>
 
-        {activeArtifact && (
-          <Suspense fallback={null}>
-            <VisualArtifactWindow audioEngine={audioEngine} />
-          </Suspense>
-        )}
         <CommandPalette
           open={paletteOpen}
           onClose={() => setPaletteOpen(false)}
