@@ -45,6 +45,7 @@ Filename: "{app}\jarvis.exe"; Description: "Lancer JARVIS maintenant"; Flags: no
 [Code]
 var
   ApiKeyPage: TWizardPage;
+  TelegramInfoPage: TWizardPage;
   GeminiEdit: TEdit;
   OpenRouterEdit: TEdit;
 
@@ -53,6 +54,7 @@ var
   LabelText: TNewStaticText;
   GeminiLabel: TNewStaticText;
   OpenRouterLabel: TNewStaticText;
+  TelegramInfoLabel: TNewStaticText;
 begin
   ApiKeyPage := CreateCustomPage(wpSelectDir, 'Configuration des clés API', 'Veuillez renseigner au moins une clé API pour permettre à JARVIS de fonctionner.');
 
@@ -95,6 +97,24 @@ begin
   OpenRouterEdit.Width := ScaleX(410);
   OpenRouterEdit.Height := ScaleY(25);
   OpenRouterEdit.PasswordChar := '*';
+
+  ; Page d'information pour la configuration Telegram
+  TelegramInfoPage := CreateCustomPage(ApiKeyPage.ID, 'Configuration Telegram (Optionnel)', 'Instructions pour configurer les alertes Telegram.');
+
+  TelegramInfoLabel := TNewStaticText.Create(TelegramInfoPage);
+  TelegramInfoLabel.Parent := TelegramInfoPage.Surface;
+  TelegramInfoLabel.Caption := 'Pour activer les notifications Telegram (TELEGRAM_BOT_TOKEN et TELEGRAM_ALLOWED_CHAT_ID), configurez les variables d''environnement sous Windows :'#13#10#13#10 +
+    '1. Via l''invite de commandes (cmd) :'#13#10 +
+    '   setx TELEGRAM_BOT_TOKEN "votre_token"'#13#10 +
+    '   setx TELEGRAM_ALLOWED_CHAT_ID "votre_chat_id"'#13#10#13#10 +
+    '2. Via l''interface graphique :'#13#10 +
+    '   Paramètres > Système > Informations système > Paramètres système avancés > Variables d''environnement.'#13#10#13#10 +
+    'Redémarrez l''application ou le PC après modification.';
+  TelegramInfoLabel.Left := ScaleX(0);
+  TelegramInfoLabel.Top := ScaleY(0);
+  TelegramInfoLabel.Width := ScaleX(410);
+  TelegramInfoLabel.Height := ScaleY(220);
+  TelegramInfoLabel.WordWrap := True;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
