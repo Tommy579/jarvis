@@ -1765,6 +1765,51 @@ async def execute_telegram_text(
     return strip_telegram_continuation_markers(res.content)
 
 
+_ACTIVE_GOAL_STATUSES = frozenset({"planning", "running", "verifying", "waiting_approval"})
+_ACTIVE_TASK_STATUSES = frozenset({"queued", "running"})
+
+
+def _current_activity(core_state: JarvisCoreState) -> dict[str, Any]:
+    """Indique si Jarvis travaille en ce moment (objectif ou tache autonome).
+
+    Un objectif en pause ou en attente de l'utilisateur n'est pas considere comme
+    du travail en cours : il ne consomme rien tant que personne ne le relance.
+    """
+    rt = core_state.ensure_runtime()
+    goals: list[Any] = []
+    tasks: list[Any] = []
+    goal_manager = getattr(rt, "goal_manager", None)
+    if goal_manager is not None:
+        try:
+            goals = [
+                g for g in goal_manager.list_goals(limit=20) if g.status in _ACTIVE_GOAL_STATUSES
+            ]
+        except Exception:  # noqa: BLE001 - un statut ne doit jamais casser la reponse
+            goals = []
+    task_manager = getattr(rt, "task_manager", None)
+    if task_manager is not None:
+        try:
+            tasks = [
+                t for t in task_manager.list_tasks(limit=20) if t.status in _ACTIVE_TASK_STATUSES
+            ]
+        except Exception:  # noqa: BLE001
+            tasks = []
+    parts: list[str] = []
+    for g in goals[:2]:
+        parts.append(f"🎯 {g.title[:60]} — {g.status} {g.progress_pct}% ({g.current_phase})")
+    for t in tasks[:2]:
+        step = f" étape {t.iterations}"
+        if t.max_iterations > 0:
+            step += f"/{t.max_iterations}"
+        parts.append(f"🤖 {t.goal[:60]} — {t.status}{step}")
+    return {
+        "working": bool(goals or tasks),
+        "goals": len(goals),
+        "tasks": len(tasks),
+        "label": " · ".join(parts) if parts else "au repos (aucune tâche en cours)",
+    }
+
+
 def _tg_format_status(core_state: JarvisCoreState) -> str:
     rt = core_state.ensure_runtime()
     pol = rt.policy_store.get() if getattr(rt, "policy_store", None) else None
@@ -1774,14 +1819,7 @@ def _tg_format_status(core_state: JarvisCoreState) -> str:
         f"{s.sensor} ({'pause' if s.paused else 'actif' if s.active else 'inactif'})"
         for s in core_state.blacklist.sensors
     )
-    mcps = rt.mcp_manager.status_summary() if getattr(rt, "mcp_manager", None) else []
-    mcp_summary = (
-        ", ".join(
-            f"{m['name']} ({'connecté' if m.get('connected') else 'hors ligne'})" for m in mcps
-        )
-        if mcps
-        else "aucun"
-    )
+    activity = _current_activity(core_state)
     return (
         f"🟢 Jarvis opérationnel.\n"
         f"- Présence PC : {'Oui' if rt.attention.presence.is_at_pc else 'Non'}\n"
@@ -1790,7 +1828,7 @@ def _tg_format_status(core_state: JarvisCoreState) -> str:
         f"- Raisonnement : {agent_cfg.thinking_mode if agent_cfg else 'auto'}\n"
         f"- Workspace : {ws or 'aucun'}\n"
         f"- Capteurs : {sensors or 'aucun'}\n"
-        f"- Serveurs MCP : {mcp_summary}"
+        f"- Activité : {'🟠 ' if activity['working'] else ''}{activity['label']}"
     )
 
 
@@ -2517,6 +2555,11 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     @application.get("/api/health")
     def health() -> dict[str, str]:
         return {"status": "ok", "service": "jarvis-core", "version": app_version()}
+
+    @application.get("/api/activity")
+    def get_activity() -> dict[str, Any]:
+        """Etat de travail courant : objectif ou tache autonome en cours."""
+        return _current_activity(core_state)
 
     @application.get("/api/version", response_model=VersionInfo)
     def get_version() -> VersionInfo:

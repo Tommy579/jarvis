@@ -64,7 +64,7 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   {
     cmd: "/status",
     arg: "",
-    desc: "Vérifier l'état de jarvis-core, WebSocket, capteurs et MCP",
+    desc: "Vérifier l'état de jarvis-core, WebSocket, capteurs et activité en cours",
     type: "immediate",
   },
   {

@@ -855,14 +855,13 @@ export function App() {
             .map((s) => `${s.sensor} (${s.paused ? "pause" : s.active ? "actif" : "inactif"})`)
             .join(", ");
           try {
-            const [health, mcps] = await Promise.all([
+            const [health, activity] = await Promise.all([
               apiClient.getHealth().catch(() => null),
-              apiClient.getMcpServers().catch(() => []),
+              apiClient.getActivity().catch(() => null),
             ]);
-            const mcpSummary =
-              mcps.length > 0
-                ? mcps.map((m) => `${m.name} (${m.connected ? "connecté" : "hors ligne"})`).join(", ")
-                : "aucun";
+            const activityLabel = activity
+              ? `${activity.working ? "🟠 " : ""}${activity.label}`
+              : "indisponible";
             store.appendSystemMessage(
               `### État des services\n\n` +
                 `| Service | État |\n` +
@@ -873,7 +872,7 @@ export function App() {
                 `| Raisonnement | \`${store.thinkingMode}\` |\n` +
                 `| Workspace | ${store.workspace ? `\`${store.workspace}\`` : "aucun"} |\n` +
                 `| Capteurs | ${activeSensors} |\n` +
-                `| Serveurs MCP | ${mcpSummary} |`
+                `| Activité | ${activityLabel} |`
             );
           } catch {
             store.appendSystemMessage("Impossible de récupérer l'état complet des services.");
