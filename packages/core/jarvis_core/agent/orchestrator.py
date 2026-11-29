@@ -1118,7 +1118,9 @@ class GoalOrchestrator:
                             ):
                                 break
                             try:
-                                ev = await asyncio.wait_for(self.supervisor.events.get(), timeout=5.0)
+                                ev = await asyncio.wait_for(
+                                    self.supervisor.events.get(), timeout=5.0
+                                )
                                 ev_data = [self._format_event(ev)]
                                 while not self.supervisor.events.empty():
                                     ev_data.append(

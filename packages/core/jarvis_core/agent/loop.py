@@ -135,6 +135,21 @@ class DelegateSubagentArgs(BaseModel):
     )
 
 
+class DelegateSubagentsArgs(BaseModel):
+    tasks: list[str] = Field(
+        min_length=2,
+        max_length=6,
+        description=(
+            "Sous-tâches indépendantes à exécuter en parallèle. Chaque entrée doit être "
+            "autonome (le sous-agent ne voit pas la conversation)."
+        ),
+    )
+    role: str = Field(
+        default="deep",
+        description="Rôle LLM ciblé pour tous les sous-agents ('deep', 'agent', 'memory').",
+    )
+
+
 @dataclass
 class AgentTurnResult:
     text: str
@@ -275,13 +290,7 @@ class AgentLoop:
         if "delegate_subagent" in self.tool_registry._tools:
             return
 
-        async def _handle_delegate_subagent(
-            task: str,
-            role: str = "deep",
-            context: str | None = None,
-            **kwargs: Any,
-        ) -> dict[str, Any]:
-            _ = kwargs
+        async def _execute_subagent(task: str, role: str, context: str | None) -> dict[str, Any]:
             if self.tool_registry.autonomy_policy.emergency_stop:
                 return {
                     "ok": False,
@@ -327,6 +336,36 @@ class AgentLoop:
                 ).model_dump()
             return out
 
+        async def _handle_delegate_subagent(
+            task: str,
+            role: str = "deep",
+            context: str | None = None,
+            **kwargs: Any,
+        ) -> dict[str, Any]:
+            _ = kwargs
+            return await _execute_subagent(task, role, context)
+
+        async def _handle_delegate_subagents(
+            tasks: list[str],
+            role: str = "deep",
+            **kwargs: Any,
+        ) -> dict[str, Any]:
+            """Sous-taches independantes lancees en parallele : le tour dure le plus long, pas la somme."""
+            _ = kwargs
+            if len(tasks) < 2:
+                return {"ok": False, "error": "Fournir au moins deux sous-taches independantes."}
+            results = await asyncio.gather(
+                *[_execute_subagent(task, role, None) for task in tasks[:6]],
+                return_exceptions=True,
+            )
+            payload: list[dict[str, Any]] = []
+            for task, result in zip(tasks[:6], results, strict=False):
+                if isinstance(result, BaseException):
+                    payload.append({"task": task, "ok": False, "error": str(result)})
+                else:
+                    payload.append({"task": task, **result})
+            return {"ok": True, "count": len(payload), "results": payload}
+
         self.tool_registry.register(
             ToolSpec(
                 name="delegate_subagent",
@@ -339,6 +378,19 @@ class AgentLoop:
                 risk=RiskLevel.READ_ONLY,
             )
         )
+        if "delegate_subagents" not in self.tool_registry._tools:
+            self.tool_registry.register(
+                ToolSpec(
+                    name="delegate_subagents",
+                    description=(
+                        "Lance 2 à 6 sous-tâches indépendantes en parallèle et rend leurs résultats. "
+                        "À utiliser dès que plusieurs recherches ou vérifications ne dépendent pas l'une de l'autre."
+                    ),
+                    handler=_handle_delegate_subagents,
+                    args_model=DelegateSubagentsArgs,
+                    risk=RiskLevel.READ_ONLY,
+                )
+            )
 
     @staticmethod
     async def _maybe_call(cb: Callable[..., Any] | None, arg: Any) -> None:
