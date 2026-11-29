@@ -447,6 +447,7 @@ class AgentLoop:
         on_heartbeat: Callable[[dict[str, Any]], Any] | None = None,
         skip_memory_write: bool = False,
         ask_terminal_approval: bool | None = None,
+        on_sentence_ready: Callable[[str], Any] | None = None,
     ) -> AgentTurnResult:
         if ask_terminal_approval is None:
             effective_ask, user_input = extract_ask_flag(user_input)
@@ -482,6 +483,7 @@ class AgentLoop:
                 on_heartbeat=on_heartbeat,
                 skip_memory_write=skip_memory_write,
                 ask_terminal_approval=effective_ask,
+                on_sentence_ready=on_sentence_ready,
             )
 
     @staticmethod
@@ -524,8 +526,10 @@ class AgentLoop:
         on_heartbeat: Callable[[dict[str, Any]], Any] | None = None,
         skip_memory_write: bool = False,
         ask_terminal_approval: bool = False,
+        on_sentence_ready: Callable[[str], Any] | None = None,
     ) -> AgentTurnResult:
         self._active_ask_terminal_approval = ask_terminal_approval
+        sentence_cb = on_sentence_ready or self.on_sentence_ready
         self._set_state(AgentState.THINKING)
 
         user_msg = Message(
@@ -721,8 +725,8 @@ class AgentLoop:
                                     self._set_state(AgentState.SPEAKING)
                                     text_chunks.append(delta.text)
                                     await self._maybe_call(on_delta, delta.text)
-                                    if self.on_sentence_ready:
-                                        self.on_sentence_ready(delta.text)
+                                    if sentence_cb is not None:
+                                        await self._maybe_call(sentence_cb, delta.text)
                                 if delta.tool_calls:
                                     turn_tool_calls.extend(delta.tool_calls)
                                     if allow_early_dispatch:
