@@ -10,6 +10,7 @@ export type SensitivityLevel = "normal" | "privé" | "très privé";
 
 export interface UserTextPayload {
   text: string;
+  voice: boolean | null;
 }
 
 export interface UserTextEvent {

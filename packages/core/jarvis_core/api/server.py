@@ -151,6 +151,106 @@ from ..updates import check_for_update
 from ..voice_profiles import VoiceProfileStore, decode_audio_to_16k
 
 logger = logging.getLogger(__name__)
+
+
+class _SentenceTtsStreamer:
+    """Synthese vocale par phrase pendant le streaming d'un tour.
+
+    La voix demarre des la premiere phrase complete au lieu d'attendre `assistant.done` :
+    sur une reponse de trois phrases, cela avance la lecture de plusieurs secondes.
+    """
+
+    MIN_CHARS = 12
+    MAX_CHARS = 240
+    _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+|\n+")
+
+    def __init__(
+        self,
+        synthesize: Any,
+        send_chunk: Any,
+        *,
+        enabled: bool = True,
+    ) -> None:
+        self._synthesize = synthesize
+        self._send_chunk = send_chunk
+        self._buffer = ""
+        self._pending = ""
+        self._queue: asyncio.Queue[str | None] = asyncio.Queue()
+        self._seq = 0
+        self.enabled = enabled
+        self._task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        if self.enabled and self._task is None:
+            self._task = asyncio.create_task(self._run())
+
+    def feed(self, chunk: str) -> None:
+        """Appele pour chaque token du flux : met de cote les phrases completes."""
+        if not self.enabled or not chunk:
+            return
+        self._buffer += chunk
+        for sentence in self._extract(final=False):
+            self._queue.put_nowait(sentence)
+
+    def _extract(self, *, final: bool) -> list[str]:
+        """Extrait les phrases completes ; les fragments trop courts sont fusionnes avec la suite."""
+        sentences: list[str] = []
+        while True:
+            match = self._SENTENCE_END.search(self._buffer)
+            if not match:
+                break
+            candidate = self._buffer[: match.start()].strip()
+            self._buffer = self._buffer[match.end() :]
+            if not candidate:
+                continue
+            merged = f"{self._pending} {candidate}".strip() if self._pending else candidate
+            if len(merged) < self.MIN_CHARS:
+                self._pending = merged
+                continue
+            self._pending = ""
+            sentences.append(merged[: self.MAX_CHARS])
+        if final:
+            tail = f"{self._pending} {self._buffer}".strip()
+            self._pending = ""
+            self._buffer = ""
+            if tail:
+                sentences.append(tail[: self.MAX_CHARS])
+        return sentences
+
+    def close(self) -> None:
+        if not self.enabled:
+            return
+        for sentence in self._extract(final=True):
+            self._queue.put_nowait(sentence)
+        self._queue.put_nowait(None)
+
+    async def _run(self) -> None:
+        while True:
+            sentence = await self._queue.get()
+            if sentence is None:
+                break
+            try:
+                audio, _sample_rate = await self._synthesize(sentence)
+            except Exception:
+                logger.debug("TTS phrase impossible", exc_info=True)
+                continue
+            if not audio:
+                continue
+            self._seq += 1
+            try:
+                await self._send_chunk(self._seq, audio)
+            except Exception:
+                return
+
+    async def wait(self, timeout: float = 30.0) -> None:
+        if self._task is None:
+            return
+        try:
+            await asyncio.wait_for(self._task, timeout=timeout)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            self._task.cancel()
+
+
 SLUG_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 CLIENT_WS_ADAPTER = TypeAdapter(ClientWsEvent)
 
@@ -771,6 +871,7 @@ class JarvisCoreState:
         on_tool_call: Any | None = None,
         on_tool_result: Any | None = None,
         on_done: Any | None = None,
+        on_sentence: Any | None = None,
     ) -> ChatMessage:
         runtime = self.ensure_runtime()
         if self.active_visual_artifact is not None:
@@ -834,6 +935,7 @@ class JarvisCoreState:
                 on_tool_call=_handle_tool_call,
                 on_tool_result=_handle_tool_result,
                 preserve_full_output=preserve_full_output or is_telegram,
+                on_sentence_ready=on_sentence,
             )
             reply = turn_res.text.strip() or "Tache executee."
             if is_telegram:
@@ -3916,8 +4018,17 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             async with ws_send_lock:
                 await websocket.send_json({"type": event_type, "payload": payload})
 
-        async def _run_user_turn(text: str) -> None:
+        async def _run_user_turn(text: str, voice: bool = False) -> None:
             await _send_ws("state", {"value": "thinking"})
+            # Voix : synthese par phrase pendant le flux, au lieu d'attendre la fin du tour.
+            tts = _SentenceTtsStreamer(
+                core_state.synthesize_speech,
+                lambda seq, audio: _send_ws(
+                    "tts.chunk", {"audio": audio, "seq": seq, "is_last": False}
+                ),
+                enabled=voice,
+            )
+            tts.start()
             try:
                 await core_state.run_chat_turn(
                     text,
@@ -3940,8 +4051,11 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                     on_done=lambda mid, usage_dict: _send_ws(
                         "assistant.done", {"message_id": mid, "usage": usage_dict}
                     ),
+                    on_sentence=tts.feed if voice else None,
                 )
             finally:
+                tts.close()
+                await tts.wait()
                 try:
                     await _send_ws("state", {"value": "idle"})
                 except Exception:
@@ -3969,7 +4083,9 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 if event.type == "user.text":
                     for t in list(turn_tasks):
                         t.cancel()
-                    task = asyncio.create_task(_run_user_turn(event.payload.text))
+                    task = asyncio.create_task(
+                        _run_user_turn(event.payload.text, getattr(event.payload, "voice", False))
+                    )
                     turn_tasks.add(task)
                     task.add_done_callback(turn_tasks.discard)
                 elif event.type == "user.interrupt":

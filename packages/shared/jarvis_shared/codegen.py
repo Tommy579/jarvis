@@ -111,6 +111,9 @@ def generate_typescript() -> str:
         lines.append(f"export interface {model.__name__} {{")
         for field_name, field_info in model.model_fields.items():
             ts_field_type = _ts_type(field_info.annotation)
+            # Seuls les champs sans valeur par defaut ET sans null sont optionnels cote
+            # TypeScript. Marquer tout champ a valeur par defaut comme optionnel rend le
+            # client plus permissif que le serveur et casse la compilation stricte du front.
             optional_mark = (
                 "?"
                 if not field_info.is_required()

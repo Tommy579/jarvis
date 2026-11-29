@@ -444,7 +444,7 @@ describe("JarvisWsClient", () => {
       WebSocketImpl: MockWebSocket as unknown as typeof WebSocket,
     });
 
-    const sentNow = client.send({ type: "user.text", payload: { text: "bonjour" } });
+    const sentNow = client.send({ type: "user.text", payload: { text: "bonjour", voice: false } });
     expect(sentNow).toBe(false);
     expect(client.queuedCount()).toBe(1);
 
@@ -457,7 +457,7 @@ describe("JarvisWsClient", () => {
     expect(sock.sent).toHaveLength(1);
     expect(JSON.parse(sock.sent[0])).toEqual({
       type: "user.text",
-      payload: { text: "bonjour" },
+      payload: { text: "bonjour", voice: false },
     });
   });
 
@@ -511,7 +511,7 @@ describe("JarvisWsClient", () => {
       WebSocketImpl: MockWebSocket as unknown as typeof WebSocket,
     });
     for (let i = 0; i < 60; i += 1) {
-      client.send({ type: "user.text", payload: { text: `msg-${i}` } });
+      client.send({ type: "user.text", payload: { text: `msg-${i}`, voice: false } });
     }
     expect(client.queuedCount()).toBe(50);
 

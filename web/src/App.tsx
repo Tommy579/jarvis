@@ -997,7 +997,12 @@ export function App() {
         : effectiveOutgoing;
 
       if (wsClientRef.current && useJarvisStore.getState().wsConnected) {
-        wsClientRef.current.send({ type: "user.text", payload: { text: payloadText } });
+        const voiceOn =
+          micActiveRef.current || useJarvisStore.getState().voiceMode !== "off";
+        wsClientRef.current.send({
+          type: "user.text",
+          payload: { text: payloadText, voice: voiceOn },
+        });
         return;
       }
       setSphereState("thinking");

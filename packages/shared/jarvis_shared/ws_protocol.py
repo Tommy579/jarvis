@@ -18,6 +18,9 @@ UrgencyLiteral = Literal[0, 1, 2, 3, 4]
 
 class UserTextPayload(BaseModel):
     text: str
+    # Le client demande la lecture vocale : le serveur renvoie des tts.chunk par phrase.
+    # Optional (None) pour rester compatible avec les clients qui n'envoient que `text`.
+    voice: bool | None = None
 
 
 class UserTextEvent(BaseModel):
