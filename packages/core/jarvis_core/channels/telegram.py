@@ -110,6 +110,197 @@ class TelegramMessageResult:
     media_kind: str | None = None
 
 
+class TelegramStatusMessage:
+    """Un seul message Telegram qui se met a jour au fil de la reflexion.
+
+    Telegram permet de modifier un message deja envoye (editMessageText) : inutile
+    d'en envoyer un par etape. L'animation de chargement n'existe pas dans un
+    message, seul l'indicateur « en train d'ecrire » (sendChatAction) est anime ;
+    il dure 5 secondes et doit etre relance. Le debit de modification n'est pas
+    documente : on reste a une modification toutes les 1,2 s, dernier etat gagne.
+    """
+
+    MIN_EDIT_INTERVAL = 1.2
+    TYPING_INTERVAL = 4.0
+    MAX_STATUS_CHARS = 4000
+
+    def __init__(
+        self,
+        bot: Any,
+        chat_id: int,
+        *,
+        min_edit_interval: float | None = None,
+        typing_interval: float | None = None,
+    ) -> None:
+        self.bot = bot
+        self.chat_id = int(chat_id)
+        self.message_id: int | None = None
+        self.min_edit_interval = (
+            self.MIN_EDIT_INTERVAL if min_edit_interval is None else float(min_edit_interval)
+        )
+        self.typing_interval = (
+            self.TYPING_INTERVAL if typing_interval is None else float(typing_interval)
+        )
+        self._last_text = ""
+        self._last_edit = 0.0
+        self._pending: str | None = None
+        self._flush_task: Any | None = None
+        self._typing_task: Any | None = None
+        self._closed = False
+        self.edits = 0
+        self.sends = 0
+        self.failures = 0
+
+    async def start(self, text: str) -> None:
+        """Envoie le message de statut initial et lance l'indicateur de frappe."""
+        import asyncio
+
+        clean = _truncate_status(text)
+        sent = await self.bot.send_message(chat_id=self.chat_id, text=clean)
+        self.message_id = getattr(sent, "message_id", None)
+        self._last_text = clean
+        self.sends += 1
+        self._last_edit = asyncio.get_running_loop().time()
+        self._typing_task = asyncio.create_task(self._typing_loop())
+
+    async def _typing_loop(self) -> None:
+        import asyncio
+
+        while not self._closed:
+            try:
+                await self.bot.send_chat_action(chat_id=self.chat_id, action="typing")
+            except Exception as exc:  # noqa: BLE001 - jamais bloquant pour le tour
+                logger.debug(
+                    "Echec send_chat_action Telegram: %s", redact_telegram_secrets(str(exc))
+                )
+            await asyncio.sleep(self.typing_interval)
+
+    async def update(self, text: str) -> None:
+        """Programme une modification ; les etats intermediaires sont remplaces."""
+        import asyncio
+
+        if self._closed or self.message_id is None:
+            return
+        clean = _truncate_status(text)
+        if not clean or clean == self._last_text:
+            return
+        self._pending = clean
+        if self._flush_task is None or self._flush_task.done():
+            self._flush_task = asyncio.create_task(self._flush())
+
+    async def _flush(self) -> None:
+        import asyncio
+
+        while self._pending is not None and not self._closed:
+            now = asyncio.get_running_loop().time()
+            wait = self.min_edit_interval - (now - self._last_edit)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            text = self._pending
+            self._pending = None
+            if text is None or text == self._last_text:
+                continue
+            await self._edit(text)
+
+    async def _edit(self, text: str) -> bool:
+        import asyncio
+
+        if self.message_id is None:
+            return False
+        try:
+            await self.bot.edit_message_text(
+                chat_id=self.chat_id, message_id=self.message_id, text=text
+            )
+        except Exception as exc:  # noqa: BLE001 - un statut ne doit jamais casser le tour
+            message = str(exc).lower()
+            if "not modified" in message:
+                self._last_text = text
+                return True
+            if "429" in message or "retry after" in message or "too many requests" in message:
+                # Telegram a throttle : on garde le dernier etat pour le prochain creneau.
+                self._pending = text
+                await asyncio.sleep(2.0)
+                return False
+            self.failures += 1
+            logger.warning(
+                "Echec edition message de statut Telegram: %s",
+                redact_telegram_secrets(str(exc)),
+            )
+            return False
+        self._last_text = text
+        self._last_edit = asyncio.get_running_loop().time()
+        self.edits += 1
+        return True
+
+    async def stop_typing(self) -> None:
+        import asyncio
+
+        if self._typing_task is not None and not self._typing_task.done():
+            self._typing_task.cancel()
+            try:
+                await self._typing_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        self._typing_task = None
+
+    async def finish(self, text: str, *, reply_markup: Any | None = None) -> list[str]:
+        """Remplace le statut par la conclusion. Rend les morceaux restants a envoyer.
+
+        Si le texte tient sous la limite Telegram, il est ecrit dans le message de
+        statut. Sinon le premier morceau y est ecrit et les autres sont rendus a
+        l'appelant, qui les envoie en messages separes. Si l'edition echoue, tout le
+        texte est rendu pour un envoi normal.
+        """
+        import asyncio
+
+        await self.stop_typing()
+        self._closed = True
+        if self._flush_task is not None and not self._flush_task.done():
+            self._flush_task.cancel()
+        chunks = split_telegram_text(text)
+        if not chunks:
+            await self.delete()
+            return []
+        if self.message_id is None:
+            return chunks
+        first = chunks[0]
+        try:
+            await self.bot.edit_message_text(
+                chat_id=self.chat_id,
+                message_id=self.message_id,
+                text=first,
+                reply_markup=reply_markup,
+            )
+        except Exception as exc:  # noqa: BLE001
+            message = str(exc).lower()
+            if "not modified" in message:
+                return chunks[1:]
+            logger.warning(
+                "Echec edition finale Telegram, envoi separe: %s",
+                redact_telegram_secrets(str(exc)),
+            )
+            await asyncio.sleep(0)
+            return chunks
+        self.edits += 1
+        self._last_text = first
+        return chunks[1:]
+
+    async def delete(self) -> None:
+        if self.message_id is None:
+            return
+        try:
+            await self.bot.delete_message(chat_id=self.chat_id, message_id=self.message_id)
+        except Exception:  # noqa: BLE001 - suppression best-effort
+            pass
+
+
+def _truncate_status(text: str) -> str:
+    clean = str(text or "").strip()
+    if len(clean) <= TelegramStatusMessage.MAX_STATUS_CHARS:
+        return clean
+    return clean[: TelegramStatusMessage.MAX_STATUS_CHARS - 1].rstrip() + "…"
+
+
 def build_approval_keyboard(approval_id: str) -> list[list[dict[str, str]]]:
     return [
         [
@@ -230,6 +421,8 @@ class TelegramGateway:
         bot_token: str | None = None,
         allowed_chat_id: int | str | None = None,
         on_text: Callable[[str], Awaitable[str]] | None = None,
+        on_text_progress: Callable[[str, Callable[[str], Awaitable[None]]], Awaitable[str]]
+        | None = None,
         on_voice: Callable[[bytes], Awaitable[tuple[str, bytes | None]]] | None = None,
         on_photo: Callable[[bytes, str], Awaitable[str]] | None = None,
         on_command: Callable[[str, str], Awaitable[str]] | None = None,
@@ -245,6 +438,7 @@ class TelegramGateway:
         )
         self.allowed_chat_id = int(raw_chat) if str(raw_chat).strip() else None
         self.on_text = on_text
+        self.on_text_progress = on_text_progress
         self.on_voice = on_voice
         self.on_photo = on_photo
         self.on_command = on_command
@@ -300,7 +494,12 @@ class TelegramGateway:
         return TelegramMessageResult(authorized=True, reply_text=f"Commande /{cmd} recue.")
 
     async def handle_text(
-        self, chat_id: int, text: str, *, user_id: int | None = None
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        user_id: int | None = None,
+        status: TelegramStatusMessage | None = None,
     ) -> TelegramMessageResult:
         if not self.is_authorized(chat_id, user_id=user_id):
             return TelegramMessageResult(authorized=False, reply_text="")
@@ -317,6 +516,18 @@ class TelegramGateway:
                 parts[0],
                 parts[1] if len(parts) > 1 else "",
                 user_id=user_id,
+            )
+        if status is not None and self.on_text_progress is not None:
+            reply = strip_telegram_continuation_markers(
+                await self.on_text_progress(stripped, status.update)
+            )
+            visual = self.pop_visual_media() if self.pop_visual_media is not None else None
+            return TelegramMessageResult(
+                authorized=True,
+                reply_text=reply,
+                media_bytes=visual[0] if visual else None,
+                media_filename=visual[1] if visual else None,
+                media_kind=visual[2] if visual else None,
             )
         if self.on_text:
             reply = strip_telegram_continuation_markers(await self.on_text(stripped))
@@ -489,8 +700,51 @@ class TelegramGateway:
                 w in text.lower() for w in ("vocal", "en audio", "à l'oral", "parle", "dis-le")
             )
             clean_text = text[6:].strip() if text.lower().startswith("/vocal") else text
-            res = await self.handle_text(message.chat.id, clean_text, user_id=sender_id)
+            # Suivi dynamique : un seul message modifie au fil de la reflexion, plutot
+            # qu'un message par etape. Les commandes slash gardent le flux classique.
+            status: TelegramStatusMessage | None = None
+            if self.on_text_progress is not None and not clean_text.lstrip().startswith("/"):
+                status = TelegramStatusMessage(bot, message.chat.id)
+                try:
+                    await status.start("🔎 Analyse de la demande…")
+                except Exception as exc:  # noqa: BLE001 - on retombe sur le flux simple
+                    logger.warning(
+                        "Echec envoi message de statut Telegram: %s",
+                        redact_telegram_secrets(str(exc)),
+                    )
+                    status = None
+            res = await self.handle_text(
+                message.chat.id, clean_text, user_id=sender_id, status=status
+            )
             clean_reply = strip_telegram_continuation_markers(res.reply_text)
+            if status is not None and res.authorized:
+                if res.media_bytes:
+                    # Media + texte : le message de statut est supprime, le media part
+                    # separement avec le texte en legende.
+                    await status.delete()
+                    await _send_visual_media(message, res)
+                    if clean_reply:
+                        await _answer_split(
+                            message, clean_reply, markup=_to_markup(res.inline_keyboard)
+                        )
+                    return
+                remaining = await status.finish(
+                    clean_reply, reply_markup=_to_markup(res.inline_keyboard)
+                )
+                for chunk in remaining:
+                    await message.answer(chunk, parse_mode=None)
+                if not clean_reply:
+                    return
+                if res.voice_ogg or wants_voice:
+                    voice_bytes = res.voice_ogg or await asyncio.to_thread(
+                        self.synthesize_voice, clean_reply
+                    )
+                    if voice_bytes:
+                        await message.answer_voice(
+                            BufferedInputFile(voice_bytes, filename="jarvis.mp3"),
+                            parse_mode=None,
+                        )
+                return
             if res.authorized and clean_reply:
                 await _send_visual_media(message, res)
                 markup = _to_markup(res.inline_keyboard)

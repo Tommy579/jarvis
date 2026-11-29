@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1713,13 +1714,40 @@ def _default_auto_model(core_state: JarvisCoreState) -> str:
     return agent_def.model if agent_def else "deepseek/deepseek-v4.1-flash-1017"
 
 
-async def execute_telegram_text(core_state: JarvisCoreState, text: str) -> str:
-    """Traite un message texte Telegram en conservant le workspace actif et le mode auto/ask."""
+async def execute_telegram_text(
+    core_state: JarvisCoreState,
+    text: str,
+    on_status: Callable[[str], Awaitable[None]] | None = None,
+) -> str:
+    """Traite un message texte Telegram en conservant le workspace actif et le mode auto/ask.
+
+    on_status recoit l'etat courant de la reflexion (outil appele, redaction) pour que
+    le canal Telegram modifie un seul message au fil du tour au lieu d'en envoyer un
+    par etape.
+    """
     from jarvis_core.channels.telegram import strip_telegram_continuation_markers
 
     rt = core_state.runtime
     if rt and getattr(rt, "attention", None):
         rt.attention.presence.record_telegram_activity()
+
+    async def _status(message: str) -> None:
+        if on_status is None:
+            return
+        try:
+            await on_status(message)
+        except Exception as exc:  # noqa: BLE001 - un statut ne doit jamais casser le tour
+            logger.debug("Statut Telegram ignore : %s", exc)
+
+    async def _on_tool_call(tool_call: Any, *args: Any) -> None:
+        _ = args
+        name = getattr(tool_call, "name", "outil")
+        await _status(f"🔧 {name} — en cours…")
+
+    async def _on_delta(chunk: str, *args: Any) -> None:
+        _ = (chunk, args)
+        await _status("✍️ Rédaction de la réponse…")
+
     tg_mode = (core_state.db.get_setting("telegram_terminal_mode") or "auto").strip().lower()
     effective_text = (
         f"/ask {text}"
@@ -1731,6 +1759,8 @@ async def execute_telegram_text(core_state: JarvisCoreState, text: str) -> str:
         payload,
         channel="telegram",
         preserve_full_output=True,
+        on_tool_call=_on_tool_call if on_status is not None else None,
+        on_delta=_on_delta if on_status is not None else None,
     )
     return strip_telegram_continuation_markers(res.content)
 
@@ -2149,6 +2179,13 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                     async def _tg_text(text: str) -> str:
                         return await execute_telegram_text(core_state, text)
 
+                    async def _tg_text_progress(
+                        text: str, update_status: Callable[[str], Awaitable[None]]
+                    ) -> str:
+                        return await execute_telegram_text(
+                            core_state, text, on_status=update_status
+                        )
+
                     async def _tg_voice(audio_bytes: bytes) -> tuple[str, bytes | None]:
                         rt = core_state.runtime
                         if rt and getattr(rt, "attention", None):
@@ -2245,6 +2282,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                         bot_token=tg_token,
                         allowed_chat_id=tg_chat,
                         on_text=_tg_text,
+                        on_text_progress=_tg_text_progress,
                         on_voice=_tg_voice,
                         on_photo=_tg_photo,
                         on_command=_tg_cmd,
