@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import inspect
 import json
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -33,6 +34,7 @@ from jarvis_core.tools.registry import (
     ToolSpec,
     contains_untrusted_tags,
     extract_ask_flag,
+    has_family_match,
     wrap_untrusted_content,
 )
 
@@ -42,6 +44,46 @@ _CURRENT_SUBAGENT_DEPTH: contextvars.ContextVar[int] = contextvars.ContextVar(
 _CURRENT_HAS_UNTRUSTED: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "jarvis_has_untrusted", default=False
 )
+
+# Marqueurs qui excluent un tour du mode "rapide" (pas de raisonnement explicite).
+_COMPLEXITY_MARKERS = (
+    "analyse",
+    "architecture",
+    "audit",
+    "bug",
+    "cherche",
+    "code",
+    "compare",
+    "corrige",
+    "debug",
+    "explique",
+    "optimise",
+    "plan",
+    "pourquoi",
+    "refactor",
+    "regarde",
+    "securite",
+    "test",
+    "trouve",
+    "verifie",
+)
+
+
+def is_trivial_turn(text: str) -> bool:
+    """Vrai pour une demande courte et simple (heure, meteo, oui/non, politesse).
+
+    Sert a couper le raisonnement explicite sur ces tours : le modele n'a rien a planifier,
+    et les tokens de reflexion sont du temps d'attente pur pour Tom.
+    """
+    words = re.findall(r"[\w'-]+", text or "")
+    if not words or len(words) > 14:
+        return False
+    lowered = (text or "").lower()
+    if any(marker in lowered for marker in _COMPLEXITY_MARKERS):
+        return False
+    if has_family_match(lowered):
+        return False
+    return True
 
 
 def ensure_concise_response(text: str, max_chars: int = 320, max_sentences: int = 2) -> str:
@@ -556,16 +598,35 @@ class AgentLoop:
                     accepts_varkw = any(
                         p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
                     )
+                    trivial_turn = iteration == 1 and is_trivial_turn(user_input)
+                    if (
+                        trivial_turn
+                        and self.fast_chat_model
+                        and not model_override
+                        and not autonomous_run
+                        and not supervised_subagent
+                    ):
+                        # Tour simple : on prend le modele le plus rapide disponible.
+                        stream_kwargs["model_override"] = self.fast_chat_model
+                        if self.fast_chat_provider:
+                            stream_kwargs["provider_override"] = self.fast_chat_provider
                     if accepts_varkw or "model_override" in sig.parameters:
-                        stream_kwargs["model_override"] = model_override
+                        stream_kwargs["model_override"] = stream_kwargs.get(
+                            "model_override", model_override
+                        )
                     if accepts_varkw or "provider_override" in sig.parameters:
-                        stream_kwargs["provider_override"] = provider_override
+                        stream_kwargs["provider_override"] = stream_kwargs.get(
+                            "provider_override", provider_override
+                        )
                     if accepts_varkw or "fallback_models_override" in sig.parameters:
                         stream_kwargs["fallback_models_override"] = fallback_models_override
                     if accepts_varkw or "timeout_s" in sig.parameters:
                         stream_kwargs["timeout_s"] = effective_step_timeout
                     if accepts_varkw or "require_trusted" in sig.parameters:
                         stream_kwargs["require_trusted"] = require_trusted_provider
+                    if accepts_varkw or "thinking_mode" in sig.parameters:
+                        # Tour simple : pas de raisonnement explicite. None = mode du role.
+                        stream_kwargs["thinking_mode"] = "off" if trivial_turn else None
                 except (TypeError, ValueError):
                     pass
                 budget_stopped = False

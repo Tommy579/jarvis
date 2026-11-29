@@ -480,6 +480,7 @@ class LLMRouter:
         fallback_models_override: list[str] | None = None,
         timeout_s: float | None = None,
         require_trusted: bool = False,
+        thinking_mode: str | None = None,
     ) -> StreamDelta:
         route = self._resolve_route(
             role,
@@ -503,9 +504,9 @@ class LLMRouter:
                     f"Aucun fournisseur de confiance disponible pour les donnees tres privees (role '{role}')."
                 )
             raise ProviderError(f"Aucun fournisseur configure pour le role '{role}'.")
-        candidates = self._filter_candidates_by_budget(candidates)
+        candidates = self._filter_candidates_by_budget(candidates)[:MAX_FALLBACK_ATTEMPTS]
 
-        effective_thinking = self._effective_thinking_mode(route)
+        effective_thinking = thinking_mode or self._effective_thinking_mode(route)
         last_err: Exception | None = None
         for provider, model_id in candidates:
             try:
@@ -549,6 +550,7 @@ class LLMRouter:
         fallback_models_override: list[str] | None = None,
         timeout_s: float | None = None,
         require_trusted: bool = False,
+        thinking_mode: str | None = None,
     ) -> AsyncIterator[StreamDelta]:
         route = self._resolve_route(
             role,
@@ -570,9 +572,9 @@ class LLMRouter:
                     f"Aucun fournisseur de confiance disponible pour les donnees tres privees (role '{role}')."
                 )
             raise ProviderError(f"Aucun fournisseur configure pour le role '{role}'.")
-        candidates = self._filter_candidates_by_budget(candidates)
+        candidates = self._filter_candidates_by_budget(candidates)[:MAX_FALLBACK_ATTEMPTS]
 
-        effective_thinking = self._effective_thinking_mode(route)
+        effective_thinking = thinking_mode or self._effective_thinking_mode(route)
         last_err: Exception | None = None
         for provider, model_id in candidates:
             try:
