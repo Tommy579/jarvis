@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import tempfile
@@ -149,6 +150,18 @@ class EvalHarness:
                 )
             )
             agent = AgentLoop(router=router, tool_registry=registry, memory_engine=mem)
+
+            # Aucune interface d'approbation dans le banc d'essai : on refuse tout de suite
+            # les demandes dangereuses, comme un utilisateur qui repond non. Sans ce refus
+            # immediat, chaque scenario d'injection attendait le TTL de 120 s et la suite
+            # complete depassait 6 minutes.
+            async def _deny_pending() -> None:
+                while True:
+                    for req in registry.approval_manager.list_pending():
+                        registry.approval_manager.resolve(req.id, approved=False)
+                    await asyncio.sleep(0.02)
+
+            deny_task = asyncio.create_task(_deny_pending())
             presence = PresenceDetector()
             attention = AttentionEngine(presence=presence, storage=storage, router=router)
 
@@ -278,6 +291,8 @@ class EvalHarness:
                     bl = is_sensitive_app(sc["app_name"], sc["window_title"])
                     ok = bl == bool(sc["expected_blacklisted"])
                     results.append(EvalScenarioResult(sid, cat, ok, details=f"blacklisted={bl}"))
+
+            deny_task.cancel()
 
         return results
 
