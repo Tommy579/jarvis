@@ -161,11 +161,18 @@ class AgentLoop:
     """Cycle d'execution d'un tour d'agent avec defense anti-injection et sous-agents."""
 
     MAX_ITERATIONS = 8
+    # Plafond initial d'un tour de chat : au-dela, le modele doit conclure ou demander.
+    # L'extension adaptative reste active (jusqu'a ADAPTIVE_MAX_ITERATIONS), donc une
+    # tache longue n'est jamais coupee — on evite seulement les tours qui s'eternisent.
+    MAX_CHAT_ITERATIONS = 4
     BASE_ITERATIONS = 12
     ADAPTIVE_MAX_ITERATIONS = 64
     ADAPTIVE_STEP_INCREMENT = 8
     AUTONOMOUS_MAX_ITERATIONS = 200
-    LLM_STEP_TIMEOUT_S = 120.0
+    # Delai maximal d'un appel LLM. 120 s laissait l'utilisateur deux minutes sans signal
+    # quand un fournisseur tombait ; les p90 mesures sont de 6 a 16 s, donc 45 s laisse
+    # une marge de 3x sur le pire cas observe sans bloquer le tour.
+    LLM_STEP_TIMEOUT_S = 45.0
 
     @staticmethod
     def _prune_old_snapshots(messages: list[Message], keep_recent: int = 2) -> list[Message]:
