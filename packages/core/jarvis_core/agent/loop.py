@@ -797,7 +797,7 @@ class AgentLoop:
                                 recent_tools=[tc.name for tc in all_tool_calls[-5:]],
                             ) from exc
                         if attempt_idx + 1 < max_attempts:
-                            await asyncio.sleep(1.5 * (attempt_idx + 1))
+                            await asyncio.sleep(0.4 * (attempt_idx + 1))
                             continue
                         turn_error = "timeout"
                         step_failed_msg = (
@@ -809,7 +809,7 @@ class AgentLoop:
                         if supervised_subagent:
                             raise
                         if attempt_idx + 1 < max_attempts:
-                            await asyncio.sleep(1.5 * (attempt_idx + 1))
+                            await asyncio.sleep(0.4 * (attempt_idx + 1))
                             continue
                         turn_error = str(exc)
                         step_failed_msg = (
