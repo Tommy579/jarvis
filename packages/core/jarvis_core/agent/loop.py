@@ -582,6 +582,18 @@ class AgentLoop:
                 *self.history,
             ]
 
+        # Consigne de batching : chaque iteration est un aller-retour complet avec le modele.
+        if context_messages and context_messages[0].role == Role.SYSTEM:
+            _batching_hint = (
+                "\n\n### Efficacite des appels d'outils\n"
+                "Regroupe les appels independants dans un meme message (plusieurs tool_calls "
+                "en une seule reponse) plutot qu'un aller-retour par outil. Chaque iteration "
+                "coute un tour de modele complet."
+            )
+            context_messages[0] = context_messages[0].model_copy(
+                update={"content": context_messages[0].content + _batching_hint}
+            )
+
         has_untrusted = user_msg.contains_untrusted
         depth_token = _CURRENT_SUBAGENT_DEPTH.set(
             max(self.subagent_depth, _CURRENT_SUBAGENT_DEPTH.get())
@@ -657,10 +669,21 @@ class AgentLoop:
                         },
                     )
 
+                # Sous-ensemble d'outils par tour : les 61 schemas pesent ~10 000 tokens.
+                # JARVIS_TOOL_SUBSET=0 revient au comportement historique (tous les outils).
+                tool_subset_enabled = os.environ.get("JARVIS_TOOL_SUBSET", "1") != "0"
+                # Outils deja utilises (ce tour ou le tour precedent) : ils restent dans le
+                # schema pour qu'un « continue » apres une modification de fichier ne perde
+                # pas write_file/run_command.
+                sticky_tools: set[str] = {tc.name for tc in all_tool_calls}
+                for msg in context_messages[-6:]:
+                    sticky_tools.update(tc.name for tc in msg.tool_calls)
                 tools_schema = self.tool_registry.list_schemas(
                     has_untrusted_context=has_untrusted,
                     allowed_tools=self.allowed_tools,
                     excluded_tools=self.excluded_tools,
+                    intent=user_input if tool_subset_enabled else None,
+                    recent_tools=sticky_tools if tool_subset_enabled else None,
                 )
 
                 text_chunks: list[str] = []
@@ -812,21 +835,10 @@ class AgentLoop:
                         final_text = strip_telegram_continuation_markers(final_text)
                     elif not preserve_full_output:
                         final_text = ensure_concise_response(final_text)
-                # Sous-ensemble d'outils par tour : les 61 schemas pesent ~10 000 tokens.
-                # JARVIS_TOOL_SUBSET=0 revient au comportement historique (tous les outils).
-                tool_subset_enabled = os.environ.get("JARVIS_TOOL_SUBSET", "1") != "0"
-                # Outils deja utilises (ce tour ou le tour precedent) : ils restent dans le
-                # schema pour qu'un « continue » apres une modification de fichier ne perde
-                # pas write_file/run_command.
-                sticky_tools: set[str] = {tc.name for tc in all_tool_calls}
-                for msg in context_messages[-6:]:
-                    sticky_tools.update(tc.name for tc in msg.tool_calls)
                     assistant_msg = Message(role=Role.ASSISTANT, content=final_text)
                     self.history.append(assistant_msg)
                     completed_normally = True
                     break
-                    intent=user_input if tool_subset_enabled else None,
-                    recent_tools=sticky_tools if tool_subset_enabled else None,
 
                 if max_tokens_budget is not None and total_tokens >= max_tokens_budget:
                     await self._cancel_in_flight(in_flight_tool_tasks)
