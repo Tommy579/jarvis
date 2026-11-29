@@ -14,6 +14,56 @@ from .embeddings import EmbeddingEngine
 from .storage import MemoryStorage
 from .wiki import MarkdownWiki
 
+# Mots vides ignores par la detection de changement de sujet (evite un faux positif
+# sur « et sinon », « merci », etc. qui reviennent dans toutes les phrases).
+_TOPIC_STOPWORDS = {
+    "alors",
+    "apres",
+    "après",
+    "aussi",
+    "autre",
+    "avec",
+    "avoir",
+    "bien",
+    "bonjour",
+    "cela",
+    "comment",
+    "dans",
+    "donc",
+    "elle",
+    "encore",
+    "entre",
+    "est",
+    "être",
+    "faire",
+    "faut",
+    "fois",
+    "juste",
+    "mais",
+    "merci",
+    "même",
+    "nous",
+    "parce",
+    "peut",
+    "plus",
+    "pour",
+    "pourquoi",
+    "quand",
+    "quel",
+    "quelle",
+    "sans",
+    "sont",
+    "sujet",
+    "toujours",
+    "tout",
+    "toute",
+    "très",
+    "tres",
+    "vers",
+    "votre",
+    "vous",
+}
+
 HIGHLY_PRIVATE_KEYWORDS = {
     "sante",
     "santé",
@@ -112,6 +162,28 @@ class MemoryEngine:
 
     TOKEN_BUDGET = 6000
     MAX_HISTORY_TURNS = 20
+    # Budget de tokens pour l'historique de conversation envoye au modele. Sans plafond,
+    # les sorties d'outils s'accumulent : 52 000 tokens_in mesures en production, dont
+    # ~40 000 d'historique, soit ~5 s de TTFT par appel.
+    HISTORY_TOKEN_BUDGET = 12000
+    # Longueur maximale d'une sortie d'outil conservee en clair dans l'historique.
+    TOOL_RESULT_MAX_CHARS = 480
+    # Seuil d'overlap lexical sous lequel on considere que l'utilisateur change de sujet.
+    TOPIC_CHANGE_MIN_OVERLAP = 0.12
+    TOPIC_CHANGE_MARKERS = (
+        "autre sujet",
+        "autre chose",
+        "nouveau sujet",
+        "change de sujet",
+        "changement de sujet",
+        "nouvelle question",
+        "passons a",
+        "passons à",
+        "hors sujet",
+        "revenons",
+        "je reprends",
+        "nouvelle discussion",
+    )
 
     def __init__(
         self,
@@ -570,6 +642,149 @@ class MemoryEngine:
     def _estimate_tokens(text: str) -> int:
         return max(1, len(text or "") // 4)
 
+    @classmethod
+    def _content_words(cls, text: str) -> set[str]:
+        """Mots porteurs de sens (>= 3 lettres, hors mots vides) pour comparer deux sujets."""
+        return {
+            w
+            for w in re.findall(r"[a-zA-Zà-ÿ0-9]{3,}", (text or "").lower())
+            if w not in _TOPIC_STOPWORDS
+        }
+
+    @classmethod
+    def detect_topic_change(cls, previous_text: str, new_text: str) -> bool:
+        """Heuristique : vrai si la nouvelle demande n'a presque plus de mots en commun avec la precedente.
+
+        Le but n'est pas de classer finement, mais d'eviter de relire 40 000 tokens d'historique
+        quand Tom passe a un sujet sans rapport (meteo -> code, agenda -> musique).
+        """
+        previous_text = (previous_text or "").strip()
+        new_text = (new_text or "").strip()
+        if not previous_text or not new_text:
+            return False
+        lowered = new_text.lower()
+        if any(marker in lowered for marker in cls.TOPIC_CHANGE_MARKERS):
+            return True
+        previous_words = cls._content_words(previous_text)
+        new_words = cls._content_words(new_text)
+        if len(previous_words) < 4 or len(new_words) < 4:
+            return False
+        overlap = len(previous_words & new_words) / max(1, min(len(previous_words), len(new_words)))
+        return overlap < cls.TOPIC_CHANGE_MIN_OVERLAP
+
+    @classmethod
+    def _compact_tool_message(cls, message: Message) -> Message:
+        """Tronque les sorties d'outils anciennes : le dernier resultat reste intact."""
+        if not message.tool_results:
+            return message
+        compacted: list[Any] = []
+        for result in message.tool_results:
+            blob = (
+                result.output
+                if isinstance(result.output, str)
+                else json.dumps(result.output, ensure_ascii=False, default=str)
+            )
+            if len(blob) > cls.TOOL_RESULT_MAX_CHARS:
+                blob = blob[: cls.TOOL_RESULT_MAX_CHARS] + "…[tronque]"
+            compacted.append(result.model_copy(update={"output": blob}))
+        return message.model_copy(update={"tool_results": compacted})
+
+    @staticmethod
+    def _message_tokens(message: Message) -> int:
+        total = MemoryEngine._estimate_tokens(message.content)
+        for result in message.tool_results:
+            blob = (
+                result.output
+                if isinstance(result.output, str)
+                else json.dumps(result.output, ensure_ascii=False, default=str)
+            )
+            total += MemoryEngine._estimate_tokens(blob)
+        return total
+
+    @staticmethod
+    def _recap_dropped(messages: list[Message]) -> str:
+        """Resume compact de l'historique retire du contexte (sujets + outils utilises)."""
+        user_snippets = [
+            m.content.strip()[:90] for m in messages if m.role == Role.USER and m.content.strip()
+        ][-3:]
+        tools = sorted(
+            {
+                result.name
+                for m in messages
+                if m.role == Role.TOOL
+                for result in m.tool_results
+                if result.name
+            }
+        )
+        parts: list[str] = []
+        if user_snippets:
+            parts.append("demandes : " + " | ".join(user_snippets))
+        if tools:
+            parts.append("outils deja appeles : " + ", ".join(tools[:8]))
+        return "; ".join(parts)
+
+    def _trim_history(
+        self,
+        history: list[Message],
+        *,
+        topic_changed: bool,
+    ) -> list[Message]:
+        """Borne l'historique en tokens, en compactant les sorties d'outils anciennes.
+
+        - changement de sujet : on ne garde que les 4 derniers messages + un resume ;
+        - sinon : on garde les messages les plus recents jusqu'a HISTORY_TOKEN_BUDGET ;
+        - le dernier resultat d'outil n'est jamais tronque (c'est l'etat du tour en cours).
+        """
+        messages = list(history)
+        if not messages:
+            return []
+
+        last_tool_index = max(
+            (index for index, m in enumerate(messages) if m.role == Role.TOOL), default=-1
+        )
+        prepared = [
+            self._compact_tool_message(m) if (m.role == Role.TOOL and i != last_tool_index) else m
+            for i, m in enumerate(messages)
+        ]
+
+        if topic_changed and len(prepared) > 4:
+            dropped = prepared[:-4]
+            kept = prepared[-4:]
+            recap = self._recap_dropped(dropped)
+            if recap:
+                return [
+                    Message(
+                        role=Role.SYSTEM,
+                        content=f"Sujet precedent (condense, ne pas rouvrir sans demande) : {recap}",
+                    ),
+                    *kept,
+                ]
+            return kept
+
+        budget = self.HISTORY_TOKEN_BUDGET
+        total = 0
+        kept_reversed: list[Message] = []
+        for message in reversed(prepared):
+            cost = self._message_tokens(message)
+            if kept_reversed and total + cost > budget:
+                break
+            total += cost
+            kept_reversed.append(message)
+        kept = list(reversed(kept_reversed))
+
+        dropped_count = len(prepared) - len(kept)
+        if dropped_count > 0:
+            recap = self._recap_dropped(prepared[:dropped_count])
+            if recap:
+                kept.insert(
+                    0,
+                    Message(
+                        role=Role.SYSTEM,
+                        content=f"Historique condense (sujets deja traites) : {recap}",
+                    ),
+                )
+        return kept
+
     def assemble_context(
         self,
         query: str,
@@ -615,28 +830,15 @@ class MemoryEngine:
             Message(role=Role.SYSTEM, content=dynamic_context),
         ]
 
-        # Fenetre glissante au-dela de 20 tours
-        max_msgs = self.MAX_HISTORY_TURNS * 2
-        if len(history) > max_msgs:
-            older = history[:-max_msgs]
-            recent = history[-max_msgs:]
-            summary_snippets: list[str] = []
-            for m in older[-10:]:
-                if not m.content:
-                    continue
-                if m.contains_untrusted:
-                    summary_snippets.append(f"{m.role.value}: [contenu externe omis]")
-                else:
-                    safe_snip = self._strip_untrusted_text(m.content)[:80]
-                    summary_snippets.append(f"{m.role.value}: {safe_snip}")
-            assembled.append(
-                Message(
-                    role=Role.SYSTEM,
-                    content="Resume des echanges precedents :\n" + "\n".join(summary_snippets),
-                )
-            )
-            assembled.extend(recent)
-        else:
-            assembled.extend(history)
+        # Historique borne en tokens, avec detection de changement de sujet.
+        previous_user_text = ""
+        for message in reversed(history[:-1]):
+            if message.role == Role.USER and message.content.strip():
+                previous_user_text = message.content
+                break
+        topic_changed = bool(previous_user_text) and self.detect_topic_change(
+            previous_user_text, query
+        )
+        assembled.extend(self._trim_history(history, topic_changed=topic_changed))
 
         return assembled
