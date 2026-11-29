@@ -138,6 +138,201 @@ def detect_platform() -> str:
     return "linux"
 
 
+# Sous-ensemble d'outils envoye a chaque tour. Les 61 schemas pesent ~10 000 tokens
+# (mesure : 40 734 caracteres), soit ~1 s de TTFT en plus sur chaque appel. On envoie
+# toujours le noyau, puis les familles dont les mots-cles apparaissent dans la demande.
+TOOL_CORE_SET: frozenset[str] = frozenset(
+    {
+        "memory_search",
+        "memory_save",
+        "web_search",
+        "web_fetch",
+        "open_url",
+        "get_system_stats",
+        "list_directory",
+        "read_file",
+        "search_files",
+        "list_processes",
+        "calendar_list_events",
+        "mail_search",
+        "get_goal_status",
+        "delegate_subagent",
+        "delegate_subagents",
+        "notify_me",
+    }
+)
+
+# Familles : prefixe(s) de noms d'outils + mots-cles declencheurs (francais et anglais).
+TOOL_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "browser": (
+        ("browser_",),
+        (
+            "navigateur",
+            "browser",
+            "onglet",
+            "page web",
+            "site",
+            "clique",
+            "remplis",
+            "formulaire",
+            "capture d'ecran",
+            "screenshot",
+        ),
+    ),
+    "mail": (
+        ("mail_",),
+        ("mail", "e-mail", "email", "courriel", "boite de reception", "inbox"),
+    ),
+    "calendar": (
+        ("calendar_",),
+        ("agenda", "calendrier", "rendez-vous", "evenement", "calendar", "meeting"),
+    ),
+    "desktop": (
+        ("desktop_",),
+        ("bureau", "fenetre", "desktop", "souris", "clavier", "ecran"),
+    ),
+    "goals": (
+        (
+            "start_goal",
+            "list_goals",
+            "steer_goal",
+            "delegate_subagents",
+            "pause_goal",
+            "resume_goal",
+            "cancel_goal",
+            "run_autonomous_task",
+            "list_autonomous_tasks",
+            "cancel_autonomous_task",
+            "run_cli_subagent",
+        ),
+        (
+            "objectif",
+            "goal",
+            "sous-agent",
+            "subagent",
+            "delegue",
+            "tache longue",
+            "planifie",
+            "autonome",
+        ),
+    ),
+    "memory": (
+        ("memory_",),
+        ("souviens", "memoire", "retiens", "memory", "oublie"),
+    ),
+    "media": (
+        ("media_control", "get_clipboard"),
+        ("musique", "volume", "playlist", "lecture", "presse-papier", "clipboard", "pause"),
+    ),
+    "visual": (
+        ("present_visual_artifact",),
+        (
+            "schema",
+            "dessin",
+            "animation",
+            "artefact",
+            "visualise",
+            "3d",
+            "diagramme",
+            "motion",
+        ),
+    ),
+    "orders": (
+        ("list_my_orders", "revoke_order", "trading_status"),
+        ("ordre", "bourse", "trading", "position", "portefeuille", "action"),
+    ),
+    "notifications": (
+        ("send_notification", "set_notification_policy", "show_notification_policy", "notify_me"),
+        ("notification", "alerte", "previens", "notifie", "rappel"),
+    ),
+    # Ecriture et execution : sans ces deux familles, le sous-ensemble d'outils retirait
+    # write_file et run_command du schema a chaque tour, donc l'agent ne pouvait plus ni
+    # modifier un fichier ni lancer une commande. Elles couvrent tout le travail de code.
+    "files": (
+        ("write_file", "edit_file", "move_path", "delete_path", "make_directory"),
+        (
+            "ecris",
+            "écris",
+            "ecrire",
+            "écrire",
+            "cree",
+            "crée",
+            "creer",
+            "modifie",
+            "modifier",
+            "corrige",
+            "corriger",
+            "edite",
+            "édite",
+            "fichier",
+            "dossier",
+            "patch",
+            "refactor",
+            "renomme",
+            "supprime",
+            "enregistre",
+            "sauvegarde",
+            "code",
+        ),
+    ),
+    "terminal": (
+        ("run_command", "run_shell", "run_cli_subagent"),
+        (
+            "commande",
+            "shell",
+            "terminal",
+            "bash",
+            "lance",
+            "lancer",
+            "execute",
+            "exécute",
+            "executer",
+            "script",
+            "installe",
+            "installer",
+            "port",
+            "processus",
+            "service",
+            "docker",
+            "git",
+            "pytest",
+            "build",
+        ),
+    ),
+}
+
+
+def _name_in_selection(name: str, selection: set[str]) -> bool:
+    """Vrai si le nom est dans la selection, ou couvert par une entree prefixe (« browser_ »)."""
+    if name in selection:
+        return True
+    return any(entry.endswith("_") and name.startswith(entry) for entry in selection)
+
+
+def _keyword_matches(lowered: str, keywords: tuple[str, ...]) -> bool:
+    """Correspondance sur mot entier : « site » ne doit pas matcher « visite »."""
+    for keyword in keywords:
+        if re.search(rf"(?<!\w){re.escape(keyword)}(?!\w)", lowered):
+            return True
+    return False
+
+
+def select_tool_names(intent: str) -> set[str]:
+    """Noms d'outils a exposer pour une demande (noyau + familles detectees)."""
+    lowered = (intent or "").lower()
+    selected = set(TOOL_CORE_SET)
+    for _family, (names, keywords) in TOOL_FAMILIES.items():
+        if _keyword_matches(lowered, keywords):
+            selected.update(names)
+    return selected
+
+
+def has_family_match(intent: str) -> bool:
+    """Vrai si la demande touche explicitement une famille d'outils (navigateur, mail, objectifs...)."""
+    lowered = (intent or "").lower()
+    return any(_keyword_matches(lowered, keywords) for _names, keywords in TOOL_FAMILIES.values())
+
+
 class ToolRegistry:
     """Registre central des outils avec audit et controle strict des permissions."""
 
@@ -174,8 +369,23 @@ class ToolRegistry:
         has_untrusted_context: bool = False,
         allowed_tools: set[str] | None = None,
         excluded_tools: set[str] | None = None,
+        intent: str | None = None,
+        recent_tools: set[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Retourne uniquement les outils compatibles avec l'OS courant et le scope autorise."""
+        """Retourne uniquement les outils compatibles avec l'OS courant et le scope autorise.
+
+        Si `intent` est fourni, seuls le noyau et les familles detectees sont envoyes :
+        les 61 schemas complets pesent ~10 000 tokens a chaque appel. Les outils deja
+        utilises au tour precedent restent disponibles (sinon « continue » apres une
+        modification de fichier perdrait write_file au tour suivant).
+        """
+        wanted: set[str] | None = None
+        if intent is not None:
+            wanted = select_tool_names(intent)
+            if recent_tools:
+                wanted |= set(recent_tools)
+            if allowed_tools is not None:
+                wanted &= set(allowed_tools)
         schemas: list[dict[str, Any]] = []
         for spec in self._tools.values():
             if not spec.enabled_by_default:
@@ -185,6 +395,8 @@ class ToolRegistry:
             if excluded_tools and spec.name in excluded_tools:
                 continue
             if not spec.is_supported_on(self.current_platform):
+                continue
+            if wanted is not None and not _name_in_selection(spec.name, wanted):
                 continue
             schemas.append(spec.to_openai_schema())
         return schemas
