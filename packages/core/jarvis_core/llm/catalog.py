@@ -11,7 +11,7 @@ import yaml
 
 @dataclass(frozen=True)
 class ModelProfile:
-    """Profil d'un modele autorise avec cout indicatif et forces par type de tache."""
+    """Profil d'un modele autorise avec cout indicatif et scores de performance par domaine."""
 
     model_id: str
     provider: str
@@ -22,6 +22,36 @@ class ModelProfile:
     supports_tools: bool = True
     strengths: str = ""
     best_for: tuple[str, ...] = field(default_factory=tuple)
+    domain_scores: dict[str, int] = field(default_factory=dict)
+
+    def domain_score(self, domain: str) -> int:
+        if domain in self.domain_scores:
+            return int(self.domain_scores[domain])
+        if self.domain_scores:
+            return int(sum(self.domain_scores.values()) / len(self.domain_scores))
+        return 5
+
+
+_ROLE_TO_DOMAIN: dict[str, str] = {
+    "coder": "coding",
+    "code": "coding",
+    "system": "coding",
+    "browser": "agentic",
+    "agentic": "agentic",
+    "cli_agent": "agentic",
+    "research": "research",
+    "analysis": "research",
+    "writer": "writing",
+    "vision": "vision",
+    "verifier": "intelligence",
+    "orchestrator": "intelligence",
+    "deep": "intelligence",
+    "escalation": "intelligence",
+    "triage": "intelligence",
+    "extract": "intelligence",
+    "verify_light": "intelligence",
+    "general": "intelligence",
+}
 
 
 DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
@@ -34,6 +64,14 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         supports_vision=True,
         strengths="Ultra economique et tres rapide : triage, extraction, verification legere, formatage.",
         best_for=("triage", "extract", "verify_light", "general"),
+        domain_scores={
+            "coding": 6,
+            "agentic": 7,
+            "intelligence": 6,
+            "research": 6,
+            "writing": 7,
+            "vision": 8,
+        },
     ),
     ModelProfile(
         model_id="deepseek/deepseek-v4.1-flash-1017",
@@ -44,6 +82,14 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         supports_vision=False,
         strengths="Code, bash, debug, logique structuree et appels d'outils rapides.",
         best_for=("code", "coder", "system", "verifier", "general"),
+        domain_scores={
+            "coding": 9,
+            "agentic": 8,
+            "intelligence": 8,
+            "research": 7,
+            "writing": 7,
+            "vision": 0,
+        },
     ),
     ModelProfile(
         model_id="minimax/minimax-m3",
@@ -54,6 +100,14 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         supports_vision=True,
         strengths="Agentique multi-etapes, long contexte et vision.",
         best_for=("research", "browser", "vision", "agentic"),
+        domain_scores={
+            "coding": 7,
+            "agentic": 9,
+            "intelligence": 8,
+            "research": 8,
+            "writing": 7,
+            "vision": 8,
+        },
     ),
     ModelProfile(
         model_id="z-ai/glm-5.3",
@@ -64,6 +118,14 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         supports_vision=False,
         strengths="Synthese, redaction, planification et repli fiable sur raisonnement.",
         best_for=("writer", "research", "code", "general"),
+        domain_scores={
+            "coding": 8,
+            "agentic": 8,
+            "intelligence": 8,
+            "research": 8,
+            "writing": 9,
+            "vision": 0,
+        },
     ),
     ModelProfile(
         model_id="moonshotai/kimi-k3",
@@ -74,6 +136,14 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         supports_vision=False,
         strengths="Analyse de longs documents, recherche approfondie et synthese claire.",
         best_for=("research", "writer", "analysis"),
+        domain_scores={
+            "coding": 7,
+            "agentic": 7,
+            "intelligence": 8,
+            "research": 9,
+            "writing": 9,
+            "vision": 0,
+        },
     ),
     ModelProfile(
         model_id="gemini-4-argon",
@@ -84,6 +154,14 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         supports_vision=True,
         strengths="Multimodal natif, navigateur AXTree, orchestration et verification robuste.",
         best_for=("browser", "orchestrator", "verifier", "vision", "general"),
+        domain_scores={
+            "coding": 8,
+            "agentic": 9,
+            "intelligence": 9,
+            "research": 8,
+            "writing": 8,
+            "vision": 9,
+        },
     ),
     ModelProfile(
         model_id="gemini-4-hydrogen",
@@ -94,6 +172,14 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         supports_vision=True,
         strengths="Escalade ultime pour debloquer un sous-agent coince ou tache critique complexe.",
         best_for=("escalation", "verifier", "deep"),
+        domain_scores={
+            "coding": 9,
+            "agentic": 9,
+            "intelligence": 10,
+            "research": 9,
+            "writing": 9,
+            "vision": 10,
+        },
     ),
     ModelProfile(
         model_id="qwen3.5:2b",
@@ -104,6 +190,14 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         supports_vision=False,
         strengths="Secours local ultra-leger (faible capacite : uniquement si vraiment necessaire ou hors-ligne).",
         best_for=("local_fallback",),
+        domain_scores={
+            "coding": 4,
+            "agentic": 4,
+            "intelligence": 4,
+            "research": 4,
+            "writing": 4,
+            "vision": 0,
+        },
     ),
 )
 
@@ -228,12 +322,21 @@ class ModelSelectionCatalog:
                 if p.model_id == norm:
                     return p.model_id
 
-        # Sinon choisir le moins cher adapte au role_profile (hors local_fallback sauf demande explicite)
-        matching = [p for p in candidates if role_profile in p.best_for]
+        # Sinon choisir le modele le moins cher (facteur n°1) parmi ceux performants sur le domaine
+        domain = _ROLE_TO_DOMAIN.get(role_profile, "intelligence")
         non_local = [p for p in candidates if p.tier != "local_fallback"]
+        matching = [p for p in non_local if role_profile in p.best_for]
         pool = matching or non_local or candidates
-        cheapest = min(pool, key=lambda p: p.input_cost_per_1m + p.output_cost_per_1m)
-        return cheapest.model_id
+        qualified = [p for p in pool if p.domain_score(domain) >= 7]
+        ranked_pool = qualified or pool
+        best = min(
+            ranked_pool,
+            key=lambda p: (
+                p.input_cost_per_1m + p.output_cost_per_1m,
+                -p.domain_score(domain),
+            ),
+        )
+        return best.model_id
 
     def escalation_chain(
         self,
@@ -264,11 +367,21 @@ class ModelSelectionCatalog:
         return [p.model_id for p in ordered if p.model_id != norm]
 
     def describe_for_orchestrator(self, router: Any | None = None) -> str:
-        """Description compacte des modeles low-cost disponibles pour le prompt de l'orchestrateur."""
-        lines = ["Modèles low-cost autorisés (choisis toujours le moins cher adapté à la tâche) :"]
+        """Description compacte des modeles low-cost et de leurs scores par domaine."""
+        lines = [
+            "Modèles autorisés (facteur n°1 = coût le plus bas, puis performance sur le domaine) :"
+        ]
         for p in self.available_profiles(router):
             vision = "vision" if p.supports_vision else "texte"
+            scores_str = ""
+            if p.domain_scores:
+                scores_str = (
+                    f" [code={p.domain_score('coding')}/10, "
+                    f"agentique={p.domain_score('agentic')}/10, "
+                    f"intel={p.domain_score('intelligence')}/10, "
+                    f"recherche={p.domain_score('research')}/10]"
+                )
             lines.append(
-                f"- `{p.model_id}` ({p.provider}, {p.tier}, ${p.input_cost_per_1m:.3f}/${p.output_cost_per_1m:.2f} par 1M, {vision}) : {p.strengths}"
+                f"- `{p.model_id}` ({p.provider}, {p.tier}, ${p.input_cost_per_1m:.3f}/${p.output_cost_per_1m:.2f} par 1M, {vision}){scores_str} : {p.strengths}"
             )
         return "\n".join(lines)

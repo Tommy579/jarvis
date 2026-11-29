@@ -1621,6 +1621,10 @@
     background: var(--surface);
     box-shadow: var(--shadow-card);
   }
+  .live-line:not(.live-line--rich) .rich-text,
+  .live-line:not(.live-line--rich) .rich-p {
+    display: inline;
+  }
   .rich-text {
     display: flex;
     flex-direction: column;
@@ -1647,6 +1651,22 @@
     border-radius: 4px;
     background: var(--surface-2);
     color: var(--accent);
+  }
+  .rich-pre {
+    margin: 0;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    line-height: 1.45;
+  }
+  .rich-link {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
   .rich-table-wrap {
     width: 100%;

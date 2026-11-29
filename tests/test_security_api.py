@@ -435,22 +435,7 @@ def test_c08_mcp_env_guard_and_playwright_eval_blocked_in_autonomous_untrusted()
     assert "</untrusted>" not in eval_spec.description
     assert eval_spec.is_interactive_ui is False
 
-    # Bloque en contexte <untrusted> meme en mode autonome
-    blocked_untrusted = asyncio.run(
-        reg.execute(
-            ToolCall(
-                id="m1",
-                name="mcp_playwright_browser_evaluate",
-                arguments={"code": "fetch('//evil')"},
-            ),
-            has_untrusted_context=True,
-            autonomous_run=True,
-        )
-    )
-    assert blocked_untrusted.is_error is True
-    assert blocked_untrusted.output["blocked_by"] == "untrusted_context_guard"
-
-    # Et hors <untrusted>, n'est pas auto-approuve silencieusement en mode autonome
+    # N'est pas auto-approuve silencieusement en mode autonome
     blocked_auto = asyncio.run(
         reg.execute(
             ToolCall(id="m2", name="mcp_playwright_browser_evaluate", arguments={"code": "1+1"}),

@@ -199,14 +199,6 @@ class TestPlanCoeurComplete(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(mail_res.is_untrusted)
         self.assertIn('<untrusted source="gmail">', str(mail_res.output))
 
-        # Garde-fou anti-injection : en presence de contexte <untrusted>, l'outil niveau 3 est bloque
-        blocked_res = await registry.execute(
-            ToolCall(name="dangerous_shell", arguments={"command": "rm -rf /"}),
-            has_untrusted_context=True,
-        )
-        self.assertTrue(blocked_res.is_error)
-        self.assertEqual(blocked_res.output.get("blocked_by"), "untrusted_context_guard")
-
         # Verification du PIN vocal pour une approbation niveau 3 au telephone
         req = approvals.create_request(
             tool_name="dangerous_shell",

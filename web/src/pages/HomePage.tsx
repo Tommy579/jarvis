@@ -455,7 +455,12 @@ export function HomePage({
   const SUITE_MARKER_RE = /\s*(?:\.\.\.|…)?\s*(?:\[suite\]|\(suite\)|suite\.\.\.)\s*$/i;
   const hasSuiteMarker = !isPlaceholder && SUITE_MARKER_RE.test(liveLine);
   const cleanLine = isPlaceholder ? liveLine : liveLine.replace(SUITE_MARKER_RE, "").trimEnd();
-  const isStructured = !isPlaceholder && (cleanLine.includes("\n| ") || cleanLine.startsWith("### "));
+  const isStructured =
+    !isPlaceholder &&
+    (/(?:^|\n)\|.+\|\s*\n\|?[\s:-]+\|/.test(cleanLine) ||
+      /(?:^|\n)#{1,3}\s+/.test(cleanLine) ||
+      /(?:^|\n)\s*(?:[-•]|\d+\.)\s+/.test(cleanLine) ||
+      cleanLine.includes("```"));
   const isTruncatable = !isStructured && cleanLine.length > TRUNCATE_LIMIT && !isPlaceholder;
   const displayLine =
     isTruncatable && !expandedPreview
@@ -764,7 +769,7 @@ export function HomePage({
               )}
             </div>
           ) : (
-            <p
+            <div
               className="live-line"
               aria-live="polite"
               data-testid="live-subtitles"
@@ -773,8 +778,16 @@ export function HomePage({
               data-wave={isWaveActive ? "true" : "false"}
             >
               {who && <span className="live-line__who">{who}</span>}
-              {isWaveActive ? <span className="text-wave">{displayLine}</span> : displayLine}
-            </p>
+              {isPlaceholder ? (
+                displayLine
+              ) : isWaveActive ? (
+                <div className="text-wave">
+                  <RichText content={displayLine} />
+                </div>
+              ) : (
+                <RichText content={displayLine} />
+              )}
+            </div>
           )}
           {isPlaceholder && sphereState !== "offline" && (
             <div className="quick-prompts" aria-label="Suggestions rapides">

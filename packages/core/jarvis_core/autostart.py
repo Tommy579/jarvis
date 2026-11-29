@@ -56,7 +56,7 @@ def _render_desktop_entry(repo_root: Path, enabled: bool) -> str:
         "Terminal=false\n"
         "Categories=Utility;Application;\n"
         "StartupNotify=true\n"
-        "StartupWMClass=chrome-localhost__8765-Default\n"
+        "StartupWMClass=chrome-localhost__-Default\n"
         f"Hidden={hidden_str}\n"
         "NoDisplay=false\n"
         f"X-GNOME-Autostart-enabled={gnome_str}\n"

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 function renderInline(text: string): ReactNode[] {
   const parts: ReactNode[] = [];
-  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|!?\[[^\]]+\]\([^)]+\)|\*[^*\n]+\*)/g;
   let lastIdx = 0;
   let match: RegExpExecArray | null;
   let key = 0;
@@ -20,6 +20,29 @@ function renderInline(text: string): ReactNode[] {
           {token.slice(1, -1)}
         </code>
       );
+    } else if (token.startsWith("![")) {
+      parts.push(token);
+    } else if (token.startsWith("[") && token.includes("](") && token.endsWith(")")) {
+      const splitIdx = token.indexOf("](");
+      const label = token.slice(1, splitIdx);
+      const href = token.slice(splitIdx + 2, -1).trim();
+      if (/^https?:\/\//i.test(href)) {
+        parts.push(
+          <a
+            key={key++}
+            className="rich-link"
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {label}
+          </a>
+        );
+      } else {
+        parts.push(label);
+      }
+    } else if (token.startsWith("*") && token.endsWith("*") && token.length > 2) {
+      parts.push(<em key={key++}>{token.slice(1, -1)}</em>);
     }
     lastIdx = tokenRe.lastIndex;
   }
@@ -109,6 +132,23 @@ export function RichText({ content }: { content: string }) {
       continue;
     }
 
+    // Bloc de code (```)
+    if (line.trimStart().startsWith("```")) {
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].trimStart().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      blocks.push(
+        <pre key={key++} className="rich-pre">
+          <code>{codeLines.join("\n")}</code>
+        </pre>
+      );
+      continue;
+    }
+
     // Liste à puces (- ou •)
     if (/^\s*[-•]\s+/.test(line)) {
       const items: string[] = [];
@@ -122,6 +162,23 @@ export function RichText({ content }: { content: string }) {
             <li key={idx}>{renderInline(item)}</li>
           ))}
         </ul>
+      );
+      continue;
+    }
+
+    // Liste numérotée (1. )
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+\.\s+/, ""));
+        i++;
+      }
+      blocks.push(
+        <ol key={key++} className="rich-list rich-list--ordered">
+          {items.map((item, idx) => (
+            <li key={idx}>{renderInline(item)}</li>
+          ))}
+        </ol>
       );
       continue;
     }
@@ -149,7 +206,9 @@ export function RichText({ content }: { content: string }) {
     while (
       i < lines.length &&
       lines[i].trim() !== "" &&
+      !lines[i].trimStart().startsWith("```") &&
       !/^\s*[-•]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i]) &&
       !/^#{1,3}\s+/.test(lines[i]) &&
       !(lines[i].includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
     ) {

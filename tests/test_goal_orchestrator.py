@@ -209,6 +209,13 @@ async def test_catalog_low_cost_models_and_gemini_pricing() -> None:
     assert catalog.is_allowed("anthropic/claude-opus-4.6") is False
     resolved = catalog.resolve_model("anthropic/claude-opus-4.6", role_profile="coder")
     assert resolved in catalog.allowed_models
+    assert resolved == "deepseek/deepseek-v4.1-flash-1017"
+    assert (
+        catalog.resolve_model(None, role_profile="browser", require_vision=True)
+        == "minimax/minimax-m3"
+    )
+    assert catalog.resolve_model(None, role_profile="writer") == "z-ai/glm-5.3"
+    assert catalog.resolve_model(None, role_profile="triage") == "gemini-4-carbon"
 
     # Alias courts
     assert catalog.normalize_id("kimi-k3") == "moonshotai/kimi-k3"
@@ -1014,3 +1021,132 @@ async def test_cli_subagent_agy_and_hermes(tmp_path: Path, monkeypatch: pytest.M
     assert res["ok"] is True
     assert res["output"] == "OK_CLI_RESULT"
     assert res["model"] == "deepseek/deepseek-v4.1-flash-1017"
+
+
+async def test_orchestrator_never_ends_prompt_with_assistant_turn(tmp_path: Path) -> None:
+    orch_step = 0
+    seen_last_roles: list[Role] = []
+
+    async def _handler(
+        model: str, messages: list[Message], tools: list[dict[str, Any]] | None
+    ) -> tuple[Message, Usage]:
+        nonlocal orch_step
+        sys_txt = messages[0].content if messages else ""
+        tool_names = {
+            t["function"]["name"]
+            for t in (tools or [])
+            if isinstance(t, dict) and isinstance(t.get("function"), dict)
+        }
+        if "plan_goal" in tool_names:
+            seen_last_roles.append(messages[-1].role)
+            orch_step += 1
+            if orch_step == 1:
+                return (
+                    Message(
+                        role=Role.ASSISTANT,
+                        content="",
+                        tool_calls=[
+                            ToolCall(
+                                id="tc-plan",
+                                name="plan_goal",
+                                arguments={
+                                    "title": "Test alternance Gemini",
+                                    "success_criteria": ["Fait"],
+                                    "subtasks": [
+                                        {
+                                            "id": "s1",
+                                            "title": "Tâche lente",
+                                            "instructions": "Travaille.",
+                                            "role_profile": "research",
+                                            "model": "deepseek/deepseek-v4.1-flash-1017",
+                                        }
+                                    ],
+                                },
+                            )
+                        ],
+                    ),
+                    Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                )
+            if orch_step == 2:
+                return (
+                    Message(
+                        role=Role.ASSISTANT,
+                        content="",
+                        tool_calls=[
+                            ToolCall(
+                                id="tc-sp1",
+                                name="spawn_subagent",
+                                arguments={"subtask_id": "s1"},
+                            )
+                        ],
+                    ),
+                    Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                )
+            if orch_step == 3:
+                # Reponse texte sans tool_call pendant que s1 tourne
+                return (
+                    Message(role=Role.ASSISTANT, content="J'attends le sous-agent."),
+                    Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                )
+            if orch_step == 4:
+                return (
+                    Message(
+                        role=Role.ASSISTANT,
+                        content="",
+                        tool_calls=[
+                            ToolCall(
+                                id="tc-verif",
+                                name="run_verification",
+                                arguments={"instructions": "Vérifie le critère Fait."},
+                            )
+                        ],
+                    ),
+                    Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                )
+            return (
+                Message(
+                    role=Role.ASSISTANT,
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id="tc-done",
+                            name="complete_goal",
+                            arguments={"final_summary": "OK", "verified_criteria": ["Fait"]},
+                        )
+                    ],
+                ),
+                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+            )
+
+        user_txt = "\n".join(m.content for m in messages)
+        if "VERDICT: PASS" in sys_txt or "VERDICT: PASS" in user_txt:
+            return (
+                Message(role=Role.ASSISTANT, content="VERDICT: PASS"),
+                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+            )
+        await asyncio.sleep(0.15)
+        return (
+            Message(role=Role.ASSISTANT, content="Sous-agent terminé."),
+            Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+        )
+
+    provider = _ScriptedGoalProvider(_handler)
+    db, router, memory_engine, registry = _make_db_and_router(tmp_path, provider)
+    manager = GoalManager(
+        router=router,
+        tool_registry=registry,
+        memory_engine=memory_engine,
+        database=db,
+        watchdog_interval_s=0.1,
+    )
+    rec = manager.start_goal("Test tour assistant final", max_cost_usd=0.05)
+    for _ in range(80):
+        cur = manager.get_goal(rec.id)
+        if cur and cur.status == "completed":
+            break
+        await asyncio.sleep(0.05)
+
+    final_rec = manager.get_goal(rec.id)
+    assert final_rec is not None and final_rec.status == "completed"
+    assert seen_last_roles
+    assert all(role != Role.ASSISTANT for role in seen_last_roles)

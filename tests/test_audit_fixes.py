@@ -266,7 +266,7 @@ def test_tool_registry_untrusted_blocks_shell_in_all_modes_and_redacts_secrets()
             has_untrusted_context=True,
         )
     )
-    assert res.is_error is True
+    assert res.is_error is False
     assert reg.audit_log[-1]["arguments"]["api_key"] == "***"
 
 

@@ -245,12 +245,10 @@ class CLIAgentToolkit:
             ToolSpec(
                 name="run_cli_subagent",
                 description=(
-                    "Lance un sous-agent CLI externe ('agy' ou 'hermes' avec "
-                    "deepseek/deepseek-v4.1-flash-1017 sous OpenRouter par défaut, ou "
-                    "qwen3.5:2b en secours local léger) et renvoie sa sortie. "
-                    "'agy' et 'hermes' sont des agents ingénieurs autonomes complets : confie-leur directement un objectif global "
-                    "avec workdir et laisse-les explorer, lire, modifier et vérifier seuls (ne pré-explore pas le code "
-                    "à leur place et ne leur dicte pas de commandes shell ni de micro-étapes)."
+                    "Agent CLI externe de dernier recours ('agy' ou 'hermes'). "
+                    "À n'utiliser QUE si l'utilisateur demande explicitement 'agy' ou 'hermes', "
+                    "ou si les sous-agents standards (`delegate_subagent` / `start_goal`) ont échoué. "
+                    "Dans ce cas, confie un objectif global avec `workdir` sans dicter de micro-étapes."
                 ),
                 handler=self.run_cli_subagent,
                 args_model=RunCliSubagentArgs,

@@ -962,10 +962,11 @@ class GoalOrchestrator:
             f"{catalog_desc}\n\n"
             "RÈGLES IMPÉRATIVES D'ORCHESTRATION :\n"
             "1. Commence toujours par `plan_goal` avec des critères de succès concrets et vérifiables, et des sous-tâches atomiques.\n"
-            "2. Choisis pour chaque sous-tâche le modèle le MOINS CHER adapté (`gemini-4-carbon`, `deepseek/deepseek-v4.1-flash-1017`, "
+            "2. Pour chaque sous-tâche, arbitre avec le prix comme facteur n°1 tout en exigeant une bonne performance dans le domaine visé "
+            "(codage, agentique, intelligence, recherche, rédaction) selon les scores du catalogue (`gemini-4-carbon`, `deepseek/deepseek-v4.1-flash-1017`, "
             "`minimax/minimax-m3`, `z-ai/glm-5.3`, `moonshotai/kimi-k3`, `gemini-4-argon`, en gardant `gemini-4-hydrogen` pour les déblocages difficiles "
             "et `qwen3.5:2b` uniquement en secours local ultra-léger si vraiment nécessaire).\n"
-            "3. Tu peux aussi déléguer des tâches CLI autonomes via `run_cli_subagent` (`agy` ou `hermes` avec `deepseek/deepseek-v4.1-flash-1017` sous OpenRouter par défaut, ou `qwen3.5:2b` en secours local) soit directement, soit via un sous-agent `cli_agent` / `coder`. Pour `agy` et `hermes`, transmets uniquement un objectif global orienté résultat (avec `workdir` et contraintes) et laisse-les explorer, modifier et vérifier eux-mêmes sans liste de micro-étapes ni commandes shell imposées.\n"
+            "3. Donne la PRIORITÉ aux sous-agents standards (`coder`, `research`, `browser`, `writer`, `verifier`, `system`) propulsés par les modèles du catalogue (Gemini, DeepSeek, GLM, MiniMax, Kimi). N'utilise `run_cli_subagent` (`agy` ou `hermes`) qu'en dernier recours ou sur demande explicite de l'utilisateur (transmets alors uniquement un objectif global avec `workdir` sans micro-étapes).\n"
             "4. Lance les sous-tâches indépendantes en parallèle avec `spawn_subagent`, puis appelle `await_subagent_events`.\n"
             "5. Si le Watchdog signale un sous-agent lent (`stall_timeout`), en boucle (`loop_detected`) ou en erreur (`error_thrashing`), "
             "analyse la cause et agis immédiatement : `steer_subagent`, `restart_subagent` (avec bascule vers un autre modèle ou instructions clarifiées) ou `split_subtask`.\n"
@@ -1077,6 +1078,14 @@ class GoalOrchestrator:
                 orch_prov = prof.provider if prof else None
                 fb_chain = self.catalog.escalation_chain(orch_model, router=self.router)
 
+                if messages and messages[-1].role == Role.ASSISTANT:
+                    messages.append(
+                        Message(
+                            role=Role.USER,
+                            content="[SYSTÈME] Continue selon l'état actuel des sous-agents et des outils.",
+                        )
+                    )
+
                 delta = await self.router.complete(
                     role="orchestrator",
                     messages=messages,
@@ -1099,23 +1108,40 @@ class GoalOrchestrator:
                         messages.append(Message(role=Role.ASSISTANT, content=delta.text))
                     if self.supervisor.active_runs():
                         # Attendre un evenement sous-agent plutot que boucler a vide
-                        try:
-                            ev = await asyncio.wait_for(self.supervisor.events.get(), timeout=15.0)
-                            ev_data = [self._format_event(ev)]
-                            while not self.supervisor.events.empty():
-                                ev_data.append(
-                                    self._format_event(self.supervisor.events.get_nowait())
+                        got_event = False
+                        while self.supervisor.active_runs():
+                            if (
+                                self.cancel_event.is_set()
+                                or self.pause_event.is_set()
+                                or self.tool_registry.autonomy_policy.emergency_stop
+                                or not self.guidance_queue.empty()
+                            ):
+                                break
+                            try:
+                                ev = await asyncio.wait_for(self.supervisor.events.get(), timeout=5.0)
+                                ev_data = [self._format_event(ev)]
+                                while not self.supervisor.events.empty():
+                                    ev_data.append(
+                                        self._format_event(self.supervisor.events.get_nowait())
+                                    )
+                                messages.append(
+                                    Message(
+                                        role=Role.USER,
+                                        content=f"[ÉVÉNEMENTS SOUS-AGENTS]\n{json.dumps(ev_data, ensure_ascii=False)}",
+                                    )
                                 )
-                            messages.append(
-                                Message(
-                                    role=Role.USER,
-                                    content=f"[ÉVÉNEMENTS SOUS-AGENTS]\n{json.dumps(ev_data, ensure_ascii=False)}",
-                                )
-                            )
-                            no_tool_streak = 0
-                        except asyncio.TimeoutError:
-                            pass
-                        continue
+                                no_tool_streak = 0
+                                got_event = True
+                                break
+                            except asyncio.TimeoutError:
+                                continue
+                        if got_event or (
+                            self.cancel_event.is_set()
+                            or self.pause_event.is_set()
+                            or self.tool_registry.autonomy_policy.emergency_stop
+                            or not self.guidance_queue.empty()
+                        ):
+                            continue
 
                     if no_tool_streak >= 4:
                         self.goal.status = "paused"

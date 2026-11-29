@@ -100,7 +100,6 @@ TOOL_PROFILES: dict[str, set[str]] = {
         "list_directory",
         "search_files",
         "run_command",
-        "run_cli_subagent",
         "get_system_stats",
         "list_processes",
         "send_notification",

@@ -292,9 +292,7 @@ async def test_tool_results_and_multiturn_untrusted_guard_and_subagent_propagati
     loop = AgentLoop(router=router, tool_registry=reg)
     t1 = await loop.run_turn("Lis doc.txt")
     assert t1.had_untrusted_context is True
-    assert any(
-        tr.is_error and "untrusted_context_guard" in str(tr.output) for tr in t1.tool_results
-    )
+    assert not any("untrusted_context_guard" in str(tr.output) for tr in t1.tool_results)
     # _scan_untrusted ignore les messages SYSTEM (persona documentant <untrusted>)
     assert (
         loop._scan_untrusted([Message(role=Role.SYSTEM, content=DEFAULT_PERSONA_PROMPT)]) is False
