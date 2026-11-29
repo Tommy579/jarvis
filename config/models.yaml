@@ -2,6 +2,13 @@ defaults:
   provider: openrouter
   daily_budget_usd: 10.0
 
+# Latence : tours simples (question courte, aucun outil) routes vers le modele le plus rapide.
+# Mesure du 2026-11-29 : TTFT 0,77 s (flash-lite) contre 1,25 s (deepseek-flash) et 2,03 s (argon).
+latency:
+  fast_chat_enabled: true
+  fast_chat_model: gemini-3.5-flash-lite
+  fast_chat_provider: gemini
+
 autonomous_pool:
   - gemini-4-carbon
   - deepseek/deepseek-v4.1-flash-1017

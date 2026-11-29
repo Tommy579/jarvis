@@ -282,6 +282,25 @@ def _load_roles(config_dir: Path) -> dict[str, RoleRoute]:
     return roles or DEFAULT_ROLE_ROUTES
 
 
+def _load_latency_config(config_dir: Path) -> tuple[str | None, str | None]:
+    """Lit la section `latency` de models.yaml : modele rapide pour les tours simples."""
+    models_file = config_dir / "models.yaml"
+    if not models_file.exists():
+        return None, None
+    try:
+        raw = yaml.safe_load(models_file.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return None, None
+    latency = raw.get("latency")
+    if not isinstance(latency, dict):
+        return None, None
+    if str(latency.get("fast_chat_enabled", "true")).lower() in {"false", "0", "no", "off"}:
+        return None, None
+    model = latency.get("fast_chat_model")
+    provider = latency.get("fast_chat_provider")
+    return (str(model) if model else None, str(provider) if provider else None)
+
+
 def _build_channels(store: SecretStore, database: MemoryDatabase | None = None) -> dict[str, Any]:
     senders: dict[str, Any] = {}
     tg_token = store.get_secret("TELEGRAM_BOT_TOKEN")
@@ -528,6 +547,7 @@ def build_runtime(
     GoalToolkit(goal_manager).register_all(registry)
 
     MAIN_AGENT_EXCLUDED_TOOLS = {"write_file", "run_command"}
+    fast_chat_model, fast_chat_provider = _load_latency_config(config_dir)
     agent = AgentLoop(
         router=router,
         tool_registry=registry,
@@ -535,6 +555,8 @@ def build_runtime(
         excluded_tools=MAIN_AGENT_EXCLUDED_TOOLS,
         on_state_change=on_state_change,
         on_sentence_ready=on_sentence_ready,
+        fast_chat_model=fast_chat_model,
+        fast_chat_provider=fast_chat_provider,
     )
     return JarvisRuntime(
         database=db,

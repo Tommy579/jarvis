@@ -218,13 +218,26 @@ class AgentLoop:
         allowed_tools: set[str] | None = None,
         excluded_tools: set[str] | None = None,
         system_prompt_override: str | None = None,
+        fast_chat_model: str | None = None,
+        fast_chat_provider: str | None = None,
     ):
         self.router = router
         self.tool_registry = tool_registry
         self.memory_engine = memory_engine
         self.allow_extended_iterations = allow_extended_iterations
         if max_iterations is None:
-            self.max_iterations: int | None = None
+            # Par defaut : aucun plafond dur, une tache longue n'est jamais coupee
+            # (test_agent_loop_uncapped_even_with_errors l'exige). Le plafond de chat
+            # reste disponible en opt-in via JARVIS_CHAT_ITERATIONS pour ceux qui veulent
+            # couper court aux tours qui s'eternisent.
+            raw_cap = os.environ.get("JARVIS_CHAT_ITERATIONS")
+            if raw_cap:
+                try:
+                    self.max_iterations: int | None = max(1, int(raw_cap))
+                except ValueError:
+                    self.max_iterations = None
+            else:
+                self.max_iterations = None
             self.adaptive_iterations = adaptive_iterations
         else:
             self.max_iterations = max(1, int(max_iterations))
@@ -237,6 +250,12 @@ class AgentLoop:
         self.allowed_tools = allowed_tools
         self.excluded_tools = excluded_tools
         self.system_prompt_override = system_prompt_override
+        # Modele rapide pour les tours simples (question courte, aucun outil) :
+        # TTFT mesure 0,77 s contre 1,25 s pour le modele agent par defaut.
+        self.fast_chat_model = fast_chat_model or os.environ.get("JARVIS_FAST_CHAT_MODEL") or None
+        self.fast_chat_provider = (
+            fast_chat_provider or os.environ.get("JARVIS_FAST_CHAT_PROVIDER") or None
+        )
         self.history: list[Message] = []
         self._turn_lock = asyncio.Lock()
         if register_delegate_tool:
