@@ -54,6 +54,12 @@ class RoleRoute:
     thinking_mode: str = "auto"
 
 
+# Nombre maximal de modeles essayes par appel (le principal + un repli). Au-dela, un
+# fournisseur en panne faisait enchainer 4 a 5 appels avec 50 000 tokens chacun, soit
+# plusieurs minutes d'attente muette. Mieux vaut echouer vite et rendre la main au tour.
+MAX_FALLBACK_ATTEMPTS = 2
+
+
 DEFAULT_ROLE_ROUTES: dict[str, RoleRoute] = {
     "agent": RoleRoute(
         role_name="agent",
@@ -130,6 +136,10 @@ MODEL_ALIASES: dict[str, tuple[str, str]] = {
 
 class LLMRouter:
     """Orchestre les roles LLM, le changement a chaud, le fallback et la delegation multimodale."""
+
+    # Nombre maximal de fournisseurs essayes pour un meme appel. Au-dela, l'attente
+    # percue explose (chaque tentative renvoie le prompt complet).
+    MAX_FALLBACK_CANDIDATES = 3
 
     def __init__(
         self,
@@ -399,7 +409,9 @@ class LLMRouter:
                     chain.append((gem_prov, "gemini-3.5-flash-lite"))
         if require_trusted:
             chain = [(prov, mid) for prov, mid in chain if self._is_candidate_trusted(prov, mid)]
-        return chain
+        # Chaine bornee : chaque candidat supplementaire repaie le prompt complet (TTFT).
+        # Un fournisseur mort ne doit pas couter 2 minutes de silence.
+        return chain[: self.MAX_FALLBACK_CANDIDATES]
 
     def _resolve_route(
         self,
