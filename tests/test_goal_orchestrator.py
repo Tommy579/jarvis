@@ -1065,7 +1065,13 @@ async def test_orchestrator_never_ends_prompt_with_assistant_turn(tmp_path: Path
                             )
                         ],
                     ),
-                    Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                    Usage(
+                        model=model,
+                        provider="openrouter",
+                        tokens_in=10,
+                        tokens_out=10,
+                        cost_usd=0.0001,
+                    ),
                 )
             if orch_step == 2:
                 return (
@@ -1080,13 +1086,25 @@ async def test_orchestrator_never_ends_prompt_with_assistant_turn(tmp_path: Path
                             )
                         ],
                     ),
-                    Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                    Usage(
+                        model=model,
+                        provider="openrouter",
+                        tokens_in=10,
+                        tokens_out=10,
+                        cost_usd=0.0001,
+                    ),
                 )
             if orch_step == 3:
                 # Reponse texte sans tool_call pendant que s1 tourne
                 return (
                     Message(role=Role.ASSISTANT, content="J'attends le sous-agent."),
-                    Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                    Usage(
+                        model=model,
+                        provider="openrouter",
+                        tokens_in=10,
+                        tokens_out=10,
+                        cost_usd=0.0001,
+                    ),
                 )
             if orch_step == 4:
                 return (
@@ -1101,7 +1119,13 @@ async def test_orchestrator_never_ends_prompt_with_assistant_turn(tmp_path: Path
                             )
                         ],
                     ),
-                    Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                    Usage(
+                        model=model,
+                        provider="openrouter",
+                        tokens_in=10,
+                        tokens_out=10,
+                        cost_usd=0.0001,
+                    ),
                 )
             return (
                 Message(
@@ -1115,14 +1139,18 @@ async def test_orchestrator_never_ends_prompt_with_assistant_turn(tmp_path: Path
                         )
                     ],
                 ),
-                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                Usage(
+                    model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                ),
             )
 
         user_txt = "\n".join(m.content for m in messages)
         if "VERDICT: PASS" in sys_txt or "VERDICT: PASS" in user_txt:
             return (
                 Message(role=Role.ASSISTANT, content="VERDICT: PASS"),
-                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                Usage(
+                    model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                ),
             )
         await asyncio.sleep(0.15)
         return (
