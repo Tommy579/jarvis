@@ -84,12 +84,16 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return (await resp.json()) as T;
 }
 
+export interface ActivitySnapshot {
+  working: boolean;
+  goals: number;
+  tasks: number;
+  label: string;
+}
+
 export const apiClient = {
   getHealth: () => requestJson<{ status: string; service: string; version?: string }>("/api/health"),
-  getActivity: () =>
-    requestJson<{ working: boolean; goals: number; tasks: number; label: string }>(
-      "/api/activity"
-    ),
+  getActivity: () => requestJson<ActivitySnapshot>("/api/activity"),
   getVersion: () => requestJson<VersionInfo>("/api/version"),
   checkUpdates: () => requestJson<UpdateStatus>("/api/updates/check"),
   getBackups: () => requestJson<BackupConfig>("/api/backups"),

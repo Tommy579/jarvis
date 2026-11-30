@@ -23,6 +23,7 @@ import {
   shouldAutoStopVoiceRecord,
   VOICE_INACTIVITY_TIMEOUT_MS,
 } from "../lib/voiceCommands";
+import { spherePillLabel } from "../lib/stateLabel";
 import { useJarvisStore } from "../store/useJarvisStore";
 import type { SphereState } from "../types/generated";
 import { JarvisWsClient } from "../ws/client";
@@ -30,6 +31,7 @@ import { JarvisWsClient } from "../ws/client";
 function resetStore() {
   useJarvisStore.setState({
     sphereState: "idle",
+    activity: null,
     wsConnected: false,
     theme: "amber",
     activeModel: "deepseek/deepseek-v4.1-flash-1017",
@@ -55,6 +57,30 @@ function resetStore() {
 describe("useJarvisStore", () => {
   beforeEach(() => {
     resetStore();
+  });
+
+  it("affiche le travail en cours au lieu de « En veille » quand une tache tourne", () => {
+    const activity = { working: true, goals: 1, tasks: 0, label: "🎯 Rapport — running 42%" };
+    expect(spherePillLabel("idle", "off", null)).toBe("En veille");
+    expect(spherePillLabel("idle", "off", activity)).toBe("Travaille");
+    expect(spherePillLabel("idle", "standby", activity)).toBe("Travaille");
+    expect(spherePillLabel("idle", "standby", null)).toBe("Attente « Jarvis »");
+    expect(spherePillLabel("thinking", "off", activity)).toBe("Réflexion");
+    expect(
+      spherePillLabel("idle", "off", { working: false, goals: 0, tasks: 0, label: "au repos" })
+    ).toBe("En veille");
+  });
+
+  it("stocke l'activite serveur sans toucher a l'etat de la sphere", () => {
+    useJarvisStore.getState().setActivity({
+      working: true,
+      goals: 0,
+      tasks: 1,
+      label: "🤖 Verifier les dependances — running etape 3/10",
+    });
+    const state = useJarvisStore.getState();
+    expect(state.activity?.working).toBe(true);
+    expect(state.sphereState).toBe("idle");
   });
 
   it("gere les 6 etats de la sphere", () => {

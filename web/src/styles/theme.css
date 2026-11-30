@@ -1426,6 +1426,15 @@
   .state-pill[data-state="offline"] .dot {
     color: var(--text-3);
   }
+  .state-pill[data-working="true"] {
+    border-color: color-mix(in oklch, var(--accent-fill) 45%, var(--line));
+    background: color-mix(in oklch, var(--accent-fill) 12%, var(--surface));
+    color: var(--accent-fill);
+  }
+  .state-pill[data-working="true"] .dot {
+    color: var(--accent-fill);
+    animation: pulse 1.2s ease-in-out infinite;
+  }
   .state-pill[data-voice-mode="standby"] {
     border-color: color-mix(in oklch, var(--ok) 40%, var(--line));
   }

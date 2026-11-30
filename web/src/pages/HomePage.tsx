@@ -13,9 +13,10 @@ import { Icon } from "../components/Icon";
 import { RichText } from "../components/RichText";
 import { SlashCommandMenu } from "../components/SlashCommandMenu";
 import { formatModelLabel } from "../lib/modelLabels";
+import { spherePillLabel } from "../lib/stateLabel";
 import { useSlashComposer } from "../lib/useSlashComposer";
 import { useJarvisStore, type ThinkingMode } from "../store/useJarvisStore";
-import type { SensorName, SphereState } from "../types/generated";
+import type { SensorName } from "../types/generated";
 import { AudioEngine } from "../sphere/AudioEngine";
 import { SphereFallback2D } from "../sphere/SphereFallback2D";
 
@@ -57,15 +58,6 @@ const QUICK_MODELS = [
   "moonshotai/kimi-k3",
 ];
 
-const STATE_LABELS: Record<SphereState, string> = {
-  idle: "En veille",
-  listening: "J'écoute",
-  thinking: "Réflexion",
-  speaking: "Réponse en cours",
-  alert: "Alerte",
-  offline: "Hors ligne",
-};
-
 const THINKING_OPTIONS: { value: ThinkingMode; label: string }[] = [
   { value: "auto", label: "Auto" },
   { value: "off", label: "Off" },
@@ -90,6 +82,7 @@ export function HomePage({
   onOpenGoals,
 }: HomePageProps) {
   const sphereState = useJarvisStore((s) => s.sphereState);
+  const activity = useJarvisStore((s) => s.activity);
   const theme = useJarvisStore((s) => s.theme);
   const partialTranscript = useJarvisStore((s) => s.partialTranscript);
   const finalTranscript = useJarvisStore((s) => s.finalTranscript);
@@ -518,10 +511,11 @@ export function HomePage({
 
   const currentThinkingLabel =
     THINKING_OPTIONS.find((t) => t.value === thinkingMode)?.label ?? thinkingMode;
-  const pillLabel =
-    sphereState === "idle" && voiceMode === "standby"
-      ? "Attente « Jarvis »"
-      : STATE_LABELS[sphereState] ?? sphereState;
+  // Le badge doit refleter le travail reel : un objectif ou une tache autonome
+  // tourne sans evenement "state", donc sphereState reste "idle" pendant ce temps.
+  const workingInBackground = activity?.working ?? false;
+  const pillLabel = spherePillLabel(sphereState, voiceMode, activity);
+  const pillDetail = sphereState === "idle" && workingInBackground ? activity?.label ?? "" : "";
 
   return (
     <section className="home" data-sphere-state={sphereState} aria-label="Accueil vocal">
@@ -530,6 +524,8 @@ export function HomePage({
           className="state-pill"
           data-state={sphereState}
           data-voice-mode={voiceMode}
+          data-working={workingInBackground ? "true" : undefined}
+          title={pillDetail || undefined}
           data-testid="sphere-state-badge"
         >
           <span className="dot" aria-hidden="true" />

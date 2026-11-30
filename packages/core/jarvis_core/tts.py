@@ -25,7 +25,7 @@ def _sanitize_tts_log(text: str, secret: str = "") -> str:
     return cleaned
 
 
-DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
+DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite"
 DEFAULT_GEMINI_TTS_VOICE = "Charon"
 
 
@@ -100,18 +100,18 @@ def synthesize_gemini_tts_wav(
                     "responseModalities": ["AUDIO"],
                     "speechConfig": {
                         "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": tts_voice}},
-                        "speakingRate": 1.5,
+                        "speakingRate": 1.6,
                     },
                 },
             },
             timeout=timeout,
         )
         if resp.status_code != 200:
-            logger.debug(
-                "Gemini TTS HTTP %s: %s",
-                resp.status_code,
-                _sanitize_tts_log(resp.text[:200], key),
-            )
+            err_text = _sanitize_tts_log(resp.text[:300], key)
+            if resp.status_code == 429:
+                logger.warning("Gemini TTS Rate Limit (429) atteint: %s", err_text)
+            else:
+                logger.error("Gemini TTS erreur HTTP %s (%s): %s", resp.status_code, tts_model, err_text)
             return None
         payload = resp.json()
         part = payload["candidates"][0]["content"]["parts"][0]["inlineData"]
@@ -121,7 +121,7 @@ def synthesize_gemini_tts_wav(
             return raw_bytes
         return _wrap_pcm16_as_wav(raw_bytes, sample_rate=24000)
     except Exception as exc:
-        logger.debug(
+        logger.error(
             "Erreur Gemini TTS (%s): %s", type(exc).__name__, _sanitize_tts_log(str(exc), key)
         )
         return None

@@ -244,6 +244,7 @@ export function App() {
   const setTheme = useJarvisStore((s) => s.setTheme);
   const setWsConnected = useJarvisStore((s) => s.setWsConnected);
   const setSphereState = useJarvisStore((s) => s.setSphereState);
+  const setActivity = useJarvisStore((s) => s.setActivity);
   const setActiveModel = useJarvisStore((s) => s.setActiveModel);
   const setThinkingMode = useJarvisStore((s) => s.setThinkingMode);
   const setMessages = useJarvisStore((s) => s.setMessages);
@@ -1231,6 +1232,27 @@ export function App() {
       void apiClient.setAudioDucking(false).catch(() => undefined);
     };
   }, [audioEngine, setSphereState]);
+
+  // Activite reelle du serveur : objectifs et taches autonomes tournent hors du tour
+  // WebSocket, donc sans evenement "state". Sans ce sondage, le badge affiche
+  // « En veille » alors que Jarvis travaille en arriere-plan.
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      apiClient
+        .getActivity()
+        .then((a) => {
+          if (active) setActivity(a);
+        })
+        .catch(() => undefined);
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 4000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [setActivity]);
 
   useEffect(() => {
     if (voiceMode !== "active") return;

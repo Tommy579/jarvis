@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { ActivitySnapshot } from "../api/client";
 import type {
   AlertPayload,
   AlertRecord,
@@ -31,6 +32,8 @@ export interface AudioMetrics {
 
 export interface JarvisStoreState {
   sphereState: SphereState;
+  /** Activite reelle du serveur (objectif ou tache autonome), independante du tour en cours. */
+  activity: ActivitySnapshot | null;
   wsConnected: boolean;
   theme: JarvisTheme;
   activeModel: string;
@@ -73,6 +76,7 @@ export interface JarvisStoreState {
   toggleTerminalMode: () => TerminalMode;
   setWsConnected: (connected: boolean) => void;
   setSphereState: (state: SphereState) => void;
+  setActivity: (activity: ActivitySnapshot | null) => void;
   setAudioMetrics: (metrics: AudioMetrics) => void;
   setMicLevel: (level: number) => void;
   setMessages: (messages: ChatMessage[]) => void;
@@ -271,6 +275,7 @@ function initialAudioDuckingEnabled(): boolean {
 
 export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
   sphereState: "idle",
+  activity: null,
   wsConnected: false,
   theme: initialTheme(),
   activeModel: "deepseek/deepseek-v4.1-flash-1017",
@@ -357,6 +362,7 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
     })),
 
   setSphereState: (sphereState) => set({ sphereState }),
+  setActivity: (activity) => set({ activity }),
   setVoiceMode: (voiceMode) => set({ voiceMode }),
   setWakeWordEnabled: (wakeWordEnabled) => {
     if (typeof window !== "undefined") {
