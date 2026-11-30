@@ -2215,6 +2215,21 @@
     font-weight: 600;
     color: var(--text-2);
   }
+  .msg__queued {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 8px;
+    border-radius: var(--r-full);
+    border: 1px solid color-mix(in oklch, var(--accent-fill) 45%, var(--line));
+    background: color-mix(in oklch, var(--accent-fill) 12%, var(--surface));
+    color: var(--accent-fill);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+  }
+  .msg--queued .msg__content {
+    opacity: 0.72;
+  }
   .msg__copy {
     margin-left: auto;
     border: 0;

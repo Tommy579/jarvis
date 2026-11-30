@@ -21,6 +21,7 @@ interface ConversationPageProps {
 export function ConversationPage({ onSendText, onOpenGoals }: ConversationPageProps) {
   const qc = useQueryClient();
   const messages = useJarvisStore((s) => s.messages);
+  const queuedMessageIds = useJarvisStore((s) => s.queuedMessageIds);
   const streamingText = useJarvisStore((s) => s.streamingText);
   const setMessages = useJarvisStore((s) => s.setMessages);
   const goalsMap = useJarvisStore((s) => s.goals);
@@ -153,14 +154,16 @@ export function ConversationPage({ onSendText, onOpenGoals }: ConversationPagePr
         <div className="chat">
           {messages.map((msg, idx) => {
             const isUser = msg.role === "user";
+            const isQueued = queuedMessageIds.includes(msg.id);
             const suiteRe = /\s*(?:\.\.\.|…)?\s*(?:\[suite\]|\(suite\)|suite\.\.\.)\s*$/i;
             const hasSuite = !isUser && suiteRe.test(msg.content);
             const cleanContent = isUser ? msg.content : msg.content.replace(suiteRe, "").trimEnd();
             return (
               <article
                 key={msg.id}
-                className={`msg ${isUser ? "msg--user" : "msg--assistant"}`}
+                className={`msg ${isUser ? "msg--user" : "msg--assistant"}${isQueued ? " msg--queued" : ""}`}
                 data-testid={`msg-${msg.id}`}
+                aria-busy={isQueued || undefined}
               >
                 <div className="msg__meta">
                   {!isUser && <JarvisLogo size={16} className="msg__avatar" />}
@@ -171,6 +174,15 @@ export function ConversationPage({ onSendText, onOpenGoals }: ConversationPagePr
                       minute: "2-digit",
                     })}
                   </time>
+                  {isQueued && (
+                    <span
+                      className="msg__queued"
+                      data-testid={`queued-${msg.id}`}
+                      title="Message en file : il sera traité après le tour en cours."
+                    >
+                      En attente
+                    </span>
+                  )}
                   {!isUser && cleanContent && (
                     <button
                       type="button"

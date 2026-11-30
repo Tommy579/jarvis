@@ -36,6 +36,8 @@ export interface JarvisStoreState {
   activity: ActivitySnapshot | null;
   /** Messages en file d'attente : le tour en cours n'est pas interrompu. */
   queuedTurns: number;
+  /** Identifiants des messages utilisateur qui attendent leur tour. */
+  queuedMessageIds: string[];
   wsConnected: boolean;
   theme: JarvisTheme;
   activeModel: string;
@@ -80,6 +82,7 @@ export interface JarvisStoreState {
   setSphereState: (state: SphereState) => void;
   setActivity: (activity: ActivitySnapshot | null) => void;
   setQueuedTurns: (count: number) => void;
+  markQueuedMessage: (text: string) => void;
   setAudioMetrics: (metrics: AudioMetrics) => void;
   setMicLevel: (level: number) => void;
   setMessages: (messages: ChatMessage[]) => void;
@@ -280,6 +283,7 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
   sphereState: "idle",
   activity: null,
   queuedTurns: 0,
+  queuedMessageIds: [],
   wsConnected: false,
   theme: initialTheme(),
   activeModel: "deepseek/deepseek-v4.1-flash-1017",
@@ -367,7 +371,29 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
 
   setSphereState: (sphereState) => set({ sphereState }),
   setActivity: (activity) => set({ activity }),
-  setQueuedTurns: (queuedTurns) => set({ queuedTurns: Math.max(0, queuedTurns) }),
+  setQueuedTurns: (queuedTurns) =>
+    set(() => ({
+      queuedTurns: Math.max(0, queuedTurns),
+      // Compteur remis a zero = file videe (interruption explicite).
+      ...(queuedTurns <= 0 ? { queuedMessageIds: [] } : {}),
+    })),
+  markQueuedMessage: (text) =>
+    set((prev) => {
+      const needle = (text || "").trim();
+      if (!needle) return {};
+      // Le serveur tronque le texte a 200 caracteres : on cherche le dernier
+      // message utilisateur qui le contient et qui n'est pas deja marque.
+      const candidate = [...prev.messages]
+        .reverse()
+        .find(
+          (m) =>
+            m.role === "user" &&
+            !prev.queuedMessageIds.includes(m.id) &&
+            (m.content.trim().includes(needle) || needle.startsWith(m.content.trim()))
+        );
+      if (!candidate) return {};
+      return { queuedMessageIds: [...prev.queuedMessageIds, candidate.id] };
+    }),
   setVoiceMode: (voiceMode) => set({ voiceMode }),
   setWakeWordEnabled: (wakeWordEnabled) => {
     if (typeof window !== "undefined") {
@@ -584,8 +610,13 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
         const value = event.payload.value;
         set((prev) => ({
           sphereState: value,
-          // Un tour demarre = un message de la file consomme.
-          ...(value === "thinking" ? { queuedTurns: Math.max(0, prev.queuedTurns - 1) } : {}),
+          // Un tour demarre : un message de la file est consomme.
+          ...(value === "thinking" && prev.queuedTurns > 0
+            ? {
+                queuedTurns: prev.queuedTurns - 1,
+                queuedMessageIds: prev.queuedMessageIds.slice(1),
+              }
+            : {}),
           ...(value === "idle" || (value === "thinking" && !prev.streamingMessageId)
             ? { streamingStepBoundary: false, streamingStepCount: 0 }
             : {}),
@@ -594,6 +625,7 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
       }
       case "turn.queued": {
         set((prev) => ({ queuedTurns: prev.queuedTurns + 1 }));
+        get().markQueuedMessage(event.payload.text);
         break;
       }
       case "transcript.partial": {

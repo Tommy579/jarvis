@@ -1,6 +1,6 @@
 import { createElement, useRef, useState, type ChangeEvent } from "react";
 import { fireEvent, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSlashComposer } from "../lib/useSlashComposer";
 import {
   AudioEngine,
@@ -32,6 +32,8 @@ function resetStore() {
   useJarvisStore.setState({
     sphereState: "idle",
     activity: null,
+    queuedTurns: 0,
+    queuedMessageIds: [],
     wsConnected: false,
     theme: "amber",
     activeModel: "deepseek/deepseek-v4.1-flash-1017",
@@ -69,6 +71,26 @@ describe("useJarvisStore", () => {
     expect(
       spherePillLabel("idle", "off", { working: false, goals: 0, tasks: 0, label: "au repos" })
     ).toBe("En veille");
+  });
+
+  it("marque le message en attente puis le libere quand son tour demarre", () => {
+    const store = useJarvisStore.getState();
+    store.appendUserMessage("Premier message de test");
+    store.handleServerEvent({ type: "state", payload: { value: "thinking" } } as never);
+    store.appendUserMessage("Deuxieme message en attente");
+    const pending = useJarvisStore
+      .getState()
+      .messages.filter((m) => m.role === "user")
+      .at(-1);
+    assert(pending);
+    store.handleServerEvent({
+      type: "turn.queued",
+      payload: { text: "Deuxieme message en attente", position: 1 },
+    } as never);
+    expect(useJarvisStore.getState().queuedMessageIds).toEqual([pending!.id]);
+    // Le tour suivant demarre : le message n'est plus en attente.
+    store.handleServerEvent({ type: "state", payload: { value: "thinking" } } as never);
+    expect(useJarvisStore.getState().queuedMessageIds).toEqual([]);
   });
 
   it("compte les messages en file d'attente et les decremente au demarrage", () => {
