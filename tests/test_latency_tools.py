@@ -89,6 +89,27 @@ def test_relative_write_lands_in_project_root(
     assert (tmp_path / "sous" / "dossier.txt").read_text(encoding="utf-8") == "ok"
 
 
+def test_subagent_profile_keeps_write_file_even_without_code_keywords() -> None:
+    """Un profil de sous-agent restreint ne doit pas perdre write_file sur une intention floue."""
+    from jarvis_core.tools.registry import ToolRegistry, ToolSpec
+    from jarvis_core.tools.standard import WriteFileArgs
+
+    reg = ToolRegistry()
+    reg.register(
+        ToolSpec(
+            name="write_file",
+            description="ecrit",
+            handler=lambda **_: None,
+            args_model=WriteFileArgs,
+        )
+    )
+    names = {
+        s["function"]["name"]
+        for s in reg.list_schemas(intent="analyse ceci", allowed_tools={"write_file"})
+    }
+    assert "write_file" in names
+
+
 def test_recent_tools_stay_available() -> None:
     """Un outil deja utilise au tour precedent reste envoye meme si l'intention change."""
     names = select_tool_names("ok continue")

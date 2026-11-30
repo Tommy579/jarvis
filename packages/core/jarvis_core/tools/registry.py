@@ -422,12 +422,16 @@ class ToolRegistry:
         modification de fichier perdrait write_file au tour suivant).
         """
         wanted: set[str] | None = None
-        if intent is not None:
+        if allowed_tools is not None:
+            # Profil de sous-agent : le scope est deja restreint, le filtre par
+            # intention ne doit pas lui retirer write_file sur une tache de code.
+            wanted = set(allowed_tools)
+            if recent_tools:
+                wanted |= set(recent_tools)
+        elif intent is not None:
             wanted = select_tool_names(intent)
             if recent_tools:
                 wanted |= set(recent_tools)
-            if allowed_tools is not None:
-                wanted &= set(allowed_tools)
         schemas: list[dict[str, Any]] = []
         for spec in self._tools.values():
             if not spec.enabled_by_default:
