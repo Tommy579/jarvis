@@ -105,6 +105,43 @@ def test_trim_history_on_topic_change_keeps_only_recent_messages() -> None:
         assert trimmed[-1].content == "Je regarde."
 
 
+def test_recap_keeps_assistant_conclusions() -> None:
+    """Le recap doit rappeler ce que l'agent a conclu, pas seulement ce qui a ete demande."""
+    dropped = [
+        Message(role=Role.USER, content="Analyse les performances du serveur"),
+        Message(
+            role=Role.ASSISTANT,
+            content="Le goulot est le parsing JSON : 40 % du temps CPU. Cache le parsing.",
+        ),
+        Message(role=Role.USER, content="Et la memoire ?"),
+        Message(role=Role.ASSISTANT, content="Pic a 577 Mo sur 2 jours, normal pour le daemon."),
+        _tool_message("read_file", "x" * 2000),
+    ]
+    recap = MemoryEngine._recap_dropped(dropped)
+    assert "conclusions :" in recap
+    assert "goulot est le parsing JSON" in recap
+    assert "Pic a 577 Mo" in recap
+    assert "demandes :" in recap
+
+
+def test_trim_history_recap_carries_conclusions_when_dropping() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        engine = _engine(tmp)
+        history: list[Message] = []
+        for i in range(40):
+            history.append(
+                Message(role=Role.USER, content=f"Question numero {i} " + "details " * 200)
+            )
+            history.append(
+                Message(role=Role.ASSISTANT, content=f"Conclusion {i} : " + "analyse " * 200)
+            )
+        trimmed = engine._trim_history(history, topic_changed=False)
+        total = sum(engine._message_tokens(m) for m in trimmed)
+        assert total <= engine.HISTORY_TOKEN_BUDGET
+        assert trimmed[0].role == Role.SYSTEM
+        assert "conclusions :" in trimmed[0].content, "le recap doit reprendre les conclusions"
+
+
 def test_assemble_context_uses_trimmed_history() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         engine = _engine(tmp)

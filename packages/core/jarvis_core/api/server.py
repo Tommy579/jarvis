@@ -2623,7 +2623,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
 
     @application.post("/api/messages/send", response_model=ChatMessage)
     async def send_message(payload: SendMessageRequest) -> ChatMessage:
-        return await core_state.run_chat_turn(payload.text)
+        return await core_state.run_chat_turn(payload.text, preserve_full_output=True)
 
     @application.post("/api/messages/clear")
     def clear_messages() -> dict[str, int]:
@@ -4113,6 +4113,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             try:
                 await core_state.run_chat_turn(
                     text,
+                    preserve_full_output=True,
                     on_delta=lambda mid, chunk: _send_ws(
                         "assistant.delta", {"text": chunk, "message_id": mid}
                     ),

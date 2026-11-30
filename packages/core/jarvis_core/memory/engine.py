@@ -707,6 +707,13 @@ class MemoryEngine:
         user_snippets = [
             m.content.strip()[:90] for m in messages if m.role == Role.USER and m.content.strip()
         ][-3:]
+        # Les conclusions de l'assistant portent la valeur des tours passes : sans elles,
+        # le recap ne rappelle que les questions et l'agent repart de zero.
+        assistant_snippets = [
+            " ".join(m.content.split())[:140]
+            for m in messages
+            if m.role == Role.ASSISTANT and m.content.strip()
+        ][-2:]
         tools = sorted(
             {
                 result.name
@@ -719,6 +726,8 @@ class MemoryEngine:
         parts: list[str] = []
         if user_snippets:
             parts.append("demandes : " + " | ".join(user_snippets))
+        if assistant_snippets:
+            parts.append("conclusions : " + " | ".join(assistant_snippets))
         if tools:
             parts.append("outils deja appeles : " + ", ".join(tools[:8]))
         return "; ".join(parts)
