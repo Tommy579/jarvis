@@ -25,6 +25,7 @@ import type {
   PersonRecord,
   RoleModelConfig,
   SystemAutostartConfig,
+  TtsSettings,
   UpdateStatus,
   VersionInfo,
   VisualArtifactPayload,
@@ -171,6 +172,12 @@ export const apiClient = {
     return await resp.blob();
   },
   getVoiceProfiles: () => requestJson<VoiceProfilesConfig>("/api/voice/profiles"),
+  getTtsSettings: () => requestJson<TtsSettings>("/api/voice/settings"),
+  updateTtsSettings: (payload: { speed?: number }) =>
+    requestJson<TtsSettings>("/api/voice/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   updateVoiceProfileSettings: (payload: { enabled?: boolean; threshold?: number }) =>
     requestJson<VoiceProfilesConfig>("/api/voice/profiles/settings", {
       method: "PUT",

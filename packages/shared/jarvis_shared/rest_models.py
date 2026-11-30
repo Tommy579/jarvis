@@ -515,6 +515,16 @@ class VoiceVerifyResult(BaseModel):
     reason: str = ""
 
 
+class TtsSettings(BaseModel):
+    """Reglages de synthese vocale (vitesse de lecture appliquee a la voix)."""
+
+    speed: float = Field(default=1.4, ge=0.5, le=2.0)
+
+
+class TtsSettingsUpdate(BaseModel):
+    speed: float | None = Field(default=None, ge=0.5, le=2.0)
+
+
 # === Systeme, version et sauvegardes ===
 
 

@@ -71,6 +71,8 @@ from jarvis_shared.rest_models import (
     SystemAutostartConfig,
     SystemAutostartUpdate,
     ToolCallRecord,
+    TtsSettings,
+    TtsSettingsUpdate,
     UpdateRoleModelRequest,
     UpdateStatus,
     VersionInfo,
@@ -433,6 +435,11 @@ class JarvisCoreState:
         self._wake_whisper_model: Any = None
         self._wake_whisper_failed: bool = False
         self.voice_profiles = VoiceProfileStore(self.db)
+        # Reglages de voix (vitesse de lecture) : relus en base au demarrage et
+        # appliques au module TTS, donc valables pour la GUI ET Telegram.
+        from ..tts import TtsSettingsStore
+
+        self.tts_settings = TtsSettingsStore(self.db)
         self.audio_ducker = SystemAudioDucker(enabled=not self._is_isolated_test)
         if not self._is_isolated_test:
             atexit.register(self.audio_ducker.restore)
@@ -2737,6 +2744,14 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         if payload.active:
             return await asyncio.to_thread(core_state.audio_ducker.duck, payload.ratio)
         return await asyncio.to_thread(core_state.audio_ducker.restore)
+
+    @application.get("/api/voice/settings", response_model=TtsSettings)
+    def get_tts_settings() -> TtsSettings:
+        return TtsSettings(**core_state.tts_settings.get_settings())
+
+    @application.put("/api/voice/settings", response_model=TtsSettings)
+    def update_tts_settings(payload: TtsSettingsUpdate) -> TtsSettings:
+        return TtsSettings(**core_state.tts_settings.update_settings(speed=payload.speed))
 
     @application.get("/api/voice/profiles", response_model=VoiceProfilesConfig)
     def get_voice_profiles() -> VoiceProfilesConfig:

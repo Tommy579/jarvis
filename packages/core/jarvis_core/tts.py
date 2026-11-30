@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import logging
 import os
 import re
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import wave
+from typing import Any
 
 import httpx
 
@@ -32,16 +34,76 @@ DEFAULT_GEMINI_TTS_SPEED = 1.4
 # L'API Gemini TTS refuse le champ `speakingRate` (HTTP 400 INVALID_ARGUMENT) :
 # la vitesse est appliquee apres coup par ffmpeg (atempo), pas dans speechConfig.
 _MAX_ATEMPO = 2.0
+_MIN_ATEMPO = 0.5
+TTS_SETTINGS_KEY = "tts_settings_v1"
+
+# Reglage choisi dans la GUI (persiste en base). Prioritaire sur GEMINI_TTS_SPEED.
+_SPEED_OVERRIDE: float | None = None
+
+
+def clamp_speed(value: float) -> float:
+    """Borne la vitesse a 0.5-2.0 (limites du filtre atempo de ffmpeg)."""
+    return round(min(max(float(value), _MIN_ATEMPO), _MAX_ATEMPO), 2)
+
+
+def set_speed_override(speed: float | None) -> None:
+    """Fixe la vitesse choisie dans la configuration. None = revenir a l'environnement."""
+    global _SPEED_OVERRIDE
+    _SPEED_OVERRIDE = None if speed is None else clamp_speed(speed)
+
+
+def get_speed_override() -> float | None:
+    return _SPEED_OVERRIDE
 
 
 def _tts_speed() -> float:
-    """Vitesse de lecture demandee (GEMINI_TTS_SPEED), bornee a 0.5-2.0."""
+    """Vitesse de lecture effective : config GUI, sinon GEMINI_TTS_SPEED, sinon defaut."""
+    if _SPEED_OVERRIDE is not None:
+        return _SPEED_OVERRIDE
     raw = os.environ.get("GEMINI_TTS_SPEED", "")
     try:
         value = float(raw) if raw.strip() else DEFAULT_GEMINI_TTS_SPEED
     except ValueError:
         value = DEFAULT_GEMINI_TTS_SPEED
-    return min(max(value, 0.5), _MAX_ATEMPO)
+    return clamp_speed(value)
+
+
+class TtsSettingsStore:
+    """Persiste les reglages de voix (vitesse de lecture) dans la base."""
+
+    def __init__(self, db: Any) -> None:
+        self.db = db
+        self._speed: float = DEFAULT_GEMINI_TTS_SPEED
+        self._load()
+
+    def _load(self) -> None:
+        raw = self.db.get_setting(TTS_SETTINGS_KEY)
+        if not raw:
+            set_speed_override(None)
+            return
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            set_speed_override(None)
+            return
+        try:
+            self._speed = clamp_speed(float(data.get("speed", DEFAULT_GEMINI_TTS_SPEED)))
+        except (TypeError, ValueError):
+            self._speed = DEFAULT_GEMINI_TTS_SPEED
+        set_speed_override(self._speed)
+
+    def _save(self) -> None:
+        self.db.set_setting(TTS_SETTINGS_KEY, json.dumps({"speed": self._speed}))
+
+    def get_settings(self) -> dict[str, Any]:
+        return {"speed": self._speed}
+
+    def update_settings(self, *, speed: float | None = None) -> dict[str, Any]:
+        if speed is not None:
+            self._speed = clamp_speed(speed)
+            set_speed_override(self._speed)
+            self._save()
+        return self.get_settings()
 
 
 def _apply_speed(wav_bytes: bytes, speed: float) -> bytes:

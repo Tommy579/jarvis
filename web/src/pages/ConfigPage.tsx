@@ -81,6 +81,7 @@ export function ConfigPage() {
   const setAudioDuckingEnabled = useJarvisStore((s) => s.setAudioDuckingEnabled);
   const { preference: schemePref, system: systemScheme } = useColorScheme();
 
+  const [speedDraft, setSpeedDraft] = useState<number | null>(null);
   const [newBlacklistApp, setNewBlacklistApp] = useState("");
   const [allowedDomainsDraft, setAllowedDomainsDraft] = useState("");
   const [domainsInit, setDomainsInit] = useState(false);
@@ -160,6 +161,11 @@ export function ConfigPage() {
   const blacklistQuery = useQuery({
     queryKey: ["blacklist"],
     queryFn: apiClient.getSensorsBlacklist,
+    enabled: activeTab === "alerts",
+  });
+  const ttsQuery = useQuery({
+    queryKey: ["tts_settings"],
+    queryFn: apiClient.getTtsSettings,
     enabled: activeTab === "alerts",
   });
   const autostartQuery = useQuery({
@@ -1618,6 +1624,57 @@ export function ConfigPage() {
               </div>
             </section>
           )}
+
+          {/* Voix de Jarvis */}
+          <section id="voix-lecture" className="settings__section">
+            <h2 style={{ fontSize: "var(--fs-lg)" }}>Voix de Jarvis</h2>
+            <p>
+              Vitesse de lecture de la synthèse vocale. Le réglage s'applique à la voix sur la GUI
+              et sur Telegram, et reste enregistré après redémarrage.
+            </p>
+            <div className="card card--flush">
+              <div className="setting">
+                <div className="setting__text">
+                  <div className="setting__label">Vitesse de lecture</div>
+                  <div className="setting__desc">
+                    {ttsQuery.isError
+                      ? "Réglage indisponible (serveur injoignable)."
+                      : `Débit actuel : ${(ttsQuery.data?.speed ?? speedDraft ?? 1.4).toFixed(2)}× (1.00 = normal).`}
+                  </div>
+                </div>
+                <div className="setting__control" style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={2}
+                    step={0.05}
+                    value={speedDraft ?? ttsQuery.data?.speed ?? 1.4}
+                    aria-label="Vitesse de lecture de la voix"
+                    onChange={(e) => setSpeedDraft(Number(e.target.value))}
+                    style={{ width: "160px" }}
+                  />
+                  <output style={{ minWidth: "48px", fontVariantNumeric: "tabular-nums" }}>
+                    {(speedDraft ?? ttsQuery.data?.speed ?? 1.4).toFixed(2)}×
+                  </output>
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    disabled={speedDraft === null || speedDraft === ttsQuery.data?.speed}
+                    onClick={() =>
+                      runMutation(async () => {
+                        await apiClient.updateTtsSettings({ speed: speedDraft ?? undefined });
+                        await qc.invalidateQueries({ queryKey: ["tts_settings"] });
+                        setSpeedDraft(null);
+                        return "Vitesse de lecture enregistrée.";
+                      })
+                    }
+                  >
+                    Appliquer
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
 
           {/* Voix reconnues */}
           <section id="voix" className="settings__section">

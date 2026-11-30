@@ -735,6 +735,14 @@ export interface VoiceVerifyResult {
   reason: string;
 }
 
+export interface TtsSettings {
+  speed: number;
+}
+
+export interface TtsSettingsUpdate {
+  speed: number | null;
+}
+
 export interface VersionInfo {
   version: string;
   schema_version: number;
