@@ -1,9 +1,13 @@
-"""Tests du streaming TTS par phrase (voix qui demarre avant la fin du tour)."""
+"""Tests du streaming TTS par phrase et du fallback de synthese vocale."""
 
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
+import httpx
+import pytest
+from jarvis_core import tts
 from jarvis_core.api.server import _SentenceTtsStreamer
 
 
@@ -62,7 +66,6 @@ async def test_fragments_below_minimum_are_merged() -> None:
     streamer.close()
     await streamer.wait(timeout=5)
 
-    # "Oui." est trop court (moins de 12 caracteres) : il est fusionne avec la suite.
     assert len(spoken) == 1
     assert spoken[0].startswith("Oui. Non, pas maintenant")
 
@@ -119,3 +122,85 @@ async def test_close_flushes_unterminated_text() -> None:
     streamer.close()
     await asyncio.wait_for(streamer.wait(timeout=2), timeout=5)
     assert spoken == ["Une phrase sans ponctuation finale"]
+
+
+def test_tts_fallback_and_no_speaking_rate(monkeypatch: pytest.Fixture) -> None:
+    requests_payloads = []
+    urls: list[str] = []
+
+    class MockResponse:
+        def __init__(self, status_code: int, json_data: dict | None = None) -> None:
+            self.status_code = status_code
+            self._json_data = json_data or {}
+            self.text = "error" if status_code != 200 else "ok"
+
+        def json(self) -> dict:
+            return self._json_data
+
+    def mock_post(url: str, **kwargs: Any) -> MockResponse:
+        requests_payloads.append(kwargs.get("json"))
+        urls.append(url)
+        # First call fails (orus), second succeeds (fallback default voice)
+        if len(requests_payloads) == 1:
+            return MockResponse(500)
+        return MockResponse(
+            200,
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "audio/wav",
+                                        "data": "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=",
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx, "post", mock_post)
+    # Evite de dependre de ffmpeg dans ce test unitaire.
+    monkeypatch.setattr(tts, "_apply_speed", lambda data, speed: data)
+
+    result = tts.synthesize_gemini_tts_wav("Test", api_key="fake-key")
+    assert result is not None
+    assert len(requests_payloads) == 2
+    # `speakingRate` n'existe pas dans l'API Gemini TTS : l'envoyer donne un 400.
+    for payload in requests_payloads:
+        assert "speakingRate" not in payload["generationConfig"]["speechConfig"]
+    # Le modele doit porter le suffixe -tts (gemini-3.8-flash-lite seul renvoie 404).
+    assert all("gemini-3.8-flash-lite-tts" in u for u in urls)
+
+    # First attempt has orus voice
+    assert (
+        requests_payloads[0]["generationConfig"]["speechConfig"]["voiceConfig"][
+            "prebuiltVoiceConfig"
+        ]["voiceName"]
+        == "orus"
+    )
+    # Second attempt (fallback) omits voiceConfig (default model voice)
+    assert "voiceConfig" not in requests_payloads[1]["generationConfig"]["speechConfig"]
+
+
+def test_tts_speed_default_and_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GEMINI_TTS_SPEED", raising=False)
+    assert tts._tts_speed() == pytest.approx(1.6)
+    monkeypatch.setenv("GEMINI_TTS_SPEED", "1.25")
+    assert tts._tts_speed() == pytest.approx(1.25)
+    monkeypatch.setenv("GEMINI_TTS_SPEED", "9")
+    assert tts._tts_speed() == pytest.approx(2.0)
+    monkeypatch.setenv("GEMINI_TTS_SPEED", "n'importe quoi")
+    assert tts._tts_speed() == pytest.approx(1.6)
+
+
+def test_apply_speed_is_noop_at_1x(monkeypatch: pytest.MonkeyPatch) -> None:
+    called: list[Any] = []
+    monkeypatch.setattr(tts, "_transcode_audio", lambda *a, **k: called.append(a) or b"sped")
+    data = b"RIFFtest"
+    assert tts._apply_speed(data, 1.0) == data
+    assert called == []

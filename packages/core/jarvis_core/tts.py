@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import wave
 
 import httpx
@@ -25,8 +26,76 @@ def _sanitize_tts_log(text: str, secret: str = "") -> str:
     return cleaned
 
 
-DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite"
-DEFAULT_GEMINI_TTS_VOICE = "Charon"
+DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
+DEFAULT_GEMINI_TTS_VOICE = "orus"
+DEFAULT_GEMINI_TTS_SPEED = 1.6
+# L'API Gemini TTS refuse le champ `speakingRate` (HTTP 400 INVALID_ARGUMENT) :
+# la vitesse est appliquee apres coup par ffmpeg (atempo), pas dans speechConfig.
+_MAX_ATEMPO = 2.0
+
+
+def _tts_speed() -> float:
+    """Vitesse de lecture demandee (GEMINI_TTS_SPEED), bornee a 0.5-2.0."""
+    raw = os.environ.get("GEMINI_TTS_SPEED", "")
+    try:
+        value = float(raw) if raw.strip() else DEFAULT_GEMINI_TTS_SPEED
+    except ValueError:
+        value = DEFAULT_GEMINI_TTS_SPEED
+    return min(max(value, 0.5), _MAX_ATEMPO)
+
+
+def _apply_speed(wav_bytes: bytes, speed: float) -> bytes:
+    """Accelere/ralentit un WAV via ffmpeg atempo. Renvoie l'original si echec."""
+    if not wav_bytes or abs(speed - 1.0) < 0.01:
+        return wav_bytes
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return wav_bytes
+    # Sortie dans un fichier temporaire : ecrit sur un pipe, ffmpeg ne peut pas
+    # revenir corriger l'en-tete WAV (tailles invalides, duree illisible).
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            tmp_path = tmp.name
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                "pipe:0",
+                "-filter:a",
+                f"atempo={speed:.2f}",
+                "-acodec",
+                "pcm_s16le",
+                "-y",
+                tmp_path,
+            ],
+            input=wav_bytes,
+            capture_output=True,
+            timeout=15.0,
+            check=False,
+        )
+        if proc.returncode != 0:
+            logger.warning(
+                "Gemini TTS: acceleration x%.2f impossible (%s)",
+                speed,
+                proc.stderr.decode("utf-8", errors="replace")[:200],
+            )
+            return wav_bytes
+        with open(tmp_path, "rb") as fh:
+            sped = fh.read()
+        return sped or wav_bytes
+    except Exception as exc:  # noqa: BLE001 - jamais bloquant pour la voix
+        logger.warning("Gemini TTS: acceleration x%.2f echouee (%s)", speed, exc)
+        return wav_bytes
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def _wrap_pcm16_as_wav(pcm_bytes: bytes, sample_rate: int = 24000) -> bytes:
@@ -90,36 +159,53 @@ def synthesize_gemini_tts_wav(
         else os.environ.get("GEMINI_TTS_VOICE", DEFAULT_GEMINI_TTS_VOICE)
     ).strip() or DEFAULT_GEMINI_TTS_VOICE
 
-    try:
-        resp = httpx.post(
+    def _call_tts(voice: str | None) -> httpx.Response:
+        speech_config: dict = {}
+        if voice:
+            speech_config["voiceConfig"] = {"prebuiltVoiceConfig": {"voiceName": voice}}
+        return httpx.post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent",
             headers={"x-goog-api-key": key},
             json={
                 "contents": [{"parts": [{"text": cleaned}]}],
                 "generationConfig": {
                     "responseModalities": ["AUDIO"],
-                    "speechConfig": {
-                        "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": tts_voice}},
-                        "speakingRate": 1.6,
-                    },
+                    "speechConfig": speech_config,
                 },
             },
             timeout=timeout,
         )
+
+    try:
+        resp = _call_tts(tts_voice)
+        if resp.status_code != 200 and tts_voice:
+            err_text = _sanitize_tts_log(resp.text[:300], key)
+            logger.warning(
+                "Gemini TTS voix principale (%s) echoue (HTTP %s), tentative avec la voix par defaut du modele: %s",
+                tts_voice,
+                resp.status_code,
+                err_text,
+            )
+            resp = _call_tts(None)
+
         if resp.status_code != 200:
             err_text = _sanitize_tts_log(resp.text[:300], key)
             if resp.status_code == 429:
                 logger.warning("Gemini TTS Rate Limit (429) atteint: %s", err_text)
             else:
-                logger.error("Gemini TTS erreur HTTP %s (%s): %s", resp.status_code, tts_model, err_text)
+                logger.error(
+                    "Gemini TTS erreur HTTP %s (%s): %s", resp.status_code, tts_model, err_text
+                )
             return None
         payload = resp.json()
         part = payload["candidates"][0]["content"]["parts"][0]["inlineData"]
         raw_bytes = base64.b64decode(part["data"])
         mime_type = str(part.get("mimeType") or "").lower()
         if raw_bytes.startswith(b"RIFF") or "wav" in mime_type:
-            return raw_bytes
-        return _wrap_pcm16_as_wav(raw_bytes, sample_rate=24000)
+            wav_bytes = raw_bytes
+        else:
+            wav_bytes = _wrap_pcm16_as_wav(raw_bytes, sample_rate=24000)
+        return _apply_speed(wav_bytes, _tts_speed())
     except Exception as exc:
         logger.error(
             "Erreur Gemini TTS (%s): %s", type(exc).__name__, _sanitize_tts_log(str(exc), key)
