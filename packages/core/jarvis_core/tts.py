@@ -28,7 +28,7 @@ def _sanitize_tts_log(text: str, secret: str = "") -> str:
 
 DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
 DEFAULT_GEMINI_TTS_VOICE = "orus"
-DEFAULT_GEMINI_TTS_SPEED = 1.6
+DEFAULT_GEMINI_TTS_SPEED = 1.4
 # L'API Gemini TTS refuse le champ `speakingRate` (HTTP 400 INVALID_ARGUMENT) :
 # la vitesse est appliquee apres coup par ffmpeg (atempo), pas dans speechConfig.
 _MAX_ATEMPO = 2.0

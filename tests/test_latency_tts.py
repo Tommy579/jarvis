@@ -189,13 +189,13 @@ def test_tts_fallback_and_no_speaking_rate(monkeypatch: pytest.Fixture) -> None:
 
 def test_tts_speed_default_and_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GEMINI_TTS_SPEED", raising=False)
-    assert tts._tts_speed() == pytest.approx(1.6)
+    assert tts._tts_speed() == pytest.approx(1.4)
     monkeypatch.setenv("GEMINI_TTS_SPEED", "1.25")
     assert tts._tts_speed() == pytest.approx(1.25)
     monkeypatch.setenv("GEMINI_TTS_SPEED", "9")
     assert tts._tts_speed() == pytest.approx(2.0)
     monkeypatch.setenv("GEMINI_TTS_SPEED", "n'importe quoi")
-    assert tts._tts_speed() == pytest.approx(1.6)
+    assert tts._tts_speed() == pytest.approx(1.4)
 
 
 def test_apply_speed_is_noop_at_1x(monkeypatch: pytest.MonkeyPatch) -> None:
