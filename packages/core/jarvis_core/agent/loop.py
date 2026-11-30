@@ -242,10 +242,13 @@ class AgentLoop:
         system_prompt_override: str | None = None,
         fast_chat_model: str | None = None,
         fast_chat_provider: str | None = None,
+        model_catalog: Any = None,
     ):
         self.router = router
         self.tool_registry = tool_registry
         self.memory_engine = memory_engine
+        # Catalogue de modeles : sert a appliquer l'ordre de priorite des sous-agents.
+        self.model_catalog = model_catalog
         self.allow_extended_iterations = allow_extended_iterations
         if max_iterations is None:
             # Par defaut : aucun plafond dur, une tache longue n'est jamais coupee
@@ -1112,11 +1115,26 @@ class AgentLoop:
             adaptive_iterations=True,
             subagent_depth=next_depth,
             register_delegate_tool=False,
+            model_catalog=self.model_catalog,
         )
+        # Ordre de priorite des modeles pour les sous-agents : resolu via le catalogue,
+        # sinon le role retombait sur la route configuree (souvent le modele principal).
+        model_override = None
+        if self.model_catalog is not None:
+            try:
+                model_override = self.model_catalog.resolve_model(
+                    None,
+                    role_profile=role_name,
+                    require_vision=role_name in ("browser", "vision"),
+                    router=self.router,
+                )
+            except Exception:  # noqa: BLE001 - jamais bloquant pour une delegation
+                model_override = None
         return await sub_agent.run_turn(
             user_input=task,
             channel="subagent",
             role_name=role_name,
             is_untrusted_input=is_untrusted_input,
             ask_terminal_approval=getattr(self, "_active_ask_terminal_approval", False),
+            model_override=model_override,
         )

@@ -273,16 +273,40 @@ export function ConversationPage({ onSendText, onOpenGoals }: ConversationPagePr
             <div className="goal-inline-bar__info">
               <span className="dot" aria-hidden="true" />
               <span className="goal-inline-bar__title">{activeGoal.title}</span>
+              {activeGoal.subtasks.length > 0 && (
+                <span className="goal-widget__pips" aria-hidden="true">
+                  {activeGoal.subtasks.slice(0, 6).map((sub) => (
+                    <span
+                      key={sub.id}
+                      className="goal-widget__pip"
+                      data-status={sub.status}
+                    />
+                  ))}
+                </span>
+              )}
               <span className="badge badge--info">{activeGoal.progress_pct}%</span>
             </div>
-            <button
-              type="button"
-              className="btn btn--ghost btn--sm"
-              aria-expanded={goalExpanded}
-              onClick={() => setGoalExpanded((v) => !v)}
-            >
-              {goalExpanded ? "Réduire" : "Développer"}
-            </button>
+            <div className="goal-inline-bar__actions">
+              {onOpenGoals && (
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={onOpenGoals}
+                  title="Ouvrir le graphe d'orchestration"
+                >
+                  <Icon name="gitBranch" size={13} />
+                  Graphe
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                aria-expanded={goalExpanded}
+                onClick={() => setGoalExpanded((v) => !v)}
+              >
+                {goalExpanded ? "Réduire" : "Développer"}
+              </button>
+            </div>
           </div>
           {goalExpanded && (
             <GoalTrackerCard goal={activeGoal} compact onOpenGoals={onOpenGoals} />

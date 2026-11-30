@@ -29,6 +29,15 @@ const PATHS = {
   play: "M7 5l12 7-12 7V5Z",
   pause: "M7 5h4v14H7zM13 5h4v14h-4z",
   maximize: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+  code: "m8 8-4 4 4 4m8-8 4 4-4 4m-2-12-4 16",
+  globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18",
+  cpu: "M7 7h10v10H7V7Zm3 3h4v4h-4v-4ZM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4",
+  terminal: "m6 8 4 4-4 4m6 0h6M4 5h16v14H4V5Z",
+  gitBranch: "M6 3v12m0 0a3 3 0 1 0 3 3m-3-3a3 3 0 0 1 3-3h6a3 3 0 0 0 3-3V7m0 0a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM6 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z",
+  list: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
+  zap: "M13 2 4 14h7l-1 8 9-12h-7l1-8Z",
+  alert: "M12 4 2.8 19.5a1 1 0 0 0 .86 1.5h16.68a1 1 0 0 0 .86-1.5L12 4Zm0 5.5v4.5m0 3h.01",
+  layers: "m12 3 9 4.5-9 4.5-9-4.5L12 3Zm-9 9 9 4.5 9-4.5m-18 4.5 9 4.5 9-4.5",
 } as const;
 
 export type IconName = keyof typeof PATHS;

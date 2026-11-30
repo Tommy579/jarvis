@@ -613,6 +613,17 @@ export function HomePage({
                   ? "Objectif · Actif"
                   : "Objectif"}
             </span>
+            {activeGoal && activeGoal.subtasks.length > 0 && (
+              <span className="goal-widget__pips" aria-hidden="true">
+                {activeGoal.subtasks.slice(0, 6).map((sub) => (
+                  <span
+                    key={sub.id}
+                    className="goal-widget__pip"
+                    data-status={sub.status}
+                  />
+                ))}
+              </span>
+            )}
             <button
               type="button"
               className="goal-widget__toggle"
@@ -645,10 +656,28 @@ export function HomePage({
                   Chaque message lance un objectif supervisé avec sous-agents et vérification finale.
                 </p>
                 {activeGoal && (
-                  <GoalTrackerCard goal={activeGoal} compact onOpenGoals={onOpenGoals} />
+                  <GoalTrackerCard
+                    goal={activeGoal}
+                    compact
+                    onOpenGoals={
+                      onOpenGoals
+                        ? () => {
+                            setGoalExpanded(false);
+                            onOpenGoals();
+                          }
+                        : undefined
+                    }
+                  />
                 )}
                 {!activeGoal && onOpenGoals && (
-                  <button type="button" className="btn btn--sm" onClick={onOpenGoals}>
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    onClick={() => {
+                      setGoalExpanded(false);
+                      onOpenGoals();
+                    }}
+                  >
                     <Icon name="target" size={14} />
                     Ouvrir la page Objectifs
                   </button>

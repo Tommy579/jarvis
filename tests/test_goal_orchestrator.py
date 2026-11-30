@@ -202,20 +202,24 @@ async def test_catalog_low_cost_models_and_gemini_pricing() -> None:
         "moonshotai/kimi-k3",
         "gemini-4-argon",
         "gemini-4-hydrogen",
+        "gemini-4-neon",
     }
     assert expected.issubset(set(catalog.allowed_models))
 
-    # Les modeles hors pool (couteux) sont refuses et remplaces par un modele low-cost adapte
+    # Les modeles hors pool (couteux) sont refuses et remplaces par le modele prioritaire
     assert catalog.is_allowed("anthropic/claude-opus-4.6") is False
     resolved = catalog.resolve_model("anthropic/claude-opus-4.6", role_profile="coder")
     assert resolved in catalog.allowed_models
-    assert resolved == "deepseek/deepseek-v4.1-flash-1017"
+    # Ordre de priorite demande : 1 hydrogen, 2 neon, 3 deepseek, 4 kimi, 5 carbon.
+    assert resolved == "gemini-4-hydrogen"
     assert (
         catalog.resolve_model(None, role_profile="browser", require_vision=True)
-        == "minimax/minimax-m3"
+        == "gemini-4-hydrogen"
     )
-    assert catalog.resolve_model(None, role_profile="writer") == "z-ai/glm-5.3"
-    assert catalog.resolve_model(None, role_profile="triage") == "gemini-4-carbon"
+    assert catalog.resolve_model(None, role_profile="writer") == "gemini-4-hydrogen"
+    # Un modele prioritaire mais faible sur le domaine est ecarte (triage = intelligence) :
+    # carbon (6/10) est trop bas face a hydrogen (10/10) malgre sa priorite 5.
+    assert catalog.resolve_model(None, role_profile="triage") == "gemini-4-hydrogen"
 
     # Alias courts
     assert catalog.normalize_id("kimi-k3") == "moonshotai/kimi-k3"

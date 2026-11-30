@@ -431,6 +431,28 @@ export function App() {
       }
     };
 
+    const goalRefreshTimers = new Map<string, number>();
+    const scheduleGoalRefresh = (goalId: string) => {
+      if (!goalId || isVisualRoute) return;
+      const prevTimer = goalRefreshTimers.get(goalId);
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer);
+      }
+      const timer = window.setTimeout(() => {
+        goalRefreshTimers.delete(goalId);
+        if (!active) return;
+        void apiClient
+          .getGoal(goalId)
+          .then((full) => {
+            if (active) {
+              useJarvisStore.getState().upsertGoal(full);
+            }
+          })
+          .catch(() => undefined);
+      }, 180);
+      goalRefreshTimers.set(goalId, timer);
+    };
+
     const client = new JarvisWsClient({
       url: wsUrl,
       token,
@@ -473,6 +495,9 @@ export function App() {
           return;
         }
         handleServerEvent(ev);
+        if (ev.type === "goal.updated" || ev.type === "goal.intervention") {
+          scheduleGoalRefresh(ev.payload.goal_id);
+        }
         if (isVisualRoute) {
           return;
         }
@@ -540,6 +565,10 @@ export function App() {
     return () => {
       active = false;
       bootstrapActiveRef.current = false;
+      for (const timer of goalRefreshTimers.values()) {
+        window.clearTimeout(timer);
+      }
+      goalRefreshTimers.clear();
       client.disconnect();
       wsClientRef.current = null;
       audioEngine.dispose();

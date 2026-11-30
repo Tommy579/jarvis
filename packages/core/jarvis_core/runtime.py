@@ -557,6 +557,7 @@ def build_runtime(
         on_sentence_ready=on_sentence_ready,
         fast_chat_model=fast_chat_model,
         fast_chat_provider=fast_chat_provider,
+        model_catalog=goal_catalog,
     )
     return JarvisRuntime(
         database=db,

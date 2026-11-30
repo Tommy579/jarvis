@@ -23,6 +23,9 @@ class ModelProfile:
     strengths: str = ""
     best_for: tuple[str, ...] = field(default_factory=tuple)
     domain_scores: dict[str, int] = field(default_factory=dict)
+    # Ordre de preference pour les sous-agents : 1 = essaye en premier.
+    # 99 = non classe (passe apres les modeles explicitement ordonnes).
+    priority: int = 99
 
     def domain_score(self, domain: str) -> int:
         if domain in self.domain_scores:
@@ -72,6 +75,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
             "writing": 7,
             "vision": 8,
         },
+        priority=5,
     ),
     ModelProfile(
         model_id="deepseek/deepseek-v4.1-flash-1017",
@@ -90,6 +94,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
             "writing": 7,
             "vision": 0,
         },
+        priority=3,
     ),
     ModelProfile(
         model_id="minimax/minimax-m3",
@@ -108,6 +113,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
             "writing": 7,
             "vision": 8,
         },
+        priority=7,
     ),
     ModelProfile(
         model_id="z-ai/glm-5.3",
@@ -126,6 +132,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
             "writing": 9,
             "vision": 0,
         },
+        priority=8,
     ),
     ModelProfile(
         model_id="moonshotai/kimi-k3",
@@ -144,6 +151,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
             "writing": 9,
             "vision": 0,
         },
+        priority=4,
     ),
     ModelProfile(
         model_id="gemini-4-argon",
@@ -162,6 +170,26 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
             "writing": 8,
             "vision": 9,
         },
+        priority=6,
+    ),
+    ModelProfile(
+        model_id="gemini-4-neon",
+        provider="gemini",
+        tier="cheap",
+        input_cost_per_1m=0.35,
+        output_cost_per_1m=1.40,
+        supports_vision=True,
+        strengths="Generaliste multimodal rapide : bon partout, sans le cout de l'escalade.",
+        best_for=("general", "code", "coder", "browser", "research", "writer", "verifier"),
+        domain_scores={
+            "coding": 9,
+            "agentic": 9,
+            "intelligence": 9,
+            "research": 9,
+            "writing": 9,
+            "vision": 9,
+        },
+        priority=2,
     ),
     ModelProfile(
         model_id="gemini-4-hydrogen",
@@ -180,6 +208,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
             "writing": 9,
             "vision": 10,
         },
+        priority=1,
     ),
     ModelProfile(
         model_id="qwen3.5:2b",
@@ -198,6 +227,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
             "writing": 4,
             "vision": 0,
         },
+        priority=9,
     ),
 )
 
@@ -218,6 +248,8 @@ _ALIAS_MAP: dict[str, str] = {
     "4-argon": "gemini-4-argon",
     "hydrogen": "gemini-4-hydrogen",
     "4-hydrogen": "gemini-4-hydrogen",
+    "neon": "gemini-4-neon",
+    "4-neon": "gemini-4-neon",
     "qwen-3.5-2b": "qwen3.5:2b",
     "qwen3.5-2b": "qwen3.5:2b",
     "qwen3.5:2b": "qwen3.5:2b",
@@ -322,18 +354,24 @@ class ModelSelectionCatalog:
                 if p.model_id == norm:
                     return p.model_id
 
-        # Sinon choisir le modele le moins cher (facteur n°1) parmi ceux performants sur le domaine
+        # Ordre de priorite utilisateur (1 = premier choix), mais uniquement parmi les
+        # modeles competents pour la tache : un modele a plus de 2 points sous le
+        # meilleur score du domaine est ecarte, meme s'il est prioritaire.
         domain = _ROLE_TO_DOMAIN.get(role_profile, "intelligence")
         non_local = [p for p in candidates if p.tier != "local_fallback"]
-        matching = [p for p in non_local if role_profile in p.best_for]
-        pool = matching or non_local or candidates
-        qualified = [p for p in pool if p.domain_score(domain) >= 7]
+        pool = non_local or candidates
+        best_score = max(p.domain_score(domain) for p in pool)
+        floor = max(7, best_score - 2)
+        qualified = [p for p in pool if p.domain_score(domain) >= floor]
         ranked_pool = qualified or pool
         best = min(
             ranked_pool,
             key=lambda p: (
-                p.input_cost_per_1m + p.output_cost_per_1m,
-                -p.domain_score(domain),
+                p.priority,  # ordre de preference explicite
+                -p.domain_score(domain),  # a priorite egale, le meilleur sur la tache
+                # a egalite de score, preferer le profil dont c'est la specialite
+                0 if role_profile in p.best_for else 1,
+                p.input_cost_per_1m + p.output_cost_per_1m,  # puis le moins cher
             ),
         )
         return best.model_id
@@ -356,11 +394,10 @@ class ModelSelectionCatalog:
         # Ne jamais retrograder vers un petit modele local lors d'une escalade tant qu'il existe du cloud
         cloud_candidates = [p for p in candidates if p.tier != "local_fallback"]
         pool = cloud_candidates or candidates
-        tier_order = {"ultra_cheap": 0, "cheap": 1, "escalation": 2, "local_fallback": 9}
         ordered = sorted(
             pool,
             key=lambda p: (
-                tier_order.get(p.tier, 1),
+                p.priority,
                 p.input_cost_per_1m + p.output_cost_per_1m,
             ),
         )
@@ -369,9 +406,11 @@ class ModelSelectionCatalog:
     def describe_for_orchestrator(self, router: Any | None = None) -> str:
         """Description compacte des modeles low-cost et de leurs scores par domaine."""
         lines = [
-            "Modèles autorisés (facteur n°1 = coût le plus bas, puis performance sur le domaine) :"
+            "Modèles autorisés, dans l'ordre de priorité demandé (1 = essayé en premier). "
+            "Un modèle à plus de 2 points sous le meilleur score du domaine est écarté pour cette tâche :"
         ]
-        for p in self.available_profiles(router):
+        ordered = sorted(self.available_profiles(router), key=lambda p: p.priority)
+        for p in ordered:
             vision = "vision" if p.supports_vision else "texte"
             scores_str = ""
             if p.domain_scores:
@@ -379,9 +418,12 @@ class ModelSelectionCatalog:
                     f" [code={p.domain_score('coding')}/10, "
                     f"agentique={p.domain_score('agentic')}/10, "
                     f"intel={p.domain_score('intelligence')}/10, "
-                    f"recherche={p.domain_score('research')}/10]"
+                    f"recherche={p.domain_score('research')}/10, "
+                    f"redaction={p.domain_score('writing')}/10, "
+                    f"vision={p.domain_score('vision')}/10]"
                 )
+            prio = "hors classement" if p.priority >= 99 else f"priorité {p.priority}"
             lines.append(
-                f"- `{p.model_id}` ({p.provider}, {p.tier}, ${p.input_cost_per_1m:.3f}/${p.output_cost_per_1m:.2f} par 1M, {vision}){scores_str} : {p.strengths}"
+                f"- `{p.model_id}` ({prio}, {p.provider}, {p.tier}, ${p.input_cost_per_1m:.3f}/${p.output_cost_per_1m:.2f} par 1M, {vision}){scores_str} : {p.strengths}"
             )
         return "\n".join(lines)

@@ -10,6 +10,7 @@ latency:
   fast_chat_provider: gemini
 
 autonomous_pool:
+  - gemini-4-neon
   - gemini-4-carbon
   - deepseek/deepseek-v4.1-flash-1017
   - minimax/minimax-m3

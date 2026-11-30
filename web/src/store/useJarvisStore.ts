@@ -451,20 +451,47 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
       return { alerts: [...onlyLocal, ...incoming] };
     }),
   setGoals: (goalList) =>
-    set(() => {
+    set((prev) => {
       const next: Record<string, GoalRecord> = {};
+      const terminalIds = new Set<string>();
       for (const g of goalList) {
         next[g.id] = g;
+        if (g.status === "completed" || g.status === "failed" || g.status === "cancelled") {
+          terminalIds.add(g.id);
+        }
       }
-      return { goals: next };
+      if (terminalIds.size === 0) {
+        return { goals: next };
+      }
+      const cleanedLive: Record<string, SubagentStatusPayload> = {};
+      for (const [runId, run] of Object.entries(prev.liveSubagents)) {
+        if (!terminalIds.has(run.goal_id)) {
+          cleanedLive[runId] = run;
+        }
+      }
+      return { goals: next, liveSubagents: cleanedLive };
     }),
   upsertGoal: (goal) =>
-    set((prev) => ({
-      goals: {
-        ...prev.goals,
-        [goal.id]: goal,
-      },
-    })),
+    set((prev) => {
+      const isTerminal =
+        goal.status === "completed" || goal.status === "failed" || goal.status === "cancelled";
+      let nextLive = prev.liveSubagents;
+      if (isTerminal) {
+        nextLive = {};
+        for (const [runId, run] of Object.entries(prev.liveSubagents)) {
+          if (run.goal_id !== goal.id) {
+            nextLive[runId] = run;
+          }
+        }
+      }
+      return {
+        goals: {
+          ...prev.goals,
+          [goal.id]: goal,
+        },
+        liveSubagents: nextLive,
+      };
+    }),
   setGoalMode: (goalMode) => set({ goalMode }),
   setWorkspace: (workspace) => {
     const clean = workspace?.trim() || null;
@@ -812,8 +839,20 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
                 updated_at: now,
                 finished_at: null,
               };
+          const isTerminal =
+            p.status === "completed" || p.status === "failed" || p.status === "cancelled";
+          let nextLive = prev.liveSubagents;
+          if (isTerminal) {
+            nextLive = {};
+            for (const [runId, run] of Object.entries(prev.liveSubagents)) {
+              if (run.goal_id !== p.goal_id) {
+                nextLive[runId] = run;
+              }
+            }
+          }
           return {
             goals: { ...prev.goals, [p.goal_id]: merged },
+            liveSubagents: nextLive,
           };
         });
         break;

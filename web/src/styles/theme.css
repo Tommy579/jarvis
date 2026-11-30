@@ -1341,6 +1341,11 @@
     gap: var(--sp-3);
     text-align: left;
   }
+  @media (min-width: 640px) {
+    .goal-popover:has(.goal-card) {
+      width: min(440px, 90vw);
+    }
+  }
   .goal-popover__head {
     display: flex;
     align-items: center;
@@ -1398,6 +1403,42 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .goal-inline-bar__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex-shrink: 0;
+  }
+  .goal-widget__pips {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: 2px;
+    flex-shrink: 0;
+  }
+  .goal-widget__pip {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: color-mix(in oklch, var(--text-3) 55%, transparent);
+  }
+  .goal-widget__pip[data-status="completed"] {
+    background: var(--ok);
+  }
+  .goal-widget__pip[data-status="running"] {
+    background: var(--accent-fill);
+    animation: pulse 1.2s ease-in-out infinite;
+    will-change: opacity;
+  }
+  .goal-widget__pip[data-status="retrying"] {
+    background: var(--warn);
+    animation: pulse 1.2s ease-in-out infinite;
+    will-change: opacity;
+  }
+  .goal-widget__pip[data-status="failed"],
+  .goal-widget__pip[data-status="blocked"] {
+    background: var(--danger);
   }
   .state-pill {
     display: inline-flex;

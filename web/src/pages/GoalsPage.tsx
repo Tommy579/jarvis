@@ -11,6 +11,7 @@ import { toast } from "../store/useToastStore";
 
 export function GoalsPage() {
   const goalsMap = useJarvisStore((s) => s.goals);
+  const liveSubagents = useJarvisStore((s) => s.liveSubagents);
   const setGoals = useJarvisStore((s) => s.setGoals);
   const upsertGoal = useJarvisStore((s) => s.upsertGoal);
 
@@ -48,6 +49,23 @@ export function GoalsPage() {
     (g) => g.status === "completed" || g.status === "failed" || g.status === "cancelled"
   );
   const totalCostUsd = goals.reduce((acc, g) => acc + (g.cost_usd || 0), 0);
+  const totalSubtasks = goals.reduce((acc, g) => acc + (g.subtasks?.length ?? 0), 0);
+  const completedSubtasks = goals.reduce(
+    (acc, g) => acc + (g.subtasks?.filter((s) => s.status === "completed").length ?? 0),
+    0
+  );
+  const activeGoalIds = new Set(activeGoals.map((g) => g.id));
+  const liveRunningWorkers = Math.max(
+    activeGoals.reduce(
+      (acc, g) =>
+        acc +
+        (g.subtasks?.filter((s) => s.status === "running" || s.status === "retrying").length ?? 0),
+      0
+    ),
+    Object.values(liveSubagents).filter(
+      (r) => activeGoalIds.has(r.goal_id) && r.status === "running"
+    ).length
+  );
 
   async function handleLaunch(e: FormEvent) {
     e.preventDefault();
@@ -112,9 +130,27 @@ export function GoalsPage() {
       />
 
       <form className="card goal-composer" onSubmit={handleLaunch}>
-        <label htmlFor="goal-input" className="goal-composer__label">
-          Nouvel objectif autonome
-        </label>
+        <div className="goal-composer__head">
+          <label htmlFor="goal-input" className="goal-composer__label">
+            Nouvel objectif autonome
+          </label>
+          <div className="goal-composer__pipeline" aria-hidden="true">
+            <span className="goal-composer__step">
+              <Icon name="cpu" size={12} />
+              Orchestrateur
+            </span>
+            <span className="goal-composer__sep">→</span>
+            <span className="goal-composer__step">
+              <Icon name="gitBranch" size={12} />
+              Sous-agents parallèles
+            </span>
+            <span className="goal-composer__sep">→</span>
+            <span className="goal-composer__step">
+              <Icon name="shield" size={12} />
+              Vérification
+            </span>
+          </div>
+        </div>
         <textarea
           id="goal-input"
           rows={3}
@@ -192,6 +228,16 @@ export function GoalsPage() {
           <div className="kpi-pill">
             <span className="kpi-pill__label">En cours</span>
             <span className="kpi-pill__value">{activeGoals.length}</span>
+          </div>
+          <div className="kpi-pill">
+            <span className="kpi-pill__label">Sous-agents actifs</span>
+            <span className="kpi-pill__value">{liveRunningWorkers}</span>
+          </div>
+          <div className="kpi-pill">
+            <span className="kpi-pill__label">Sous-tâches validées</span>
+            <span className="kpi-pill__value mono">
+              {completedSubtasks}/{totalSubtasks}
+            </span>
           </div>
           <div className="kpi-pill">
             <span className="kpi-pill__label">Terminés</span>
