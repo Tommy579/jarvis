@@ -317,6 +317,45 @@ def _keyword_matches(lowered: str, keywords: tuple[str, ...]) -> bool:
     return False
 
 
+# Un fichier de code cite dans la demande implique de pouvoir l'editer ET de
+# verifier le resultat. Sans cette regle, « ajoute une route dans server.py »
+# n'exposait ni write_file ni run_command : l'agent ne pouvait pas modifier.
+_CODE_FILE_RE = re.compile(
+    r"\.(py|pyi|ts|tsx|js|jsx|json|ya?ml|toml|sh|sql|css|html|md|rs|go|java|c|cpp|h)\b"
+)
+_CODE_WORK_KEYWORDS = (
+    "ajoute",
+    "ajouter",
+    "implemente",
+    "implementer",
+    "route",
+    "endpoint",
+    "api",
+    "fonction",
+    "fonctionnalite",
+    "classe",
+    "module",
+    "composant",
+    "serveur",
+    "backend",
+    "frontend",
+    "bug",
+    "code",
+    "test",
+    "tests",
+    "pytest",
+    "refactor",
+    "lis le fichier",
+    "dans le fichier",
+)
+
+
+def _looks_like_code_work(lowered: str) -> bool:
+    if _CODE_FILE_RE.search(lowered):
+        return True
+    return any(_keyword_matches(lowered, (kw,)) for kw in _CODE_WORK_KEYWORDS)
+
+
 def select_tool_names(intent: str) -> set[str]:
     """Noms d'outils a exposer pour une demande (noyau + familles detectees)."""
     lowered = (intent or "").lower()
@@ -324,6 +363,9 @@ def select_tool_names(intent: str) -> set[str]:
     for _family, (names, keywords) in TOOL_FAMILIES.items():
         if _keyword_matches(lowered, keywords):
             selected.update(names)
+    if _looks_like_code_work(lowered):
+        selected.update(TOOL_FAMILIES["files"][0])
+        selected.update(TOOL_FAMILIES["terminal"][0])
     return selected
 
 

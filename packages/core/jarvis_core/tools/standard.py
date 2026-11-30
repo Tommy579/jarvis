@@ -34,8 +34,21 @@ def extract_clean_html_text(raw_html: str, max_chars: int = 8000) -> str:
 
 
 def default_workdir() -> Path:
-    raw = os.environ.get("JARVIS_WORKDIR", "/").strip() or "/"
-    return Path(raw).expanduser().resolve()
+    """Dossier de travail des chemins relatifs.
+
+    Ne jamais retomber sur `/` : un chemin relatif comme `server.py` atterrissait
+    a la racine du disque, donc « Permission denied » et l'agent ne pouvait plus
+    modifier son propre code. Priorite : JARVIS_WORKDIR, puis la racine du depot.
+    """
+    raw = os.environ.get("JARVIS_WORKDIR", "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    try:
+        from ..resources import resolve_base_root
+
+        return resolve_base_root().resolve()
+    except Exception:  # noqa: BLE001 - repli si la ressource n'est pas disponible
+        return Path.cwd().resolve()
 
 
 def resolve_workdir_path(raw: str) -> Path:
@@ -352,14 +365,16 @@ class ReadFileArgs(BaseModel):
 
 
 class WriteFileArgs(BaseModel):
-    file_path: str
-    content: str
+    file_path: str = Field(
+        description="Chemin du fichier. Un chemin relatif part de la racine du projet."
+    )
+    content: str = Field(description="Contenu complet a ecrire (ou a ajouter si append).")
     append: bool = False
     create_dirs: bool = True
 
 
 class ListDirectoryArgs(BaseModel):
-    path: str = "/"
+    path: str = Field(default="", description="Dossier a lister. Vide = racine du projet.")
 
 
 class SearchFilesArgs(BaseModel):
@@ -370,7 +385,9 @@ class SearchFilesArgs(BaseModel):
 
 class RunCommandArgs(BaseModel):
     command: str = Field(min_length=1, max_length=2000, description="Commande shell a executer.")
-    cwd: str | None = Field(default=None, description="Repertoire de travail (defaut : /).")
+    cwd: str | None = Field(
+        default=None, description="Repertoire de travail (defaut : racine du projet)."
+    )
     timeout_seconds: float = Field(default=15.0, ge=1.0, le=60.0)
 
 

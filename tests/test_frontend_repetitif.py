@@ -685,10 +685,12 @@ def test_integration_tools_registered_in_runtime(tmp_path: Path, monkeypatch) ->
     assert res.output["message"]["to"] == "tom@example.com"
 
 
-def test_standard_toolkit_defaults_to_root_and_run_command(tmp_path: Path) -> None:
+def test_standard_toolkit_defaults_to_project_root(tmp_path: Path) -> None:
+    """Le dossier par defaut est la racine du projet, jamais `/` (sinon Permission denied)."""
     import asyncio
 
     from jarvis_core.runtime import build_runtime
+    from jarvis_core.tools.standard import default_workdir
     from jarvis_shared.models import ToolCall
 
     rt = build_runtime(
@@ -696,11 +698,13 @@ def test_standard_toolkit_defaults_to_root_and_run_command(tmp_path: Path) -> No
         config_dir=Path(__file__).resolve().parents[1] / "config",
         allow_offline=True,
     )
+    expected = str(default_workdir())
+    assert expected != "/"
     list_res = asyncio.run(
         rt.tool_registry.execute(ToolCall(id="tc-ls", name="list_directory", arguments={}))
     )
     assert list_res.is_error is False
-    assert list_res.output["path"] == "/"
+    assert list_res.output["path"] == expected
 
     cmd_res = asyncio.run(
         rt.tool_registry.execute(
@@ -709,8 +713,8 @@ def test_standard_toolkit_defaults_to_root_and_run_command(tmp_path: Path) -> No
         )
     )
     assert cmd_res.is_error is False
-    assert cmd_res.output["cwd"] == "/"
-    assert cmd_res.output["stdout"].strip() == "/"
+    assert cmd_res.output["cwd"] == expected
+    assert cmd_res.output["stdout"].strip() == expected
 
 
 def test_run_command_auto_and_write_file_permissions(tmp_path: Path) -> None:

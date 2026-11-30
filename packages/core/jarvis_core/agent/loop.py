@@ -542,7 +542,19 @@ class AgentLoop:
 
         effective_channel = str(channel or (live_state or {}).get("channel") or "").strip().lower()
         is_telegram = effective_channel.startswith("telegram")
-        effective_live_state = {"channel": channel, **(live_state or {})}
+        # Le modele doit savoir ou il travaille : sans ca, il invente des chemins
+        # relatifs et se retrouve a la racine du disque.
+        try:
+            from jarvis_core.tools.standard import default_workdir
+
+            _cwd = str(default_workdir())
+        except Exception:  # noqa: BLE001 - jamais bloquant pour un tour
+            _cwd = ""
+        effective_live_state = {
+            "channel": channel,
+            "dossier_de_travail": _cwd,
+            **(live_state or {}),
+        }
 
         require_trusted_provider = False
         # Assemblage du contexte sous budget de tokens (~6 000 tokens hors historique)

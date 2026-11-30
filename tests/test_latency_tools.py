@@ -6,6 +6,7 @@ import json
 import tempfile
 from pathlib import Path
 
+import pytest
 from jarvis_core.tools.registry import (
     TOOL_CORE_SET,
     TOOL_FAMILIES,
@@ -50,6 +51,42 @@ def test_code_work_keeps_write_and_run_tools() -> None:
     names = select_tool_names("corrige le bug dans engine.py et lance les tests")
     assert _name_in_selection("write_file", names)
     assert _name_in_selection("run_command", names)
+
+
+def test_route_request_keeps_write_and_run_tools() -> None:
+    """« ajoute une route dans server.py » ne matchait aucune famille : ni write_file ni run_command."""
+    names = select_tool_names("ajoute une route /api/foo dans server.py")
+    assert _name_in_selection("write_file", names)
+    assert _name_in_selection("run_command", names)
+
+
+def test_self_modification_keeps_write_and_run_tools() -> None:
+    names = select_tool_names("modifie ton propre code pour corriger le statut")
+    assert _name_in_selection("write_file", names)
+    assert _name_in_selection("run_command", names)
+
+
+def test_default_workdir_is_the_project_root() -> None:
+    """Les chemins relatifs doivent partir du depot, jamais de la racine du disque."""
+    from jarvis_core.tools.standard import default_workdir
+
+    root = default_workdir()
+    assert str(root) != "/"
+    assert (root / "pyproject.toml").is_file() or (root / "packages").is_dir()
+
+
+def test_relative_write_lands_in_project_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from jarvis_core.tools.standard import StandardToolkit, WriteFileArgs
+
+    monkeypatch.setenv("JARVIS_WORKDIR", str(tmp_path))
+    toolkit = StandardToolkit()
+    res = asyncio.run(toolkit.write_file(WriteFileArgs(file_path="sous/dossier.txt", content="ok")))
+    assert res["ok"] is True
+    assert (tmp_path / "sous" / "dossier.txt").read_text(encoding="utf-8") == "ok"
 
 
 def test_recent_tools_stay_available() -> None:
