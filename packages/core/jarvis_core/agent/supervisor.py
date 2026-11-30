@@ -48,6 +48,7 @@ TOOL_PROFILES: dict[str, set[str]] = {
     "coder": {
         "read_file",
         "write_file",
+        "edit_file",
         "list_directory",
         "search_files",
         "run_command",
@@ -79,6 +80,7 @@ TOOL_PROFILES: dict[str, set[str]] = {
     "writer": {
         "read_file",
         "write_file",
+        "edit_file",
         "list_directory",
         "memory_search",
         "memory_save",
@@ -97,6 +99,7 @@ TOOL_PROFILES: dict[str, set[str]] = {
     "system": {
         "read_file",
         "write_file",
+        "edit_file",
         "list_directory",
         "search_files",
         "run_command",

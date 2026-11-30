@@ -360,8 +360,20 @@ def is_dangerous_command(command: str, cwd: str | None = None) -> str | None:
 
 
 class ReadFileArgs(BaseModel):
-    file_path: str
+    file_path: str = Field(
+        description="Chemin du fichier. Un chemin relatif part de la racine du projet."
+    )
     max_bytes: int = Field(default=500000, ge=1, le=2000000)
+    offset: int = Field(
+        default=0,
+        ge=0,
+        description="Numero de la premiere ligne a lire (0 = debut). Pour un gros fichier, lis par tranches.",
+    )
+    limit: int = Field(
+        default=0,
+        ge=0,
+        description="Nombre de lignes a lire. 0 = jusqu'a la fin. Utilise offset+limit sur un gros fichier.",
+    )
 
 
 class WriteFileArgs(BaseModel):
@@ -373,6 +385,20 @@ class WriteFileArgs(BaseModel):
     create_dirs: bool = True
 
 
+class EditFileArgs(BaseModel):
+    file_path: str = Field(
+        description="Chemin du fichier. Un chemin relatif part de la racine du projet."
+    )
+    old_string: str = Field(
+        min_length=1,
+        description="Extrait EXACT a remplacer, copie tel quel depuis le fichier (indentation incluse).",
+    )
+    new_string: str = Field(description="Texte de remplacement. Vide = suppression de l'extrait.")
+    replace_all: bool = Field(
+        default=False, description="Remplace toutes les occurrences au lieu d'exiger une seule."
+    )
+
+
 class ListDirectoryArgs(BaseModel):
     path: str = Field(default="", description="Dossier a lister. Vide = racine du projet.")
 
@@ -381,6 +407,14 @@ class SearchFilesArgs(BaseModel):
     query: str = Field(min_length=1)
     root_dir: str | None = None
     limit: int = Field(default=50, ge=1, le=200)
+    content: bool = Field(
+        default=False,
+        description="True = cherche le texte DANS les fichiers (grep) au lieu des noms de fichiers.",
+    )
+    file_glob: str | None = Field(
+        default=None,
+        description="Filtre d'extension avec content=True, ex. '*.py'.",
+    )
 
 
 class RunCommandArgs(BaseModel):
@@ -499,10 +533,19 @@ class StandardToolkit:
             ),
             ToolSpec(
                 "write_file",
-                "Ecrit ou modifie un fichier sur le PC (sauf fichiers systeme sensibles).",
+                "Ecrit ou remplace un fichier entier (sauf fichiers systeme sensibles). "
+                "Pour modifier un fichier existant, prefere edit_file.",
                 1,
                 WriteFileArgs,
                 self.write_file,
+            ),
+            ToolSpec(
+                "edit_file",
+                "Remplace un extrait exact dans un fichier existant, sans le reecrire en entier. "
+                "A utiliser pour toute modification de code.",
+                1,
+                EditFileArgs,
+                self.edit_file,
             ),
             ToolSpec(
                 "list_directory",
@@ -513,14 +556,14 @@ class StandardToolkit:
             ),
             ToolSpec(
                 "search_files",
-                "Recherche des fichiers par nom.",
+                "Recherche des fichiers par nom, ou le texte dans les fichiers avec content=true.",
                 0,
                 SearchFilesArgs,
                 self.search_files,
             ),
             ToolSpec(
                 "run_command",
-                "Execute une commande terminal (repertoire de travail par defaut : /).",
+                "Execute une commande terminal (repertoire de travail par defaut : la racine du projet).",
                 2,
                 RunCommandArgs,
                 self.run_command,
@@ -623,16 +666,48 @@ class StandardToolkit:
                 }
             if not path.is_file():
                 return {"ok": False, "error": f"Fichier introuvable : {path}"}
-            if path.stat().st_size > args.max_bytes:
-                return {"ok": False, "error": "Fichier trop volumineux."}
-            with path.open("rb") as fh:
-                raw = fh.read(args.max_bytes + 1)
-            if len(raw) > args.max_bytes:
-                return {"ok": False, "error": "Fichier trop volumineux."}
+            size = path.stat().st_size
+            # Lecture par tranches de lignes : sur un fichier de 4000 lignes, lire
+            # tout coute 40k tokens et ne rentre pas. offset/limit permettent de
+            # cibler la zone a modifier.
+            if args.offset or args.limit:
+                text = path.read_text(encoding="utf-8", errors="replace")
+                lines = text.splitlines(keepends=True)
+                start = args.offset
+                end = start + args.limit if args.limit else len(lines)
+                chunk = "".join(lines[start:end])
+                if len(chunk.encode("utf-8")) > args.max_bytes:
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"Tranche trop volumineuse ({len(chunk)} caracteres > max_bytes "
+                            f"{args.max_bytes}). Reduis limit."
+                        ),
+                    }
+                return {
+                    "ok": True,
+                    "path": str(path),
+                    "content": chunk,
+                    "offset": start,
+                    "lines_returned": len(lines[start:end]),
+                    "total_lines": len(lines),
+                }
+            if size > args.max_bytes:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Fichier trop volumineux ({size} octets > max_bytes {args.max_bytes}). "
+                        "Relis avec offset+limit pour cibler les lignes utiles, ou utilise "
+                        "search_files pour localiser la zone."
+                    ),
+                }
+            raw = path.read_bytes()
+            text = raw.decode("utf-8", errors="replace")
             return {
                 "ok": True,
                 "path": str(path),
-                "content": raw.decode("utf-8", errors="replace"),
+                "content": text,
+                "total_lines": len(text.splitlines()),
             }
 
         try:
@@ -665,6 +740,64 @@ class StandardToolkit:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    async def edit_file(self, args: EditFileArgs) -> dict[str, Any]:
+        """Remplace un extrait exact sans reecrire tout le fichier.
+
+        Indispensable pour l'auto-modification : sans cet outil, changer une
+        ligne d'un fichier de 4000 lignes impose de regenerer le fichier entier,
+        ce qui depasse la fenetre de sortie du modele et corrompt le fichier.
+        """
+
+        def _sync_edit() -> dict[str, Any]:
+            path = resolve_workdir_path(args.file_path)
+            if is_sensitive_system_path(path):
+                return {
+                    "ok": False,
+                    "path": str(path),
+                    "error": f"Ecriture refusee : '{path}' est un fichier ou dossier systeme sensible.",
+                }
+            if not path.is_file():
+                return {"ok": False, "path": str(path), "error": f"Fichier introuvable : {path}"}
+            original = path.read_text(encoding="utf-8", errors="replace")
+            occurrences = original.count(args.old_string)
+            if occurrences == 0:
+                return {
+                    "ok": False,
+                    "path": str(path),
+                    "error": (
+                        "Extrait introuvable. Relis le fichier et copie exactement le texte "
+                        "a remplacer (indentation et espaces compris)."
+                    ),
+                }
+            if occurrences > 1 and not args.replace_all:
+                return {
+                    "ok": False,
+                    "path": str(path),
+                    "occurrences": occurrences,
+                    "error": (
+                        f"Extrait present {occurrences} fois : ajoute du contexte autour pour le "
+                        "rendre unique, ou passe replace_all=true."
+                    ),
+                }
+            updated = (
+                original.replace(args.old_string, args.new_string)
+                if args.replace_all
+                else original.replace(args.old_string, args.new_string, 1)
+            )
+            path.write_text(updated, encoding="utf-8")
+            return {
+                "ok": True,
+                "path": str(path),
+                "occurrences_replaced": occurrences if args.replace_all else 1,
+                "bytes_before": len(original.encode("utf-8")),
+                "bytes_after": len(updated.encode("utf-8")),
+            }
+
+        try:
+            return await asyncio.to_thread(_sync_edit)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     async def list_directory(self, args: ListDirectoryArgs) -> dict[str, Any]:
         def _sync_list() -> dict[str, Any]:
             path = resolve_workdir_path(args.path)
@@ -685,6 +818,8 @@ class StandardToolkit:
             return {"ok": False, "error": str(exc)}
 
     async def search_files(self, args: SearchFilesArgs) -> dict[str, Any]:
+        if args.content:
+            return await asyncio.to_thread(self._search_content, args)
         root_dir = str(resolve_workdir_path(args.root_dir)) if args.root_dir else None
         adapter = current_platform_adapter()
         timeout = min(self.timeout_seconds, 5.0)
@@ -701,6 +836,45 @@ class StandardToolkit:
                 timeout,
             )
         return {"ok": "error" not in res, **res}
+
+    _CONTENT_SKIP_DIRS = frozenset(
+        {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".mypy_cache"}
+    )
+
+    def _search_content(self, args: SearchFilesArgs) -> dict[str, Any]:
+        """Cherche le texte dans les fichiers (grep) pour localiser une zone a editer."""
+        root = resolve_workdir_path(args.root_dir or "")
+        if not root.is_dir():
+            return {"ok": False, "error": f"Dossier introuvable : {root}"}
+        pattern = args.file_glob or "*"
+        matches: list[dict[str, Any]] = []
+        scanned = 0
+        for candidate in root.rglob(pattern):
+            if len(matches) >= args.limit:
+                break
+            if not candidate.is_file():
+                continue
+            if any(part in self._CONTENT_SKIP_DIRS for part in candidate.parts):
+                continue
+            try:
+                if candidate.stat().st_size > 1_000_000:
+                    continue
+                text = candidate.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            scanned += 1
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                if args.query in line:
+                    matches.append(
+                        {
+                            "path": str(candidate),
+                            "line": lineno,
+                            "text": line.strip()[:300],
+                        }
+                    )
+                    if len(matches) >= args.limit:
+                        break
+        return {"ok": True, "query": args.query, "matches": matches, "files_scanned": scanned}
 
     @staticmethod
     async def _read_capped(stream: asyncio.StreamReader | None, limit: int = 262_144) -> bytes:

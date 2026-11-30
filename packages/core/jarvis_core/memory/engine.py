@@ -98,6 +98,9 @@ DEFAULT_PERSONA_PROMPT = (
     "et termine par '... [suite]' seulement si une suite détaillée peut être utile sur demande.\n"
     "3. Direction et délégation aux sous-agents : Tu es le modèle principal choisi par l'utilisateur : "
     "ton rôle est uniquement de répondre directement aux questions simples et de diriger les travaux. "
+    "Exception aux sous-agents : pour une modification CIBLÉE de code (corriger une ligne, ajouter une route, changer une valeur), "
+    "utilise directement `edit_file` (extrait exact à remplacer) — c'est plus rapide et plus sûr qu'un sous-agent, qui repart d'un contexte vide. "
+    "N'utilise `write_file` que pour créer un fichier neuf. "
     "Pour exécuter une commande, modifier un fichier ou coder, tu dois orchestrer et déléguer en priorité aux sous-agents standards "
     "(modèles Gemini, DeepSeek, GLM, MiniMax, Kimi) : utilise `delegate_subagent` pour toute action ponctuelle "
     "(lancer une app/GUI/serveur, vérifier un port, exécuter une commande ou une modification ciblée), et réserve `start_goal` "
@@ -168,6 +171,12 @@ class MemoryEngine:
     HISTORY_TOKEN_BUDGET = 12000
     # Longueur maximale d'une sortie d'outil conservee en clair dans l'historique.
     TOOL_RESULT_MAX_CHARS = 480
+    # Les lectures de fichiers gardent un plafond bien plus haut : un extrait de
+    # code coupe a 480 caracteres ne permet pas de construire un old_string exact,
+    # donc l'agent reecrit de memoire et casse le fichier. 8 000 caracteres couvrent
+    # ~200 lignes de code, suffisant pour editer sans relire a chaque tour.
+    FILE_TOOL_RESULT_MAX_CHARS = 8000
+    FILE_TOOLS = frozenset({"read_file", "edit_file"})
     # Seuil d'overlap lexical sous lequel on considere que l'utilisateur change de sujet.
     TOPIC_CHANGE_MIN_OVERLAP = 0.12
     TOPIC_CHANGE_MARKERS = (
@@ -684,8 +693,13 @@ class MemoryEngine:
                 if isinstance(result.output, str)
                 else json.dumps(result.output, ensure_ascii=False, default=str)
             )
-            if len(blob) > cls.TOOL_RESULT_MAX_CHARS:
-                blob = blob[: cls.TOOL_RESULT_MAX_CHARS] + "…[tronque]"
+            limit = (
+                cls.FILE_TOOL_RESULT_MAX_CHARS
+                if result.name in cls.FILE_TOOLS
+                else cls.TOOL_RESULT_MAX_CHARS
+            )
+            if len(blob) > limit:
+                blob = blob[:limit] + "…[tronque]"
             compacted.append(result.model_copy(update={"output": blob}))
         return message.model_copy(update={"tool_results": compacted})
 

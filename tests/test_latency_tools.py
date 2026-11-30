@@ -89,6 +89,147 @@ def test_relative_write_lands_in_project_root(
     assert (tmp_path / "sous" / "dossier.txt").read_text(encoding="utf-8") == "ok"
 
 
+def test_edit_file_replaces_a_unique_excerpt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """edit_file change une ligne sans reecrire le fichier entier."""
+    import asyncio
+
+    from jarvis_core.tools.standard import EditFileArgs, StandardToolkit
+
+    monkeypatch.setenv("JARVIS_WORKDIR", str(tmp_path))
+    target = tmp_path / "server.py"
+    target.write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    toolkit = StandardToolkit()
+    res = asyncio.run(
+        toolkit.edit_file(
+            EditFileArgs(file_path="server.py", old_string="b = 2", new_string="b = 42")
+        )
+    )
+    assert res["ok"] is True
+    assert target.read_text(encoding="utf-8") == "a = 1\nb = 42\nc = 3\n"
+
+
+def test_edit_file_refuses_missing_or_ambiguous_excerpt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from jarvis_core.tools.standard import EditFileArgs, StandardToolkit
+
+    monkeypatch.setenv("JARVIS_WORKDIR", str(tmp_path))
+    target = tmp_path / "code.py"
+    target.write_text("x = 1\nx = 1\n", encoding="utf-8")
+    toolkit = StandardToolkit()
+
+    missing = asyncio.run(
+        toolkit.edit_file(EditFileArgs(file_path="code.py", old_string="absent", new_string="y"))
+    )
+    assert missing["ok"] is False
+    assert "introuvable" in missing["error"]
+
+    ambiguous = asyncio.run(
+        toolkit.edit_file(EditFileArgs(file_path="code.py", old_string="x = 1", new_string="x = 2"))
+    )
+    assert ambiguous["ok"] is False
+    assert ambiguous["occurrences"] == 2
+    assert target.read_text(encoding="utf-8") == "x = 1\nx = 1\n"
+
+    forced = asyncio.run(
+        toolkit.edit_file(
+            EditFileArgs(
+                file_path="code.py", old_string="x = 1", new_string="x = 2", replace_all=True
+            )
+        )
+    )
+    assert forced["ok"] is True
+    assert target.read_text(encoding="utf-8") == "x = 2\nx = 2\n"
+
+
+def test_read_file_supports_line_slices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sur un gros fichier, offset+limit evite de tout relire (et de tout payer)."""
+    import asyncio
+
+    from jarvis_core.tools.standard import ReadFileArgs, StandardToolkit
+
+    monkeypatch.setenv("JARVIS_WORKDIR", str(tmp_path))
+    target = tmp_path / "gros.py"
+    target.write_text("\n".join(f"ligne_{i} = {i}" for i in range(1, 501)) + "\n", encoding="utf-8")
+    toolkit = StandardToolkit()
+
+    full = asyncio.run(toolkit.read_file(ReadFileArgs(file_path="gros.py")))
+    assert full["ok"] is True
+    assert full["total_lines"] == 500
+
+    slice_ = asyncio.run(toolkit.read_file(ReadFileArgs(file_path="gros.py", offset=100, limit=3)))
+    assert slice_["ok"] is True
+    assert slice_["lines_returned"] == 3
+    assert slice_["content"].splitlines()[0] == "ligne_101 = 101"
+    assert slice_["total_lines"] == 500
+
+
+def test_read_file_error_mentions_offset_and_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from jarvis_core.tools.standard import ReadFileArgs, StandardToolkit
+
+    monkeypatch.setenv("JARVIS_WORKDIR", str(tmp_path))
+    (tmp_path / "gros.py").write_text("x" * 3000, encoding="utf-8")
+    res = asyncio.run(StandardToolkit().read_file(ReadFileArgs(file_path="gros.py", max_bytes=100)))
+    assert res["ok"] is False
+    assert "offset" in res["error"]
+
+
+def test_search_files_can_grep_content(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from jarvis_core.tools.standard import SearchFilesArgs, StandardToolkit
+
+    monkeypatch.setenv("JARVIS_WORKDIR", str(tmp_path))
+    (tmp_path / "a.py").write_text("def cible():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("rien ici\n", encoding="utf-8")
+    res = asyncio.run(
+        StandardToolkit().search_files(
+            SearchFilesArgs(query="def cible", content=True, file_glob="*.py")
+        )
+    )
+    assert res["ok"] is True
+    assert len(res["matches"]) == 1
+    assert res["matches"][0]["line"] == 1
+    assert res["matches"][0]["path"].endswith("a.py")
+
+
+def test_edit_file_is_registered_and_exposed_for_code_work() -> None:
+    from jarvis_core.tools.standard import StandardToolkit
+
+    names = set(StandardToolkit().specs().keys())
+    assert "edit_file" in names
+    from jarvis_core.tools.registry import _name_in_selection, select_tool_names
+
+    assert _name_in_selection("edit_file", select_tool_names("modifie server.py"))
+
+
+def test_file_reads_are_not_truncated_to_480_chars() -> None:
+    """Un extrait de code coupe a 480 caracteres rend l'edition impossible."""
+    from jarvis_core.memory.engine import MemoryEngine
+    from jarvis_shared.models import Message, ToolResult
+
+    long_output = "x" * 3000
+    message = Message(
+        role="tool",
+        content="",
+        tool_results=[
+            ToolResult(tool_call_id="1", name="read_file", output=long_output),
+            ToolResult(tool_call_id="2", name="run_command", output=long_output),
+        ],
+    )
+    compacted = MemoryEngine._compact_tool_message(message)
+    assert compacted.tool_results[0].output == long_output
+    assert compacted.tool_results[1].output.endswith("…[tronque]")
+
+
 def test_subagent_profile_keeps_write_file_even_without_code_keywords() -> None:
     """Un profil de sous-agent restreint ne doit pas perdre write_file sur une intention floue."""
     from jarvis_core.tools.registry import ToolRegistry, ToolSpec
