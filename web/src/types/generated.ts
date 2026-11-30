@@ -85,6 +85,16 @@ export interface StateEvent {
   payload: StatePayload;
 }
 
+export interface TurnQueuedPayload {
+  text: string;
+  position: number;
+}
+
+export interface TurnQueuedEvent {
+  type: "turn.queued";
+  payload: TurnQueuedPayload;
+}
+
 export interface TranscriptPayload {
   text: string;
   speaker: "user";
@@ -759,4 +769,4 @@ export interface BackupConfig {
 }
 
 export type ClientWsEvent = UserTextEvent | UserAudioEvent | ActionApproveEvent | AlertAckEvent | SettingsModelEvent | SensorsToggleEvent | UserInterruptEvent;
-export type ServerWsEvent = StateEvent | TranscriptPartialEvent | TranscriptFinalEvent | AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent | TtsChunkEvent | MicLevelEvent | ApprovalRequestEvent | AlertEvent | GoalUpdatedEvent | SubagentStatusEvent | SupervisorInterventionEvent | VisualArtifactEvent | VisualArtifactCloseEvent;
+export type ServerWsEvent = StateEvent | TurnQueuedEvent | TranscriptPartialEvent | TranscriptFinalEvent | AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent | TtsChunkEvent | MicLevelEvent | ApprovalRequestEvent | AlertEvent | GoalUpdatedEvent | SubagentStatusEvent | SupervisorInterventionEvent | VisualArtifactEvent | VisualArtifactCloseEvent;

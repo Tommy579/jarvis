@@ -34,6 +34,8 @@ export interface JarvisStoreState {
   sphereState: SphereState;
   /** Activite reelle du serveur (objectif ou tache autonome), independante du tour en cours. */
   activity: ActivitySnapshot | null;
+  /** Messages en file d'attente : le tour en cours n'est pas interrompu. */
+  queuedTurns: number;
   wsConnected: boolean;
   theme: JarvisTheme;
   activeModel: string;
@@ -77,6 +79,7 @@ export interface JarvisStoreState {
   setWsConnected: (connected: boolean) => void;
   setSphereState: (state: SphereState) => void;
   setActivity: (activity: ActivitySnapshot | null) => void;
+  setQueuedTurns: (count: number) => void;
   setAudioMetrics: (metrics: AudioMetrics) => void;
   setMicLevel: (level: number) => void;
   setMessages: (messages: ChatMessage[]) => void;
@@ -276,6 +279,7 @@ function initialAudioDuckingEnabled(): boolean {
 export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
   sphereState: "idle",
   activity: null,
+  queuedTurns: 0,
   wsConnected: false,
   theme: initialTheme(),
   activeModel: "deepseek/deepseek-v4.1-flash-1017",
@@ -363,6 +367,7 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
 
   setSphereState: (sphereState) => set({ sphereState }),
   setActivity: (activity) => set({ activity }),
+  setQueuedTurns: (queuedTurns) => set({ queuedTurns: Math.max(0, queuedTurns) }),
   setVoiceMode: (voiceMode) => set({ voiceMode }),
   setWakeWordEnabled: (wakeWordEnabled) => {
     if (typeof window !== "undefined") {
@@ -579,10 +584,16 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
         const value = event.payload.value;
         set((prev) => ({
           sphereState: value,
+          // Un tour demarre = un message de la file consomme.
+          ...(value === "thinking" ? { queuedTurns: Math.max(0, prev.queuedTurns - 1) } : {}),
           ...(value === "idle" || (value === "thinking" && !prev.streamingMessageId)
             ? { streamingStepBoundary: false, streamingStepCount: 0 }
             : {}),
         }));
+        break;
+      }
+      case "turn.queued": {
+        set((prev) => ({ queuedTurns: prev.queuedTurns + 1 }));
         break;
       }
       case "transcript.partial": {

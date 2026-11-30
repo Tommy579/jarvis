@@ -245,6 +245,7 @@ export function App() {
   const setWsConnected = useJarvisStore((s) => s.setWsConnected);
   const setSphereState = useJarvisStore((s) => s.setSphereState);
   const setActivity = useJarvisStore((s) => s.setActivity);
+  const setQueuedTurns = useJarvisStore((s) => s.setQueuedTurns);
   const setActiveModel = useJarvisStore((s) => s.setActiveModel);
   const setThinkingMode = useJarvisStore((s) => s.setThinkingMode);
   const setMessages = useJarvisStore((s) => s.setMessages);
@@ -1303,6 +1304,8 @@ export function App() {
     wasInterruptedRef.current = true;
     audioEngine.stopPlayback();
     interruptSpeech();
+    // Interruption explicite : le serveur vide la file, on remet le compteur a zero.
+    setQueuedTurns(0);
     if (wsClientRef.current && useJarvisStore.getState().wsConnected) {
       wsClientRef.current.send({ type: "user.interrupt", payload: { reason: "user_cancel" } });
     }

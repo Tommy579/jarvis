@@ -4153,26 +4153,56 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 except Exception:
                     return
 
-        turn_tasks: set[asyncio.Task[Any]] = set()
+        # File d'attente des tours : un message recu pendant qu'un tour tourne est mis
+        # en file au lieu d'annuler le travail en cours (le tour est perdu sinon).
+        turn_queue: asyncio.Queue[tuple[str, bool]] = asyncio.Queue()
+        current_turn: asyncio.Task[Any] | None = None
+
+        async def _turn_worker() -> None:
+            nonlocal current_turn
+            while True:
+                text, voice = await turn_queue.get()
+                task = asyncio.create_task(_run_user_turn(text, voice))
+                current_turn = task
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    if not task.cancelled():
+                        # Le worker lui-meme est annule (deconnexion) : on s'arrete.
+                        raise
+                    # Tour interrompu par l'utilisateur : la file n'a plus de sens.
+                    while not turn_queue.empty():
+                        turn_queue.get_nowait()
+                        turn_queue.task_done()
+                except Exception:
+                    logger.exception("Erreur tour WebSocket")
+                finally:
+                    current_turn = None
+                    turn_queue.task_done()
+
         await _send_ws("state", {"value": "idle"})
         core_state.ws_broadcast_queues.add(broadcast_q)
         broadcast_pump_task = asyncio.create_task(_pump_broadcast())
+        turn_worker_task = asyncio.create_task(_turn_worker())
         core_state.ensure_ws_fanout(runtime)
         try:
             while True:
                 raw_msg = await websocket.receive_json()
                 event = CLIENT_WS_ADAPTER.validate_python(raw_msg)
                 if event.type == "user.text":
-                    for t in list(turn_tasks):
-                        t.cancel()
-                    task = asyncio.create_task(
-                        _run_user_turn(event.payload.text, getattr(event.payload, "voice", False))
+                    busy = current_turn is not None and not current_turn.done()
+                    position = turn_queue.qsize() + 1
+                    turn_queue.put_nowait(
+                        (event.payload.text, bool(getattr(event.payload, "voice", False)))
                     )
-                    turn_tasks.add(task)
-                    task.add_done_callback(turn_tasks.discard)
+                    if busy:
+                        await _send_ws(
+                            "turn.queued",
+                            {"text": event.payload.text[:200], "position": position},
+                        )
                 elif event.type == "user.interrupt":
-                    for t in list(turn_tasks):
-                        t.cancel()
+                    if current_turn is not None and not current_turn.done():
+                        current_turn.cancel()
                     await _send_ws("state", {"value": "idle"})
                 elif event.type == "action.approve":
                     core_state.db.decide_approval(event.payload.id, event.payload.approved)
@@ -4214,8 +4244,9 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             if not core_state.ws_broadcast_queues:
                 core_state.stop_ws_fanout()
             broadcast_pump_task.cancel()
-            for task in list(turn_tasks):
-                task.cancel()
+            turn_worker_task.cancel()
+            if current_turn is not None and not current_turn.done():
+                current_turn.cancel()
 
     web_dist = _resolve_web_dist(core_state.base_root)
     if (web_dist / "index.html").is_file():

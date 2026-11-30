@@ -136,6 +136,7 @@ def generate_typescript() -> str:
     ]
     server_events = [
         "StateEvent",
+        "TurnQueuedEvent",
         "TranscriptPartialEvent",
         "TranscriptFinalEvent",
         "AssistantDeltaEvent",

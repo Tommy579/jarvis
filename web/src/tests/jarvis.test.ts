@@ -71,6 +71,23 @@ describe("useJarvisStore", () => {
     ).toBe("En veille");
   });
 
+  it("compte les messages en file d'attente et les decremente au demarrage", () => {
+    const store = useJarvisStore.getState();
+    store.handleServerEvent({
+      type: "turn.queued",
+      payload: { text: "deuxieme", position: 1 },
+    } as never);
+    expect(useJarvisStore.getState().queuedTurns).toBe(1);
+    store.handleServerEvent({
+      type: "turn.queued",
+      payload: { text: "troisieme", position: 2 },
+    } as never);
+    expect(useJarvisStore.getState().queuedTurns).toBe(2);
+    // Un tour demarre : un element de la file est consomme.
+    store.handleServerEvent({ type: "state", payload: { value: "thinking" } } as never);
+    expect(useJarvisStore.getState().queuedTurns).toBe(1);
+  });
+
   it("stocke l'activite serveur sans toucher a l'etat de la sphere", () => {
     useJarvisStore.getState().setActivity({
       working: true,

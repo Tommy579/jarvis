@@ -112,6 +112,18 @@ class StateEvent(BaseModel):
     payload: StatePayload
 
 
+class TurnQueuedPayload(BaseModel):
+    """Un message utilisateur attend son tour : le tour en cours n'est pas interrompu."""
+
+    text: str
+    position: int
+
+
+class TurnQueuedEvent(BaseModel):
+    type: Literal["turn.queued"] = "turn.queued"
+    payload: TurnQueuedPayload
+
+
 class TranscriptPayload(BaseModel):
     text: str
     speaker: Literal["user"] = "user"
@@ -347,6 +359,7 @@ class VisualArtifactCloseEvent(BaseModel):
 ServerWsEvent = Annotated[
     Union[
         StateEvent,
+        TurnQueuedEvent,
         TranscriptPartialEvent,
         TranscriptFinalEvent,
         AssistantDeltaEvent,

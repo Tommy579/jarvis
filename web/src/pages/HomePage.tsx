@@ -514,7 +514,10 @@ export function HomePage({
   // Le badge doit refleter le travail reel : un objectif ou une tache autonome
   // tourne sans evenement "state", donc sphereState reste "idle" pendant ce temps.
   const workingInBackground = activity?.working ?? false;
-  const pillLabel = spherePillLabel(sphereState, voiceMode, activity);
+  const queuedTurns = useJarvisStore((s) => s.queuedTurns);
+  const basePillLabel = spherePillLabel(sphereState, voiceMode, activity);
+  const pillLabel =
+    queuedTurns > 0 ? `${basePillLabel} · ${queuedTurns} en attente` : basePillLabel;
   const pillDetail = sphereState === "idle" && workingInBackground ? activity?.label ?? "" : "";
 
   return (
