@@ -12,11 +12,26 @@ from typing import Any
 from jarvis_shared.models import utc_now_iso
 from jarvis_shared.rest_models import SubagentRunRecord
 
+from jarvis_core.agent.hocs import HOCS_SYSTEM_APPEND, HocsReadOnlyRegistry
 from jarvis_core.agent.loop import AgentLoop, SubagentStuckError
 from jarvis_core.llm.base import BudgetExceededError
 from jarvis_core.llm.catalog import ModelSelectionCatalog
 from jarvis_core.llm.router import LLMRouter
 from jarvis_core.tools.registry import ToolRegistry, wrap_untrusted_content
+
+_BROWSER_PROFILE_SYSTEM_APPEND = (
+    "[DIRECTIVES OPÉRATIONNELLES NAVIGATEUR / CDP / QCM]\n"
+    "1. Utilise d'abord `browser_list_tabs` (`allowed: false` signale un onglet interdit), puis `browser_snapshot` "
+    "(qui donne la structure texte et les références versionnées `[eN@G]` sans screenshot, y compris iframes et zones éditables), "
+    "puis `browser_click` / `browser_fill` / `browser_select` / `browser_upload_file` / `browser_drag` / `browser_handle_dialog` / `browser_screenshot` / `browser_analyze_media`.\n"
+    "2. Les références sont versionnées : `e7@3` n'est valable que pour la génération `@3`. Après un nouveau `browser_snapshot`, reprends les nouvelles références.\n"
+    "3. Si `challenge_detected` est vrai dans `browser_snapshot`, une vérification humaine ou anti-bot bloque l'écran : signale le blocage sans boucler.\n"
+    "4. `browser_snapshot` lit déjà tout le DOM : ne boucle JAMAIS sur `browser_scroll` + `browser_snapshot` si `at_bottom` ou `moved=false`. Si `has_more: true`, rappelle `browser_snapshot` avec `offset: <next_offset>`.\n"
+    "5. Regroupe plusieurs appels `browser_fill` / `browser_select` / `browser_click` / `browser_drag` indépendants dans le MÊME tour (en parallèle), puis fais un seul `browser_snapshot` après le lot.\n"
+    "6. Si Chrome/Chromium n'est pas joignable sur CDP, tente `browser_launch`. Pour une web-app installée (`.desktop`), appelle `browser_launch(app=\"...\")`.\n"
+    "7. `browser_fill` relit la valeur : si `verified` est faux ou nul, relis via `browser_snapshot` sans re-remplir à l'aveugle, et vérifie chaque soumission via `browser_snapshot`.\n"
+    "8. Si un même média vidéo/audio revient plusieurs fois, n'appelle `browser_analyze_media` qu'UNE SEULE fois et réutilise l'analyse."
+)
 
 ORCHESTRATOR_ONLY_TOOLS: frozenset[str] = frozenset(
     {
@@ -115,6 +130,21 @@ TOOL_PROFILES: dict[str, set[str]] = {
         "read_file",
         "list_directory",
         "search_files",
+    },
+    "hocs": {
+        "read_file",
+        "list_directory",
+        "search_files",
+        "run_command",
+        "browser_status",
+        "browser_list_tabs",
+        "browser_snapshot",
+        "browser_screenshot",
+        "desktop_list_windows",
+        "desktop_snapshot",
+        "get_system_stats",
+        "list_processes",
+        "memory_search",
     },
 }
 
@@ -293,15 +323,54 @@ class SubagentSupervisor:
         stall_timeout_s: float | None = None,
     ) -> SubagentRunRecord:
         self.start_watchdog()
-        require_vision = role_profile in ("browser", "vision")
-        model_id = self.catalog.resolve_model(
-            requested_model,
-            role_profile=role_profile,
-            require_vision=require_vision,
-            router=self.router,
-        )
-        prof = self.catalog.get(model_id)
-        provider_name = prof.provider if prof else ("openrouter" if "/" in model_id else "gemini")
+        norm_profile = (role_profile or "general").strip().lower()
+        effective_registry: Any = self.tool_registry
+        loop_role_name = "agent"
+        fallback_override: list[str] = []
+
+        if norm_profile == "hocs":
+            hocs_route = self.router.get_role_route("hocs")
+            candidates = self.router._candidate_chain(hocs_route)
+            if requested_model:
+                model_id = requested_model.strip()
+                prof = self.catalog.get(model_id)
+                provider_name = (
+                    prof.provider if prof else ("openrouter" if "/" in model_id else "gemini")
+                )
+                fallback_override = [
+                    m for _, m in candidates if m != model_id
+                ] or [m for m in hocs_route.fallback if m != model_id]
+            elif candidates:
+                provider_name = candidates[0][0].name
+                model_id = candidates[0][1]
+                fallback_override = [m for _, m in candidates[1:]]
+            else:
+                configured = [
+                    name
+                    for name, prov in self.router.providers.items()
+                    if self.router._is_provider_configured(prov)
+                ]
+                provider_name = (
+                    configured[0]
+                    if configured
+                    else next(iter(self.router.providers), hocs_route.provider)
+                )
+                model_id = hocs_route.model
+                fallback_override = [m for m in hocs_route.fallback if m != model_id]
+            effective_registry = HocsReadOnlyRegistry(self.tool_registry)
+            loop_role_name = "hocs"
+        else:
+            require_vision = norm_profile in ("browser", "vision")
+            model_id = self.catalog.resolve_model(
+                requested_model,
+                role_profile=role_profile,
+                require_vision=require_vision,
+                router=self.router,
+            )
+            prof = self.catalog.get(model_id)
+            provider_name = (
+                prof.provider if prof else ("openrouter" if "/" in model_id else "gemini")
+            )
 
         run_id = f"run_{uuid.uuid4().hex[:10]}"
         now = utc_now_iso()
@@ -351,6 +420,10 @@ class SubagentSupervisor:
             "6. Rends un compte-rendu factuel, complet et structuré des preuves vérifiées.\n"
             "7. Si tu délègues à `agy` ou `hermes` via `run_cli_subagent`, transmets un objectif global orienté résultat (avec `workdir`) sans micro-manager ni imposer de commandes shell."
         )
+        if norm_profile == "hocs":
+            system_prompt = f"{system_prompt}\n\n{HOCS_SYSTEM_APPEND}"
+        elif norm_profile == "browser":
+            system_prompt = f"{system_prompt}\n\n{_BROWSER_PROFILE_SYSTEM_APPEND}"
 
         async def _runner() -> None:
             prev_tokens = 0
@@ -389,7 +462,7 @@ class SubagentSupervisor:
             loop_max_iters = run.max_iterations if run.max_iterations > 0 else None
             loop = AgentLoop(
                 router=self.router,
-                tool_registry=self.tool_registry,
+                tool_registry=effective_registry,
                 memory_engine=self.memory_engine,
                 max_iterations=loop_max_iters,
                 allow_extended_iterations=True,
@@ -403,7 +476,7 @@ class SubagentSupervisor:
                 res = await loop.run_turn(
                     user_input=task_prompt,
                     channel="subagent",
-                    role_name="agent",
+                    role_name=loop_role_name,
                     autonomous_run=True,
                     task_id=f"{self.goal_id}:{subtask_id}",
                     max_iterations_override=loop_max_iters,
@@ -414,7 +487,7 @@ class SubagentSupervisor:
                     preserve_full_output=True,
                     model_override=model_id,
                     provider_override=provider_name,
-                    fallback_models_override=[],
+                    fallback_models_override=fallback_override,
                     step_timeout_s=handle.step_timeout_s,
                     guidance_queue=handle.guidance_queue,
                     supervised_subagent=True,

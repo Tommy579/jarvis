@@ -155,6 +155,7 @@ TOOL_CORE_SET: frozenset[str] = frozenset(
         "list_processes",
         "calendar_list_events",
         "mail_search",
+        "start_goal",
         "get_goal_status",
         "delegate_subagent",
         "delegate_subagents",
@@ -200,9 +201,6 @@ TOOL_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "pause_goal",
             "resume_goal",
             "cancel_goal",
-            "run_autonomous_task",
-            "list_autonomous_tasks",
-            "cancel_autonomous_task",
             "run_cli_subagent",
         ),
         (

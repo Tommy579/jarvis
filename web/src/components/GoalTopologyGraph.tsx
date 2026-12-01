@@ -1,203 +1,134 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { formatModelLabel } from "../lib/modelLabels";
 import {
   EVENT_KIND_LABELS,
   ORCHESTRATOR_NODE_ID,
   SUBTASK_STATUS_META,
   VERIFIER_NODE_ID,
-  buildCubicBezierPath,
+  computeSpiderLayout,
   type AgentVisualStatus,
   type GoalTopology,
-  type TopologyEdge,
   type TopologySubtaskNode,
 } from "../lib/goalTopology";
+import { formatModelLabel } from "../lib/modelLabels";
 import type { GoalRecord } from "../types/generated";
 import { Icon } from "./Icon";
 
 interface GoalTopologyGraphProps {
   goal: GoalRecord;
   topology: GoalTopology;
+  fullScreen?: boolean;
 }
 
-interface MeasuredEdge extends TopologyEdge {
-  d: string;
-  fromX: number;
-  fromY: number;
-  toX: number;
-  toY: number;
-}
-
-function clamp01(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.min(1, Math.max(0, value));
-}
-
-function formatShortTime(iso: string): string {
+function formatShortTime(iso: string | null | undefined): string {
   if (!iso) return "";
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return "";
-  return parsed.toLocaleTimeString("fr-FR", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  try {
+    return new Date(iso).toLocaleTimeString("fr-FR", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  } catch {
+    return "";
+  }
 }
 
-export function GoalTopologyGraph({ goal, topology }: GoalTopologyGraphProps) {
+export function GoalTopologyGraph({
+  goal,
+  topology,
+  fullScreen = false,
+}: GoalTopologyGraphProps) {
+  const planeRef = useRef<HTMLDivElement | null>(null);
+
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const [measuredEdges, setMeasuredEdges] = useState<MeasuredEdge[]>([]);
   const [planeSize, setPlaneSize] = useState<{ width: number; height: number }>({
     width: 0,
     height: 0,
   });
 
-  const planeRef = useRef<HTMLDivElement | null>(null);
-  const nodeRefs = useRef<Map<string, HTMLElement>>(new Map());
-  const rafRef = useRef<number | null>(null);
-
-  const registerNodeRef = useCallback(
-    (nodeId: string) => (el: HTMLElement | null) => {
-      if (el) {
-        nodeRefs.current.set(nodeId, el);
-      } else {
-        nodeRefs.current.delete(nodeId);
-      }
-    },
-    []
-  );
-
-  // Si un sous-agent sélectionné disparaît après une replanification, referme proprement
   useEffect(() => {
-    if (
-      selectedNodeId &&
-      selectedNodeId !== ORCHESTRATOR_NODE_ID &&
-      selectedNodeId !== VERIFIER_NODE_ID &&
-      !topology.nodesById[selectedNodeId]
-    ) {
+    if (!selectedNodeId) return;
+    if (selectedNodeId === ORCHESTRATOR_NODE_ID || selectedNodeId === VERIFIER_NODE_ID) return;
+    if (!topology.nodesById[selectedNodeId]) {
       setSelectedNodeId(null);
     }
   }, [selectedNodeId, topology.nodesById]);
 
-  const measureConduits = useCallback(() => {
+  useEffect(() => {
+    if (!selectedNodeId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedNodeId(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedNodeId]);
+
+  const measurePlane = useCallback(() => {
     const plane = planeRef.current;
     if (!plane) return;
-    const planeRect = plane.getBoundingClientRect();
-    if (planeRect.width === 0 && planeRect.height === 0) {
-      return;
-    }
-
-    const isVertical =
-      typeof window !== "undefined" && window.matchMedia?.("(max-width: 760px)")?.matches;
-    const orientation = isVertical ? "vertical" : "horizontal";
-
-    const nextWidth = Math.max(plane.scrollWidth, Math.round(planeRect.width));
-    const nextHeight = Math.max(plane.scrollHeight, Math.round(planeRect.height));
+    const width = plane.clientWidth;
+    const height = plane.clientHeight;
+    if (width === 0 || height === 0) return;
     setPlaneSize((prev) =>
-      prev.width === nextWidth && prev.height === nextHeight
-        ? prev
-        : { width: nextWidth, height: nextHeight }
+      prev.width === width && prev.height === height ? prev : { width, height }
     );
-
-    const nextEdges: MeasuredEdge[] = [];
-    for (const edge of topology.edges) {
-      const fromEl = nodeRefs.current.get(edge.fromId);
-      const toEl = nodeRefs.current.get(edge.toId);
-      if (!fromEl || !toEl) continue;
-
-      const fromRect = fromEl.getBoundingClientRect();
-      const toRect = toEl.getBoundingClientRect();
-      if (fromRect.width === 0 && toRect.width === 0) continue;
-
-      const fromPoint =
-        orientation === "vertical"
-          ? {
-              x: fromRect.left - planeRect.left + fromRect.width / 2,
-              y: fromRect.bottom - planeRect.top,
-            }
-          : {
-              x: fromRect.right - planeRect.left,
-              y: fromRect.top - planeRect.top + fromRect.height / 2,
-            };
-
-      const toPoint =
-        orientation === "vertical"
-          ? {
-              x: toRect.left - planeRect.left + toRect.width / 2,
-              y: toRect.top - planeRect.top,
-            }
-          : {
-              x: toRect.left - planeRect.left,
-              y: toRect.top - planeRect.top + toRect.height / 2,
-            };
-
-      nextEdges.push({
-        ...edge,
-        d: buildCubicBezierPath(fromPoint, toPoint, orientation),
-        fromX: Math.round(fromPoint.x * 10) / 10,
-        fromY: Math.round(fromPoint.y * 10) / 10,
-        toX: Math.round(toPoint.x * 10) / 10,
-        toY: Math.round(toPoint.y * 10) / 10,
-      });
-    }
-    setMeasuredEdges(nextEdges);
-  }, [topology.edges]);
-
-  const scheduleMeasure = useCallback(() => {
-    if (typeof window === "undefined") return;
-    if (rafRef.current !== null) {
-      window.cancelAnimationFrame(rafRef.current);
-    }
-    rafRef.current = window.requestAnimationFrame(() => {
-      rafRef.current = null;
-      measureConduits();
-    });
-  }, [measureConduits]);
+  }, []);
 
   useLayoutEffect(() => {
-    measureConduits();
-  }, [measureConduits, topology.waves.length, goal.status]);
+    measurePlane();
+  }, [measurePlane, topology]);
 
   useEffect(() => {
     const plane = planeRef.current;
     if (!plane) return;
 
+    let rafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        measurePlane();
+      });
+    };
+
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => {
-        scheduleMeasure();
-      });
+      ro = new ResizeObserver(scheduleMeasure);
       ro.observe(plane);
-      for (const el of nodeRefs.current.values()) {
-        ro.observe(el);
-      }
     }
-
-    const onResize = () => scheduleMeasure();
-    window.addEventListener("resize", onResize, { passive: true });
-
+    window.addEventListener("resize", scheduleMeasure);
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       ro?.disconnect();
-      window.removeEventListener("resize", onResize);
-      if (rafRef.current !== null) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
+      window.removeEventListener("resize", scheduleMeasure);
     };
-  }, [scheduleMeasure, topology.waves]);
+  }, [measurePlane]);
 
-  const focusedNodeId = hoveredNodeId ?? selectedNodeId;
+  const layout = useMemo(
+    () => computeSpiderLayout(topology, planeSize.width, planeSize.height),
+    [topology, planeSize.width, planeSize.height]
+  );
 
+  const activeFocusId = hoveredNodeId ?? selectedNodeId;
   const connectedNodeIds = useMemo(() => {
-    if (!focusedNodeId) return null;
-    const set = new Set<string>([focusedNodeId]);
+    if (!activeFocusId) return null;
+    const linked = new Set<string>([activeFocusId]);
     for (const edge of topology.edges) {
-      if (edge.fromId === focusedNodeId) set.add(edge.toId);
-      if (edge.toId === focusedNodeId) set.add(edge.fromId);
+      if (edge.fromId === activeFocusId) linked.add(edge.toId);
+      if (edge.toId === activeFocusId) linked.add(edge.fromId);
     }
-    return set;
-  }, [focusedNodeId, topology.edges]);
+    return linked;
+  }, [activeFocusId, topology.edges]);
 
   const toggleSelect = (nodeId: string) => {
     setSelectedNodeId((prev) => (prev === nodeId ? null : nodeId));
@@ -207,18 +138,75 @@ export function GoalTopologyGraph({ goal, topology }: GoalTopologyGraphProps) {
     selectedNodeId &&
     selectedNodeId !== ORCHESTRATOR_NODE_ID &&
     selectedNodeId !== VERIFIER_NODE_ID
-      ? (topology.nodesById[selectedNodeId] ?? null)
+      ? topology.nodesById[selectedNodeId] ?? null
       : null;
 
   const orchStatusMeta = SUBTASK_STATUS_META[topology.orchestrator.visualStatus];
   const verifStatusMeta = SUBTASK_STATUS_META[topology.verifier.visualStatus];
+  const verifShortStatus =
+    topology.verifier.visualStatus === "completed"
+      ? "Certifié HOCS"
+      : topology.verifier.visualStatus === "running"
+        ? "Audit HOCS"
+        : verifStatusMeta.label;
+
+  const allSubtaskNodes = useMemo(
+    () => topology.waves.flatMap((w) => w.nodes),
+    [topology.waves]
+  );
+  const denseWeb = allSubtaskNodes.length > 7;
+
+  const hoveredSummary = useMemo(() => {
+    if (!hoveredNodeId || hoveredNodeId === selectedNodeId) return null;
+    if (hoveredNodeId === ORCHESTRATOR_NODE_ID) {
+      return {
+        title: "Orchestrateur central",
+        meta: `${formatModelLabel(topology.orchestrator.model) || "Auto"} · ${topology.orchestrator.completedSubtasksCount}/${topology.orchestrator.totalSubtasksCount} validés`,
+        status: goal.status === "planning" ? "Planification" : orchStatusMeta.label,
+        tool: "",
+      };
+    }
+    if (hoveredNodeId === VERIFIER_NODE_ID) {
+      return {
+        title: "HOCS — Contrôle final",
+        meta: "gemini-4-neon",
+        status: verifShortStatus,
+        tool: "",
+      };
+    }
+    const sub = topology.nodesById[hoveredNodeId];
+    if (!sub) return null;
+    return {
+      title: sub.subtask.title,
+      meta: `${sub.roleMeta.label} · Vague ${sub.waveIndex + 1} · ${formatModelLabel(sub.effectiveModel)}`,
+      status: SUBTASK_STATUS_META[sub.visualStatus].label,
+      tool: sub.lastTool,
+    };
+  }, [
+    goal.status,
+    hoveredNodeId,
+    orchStatusMeta.label,
+    selectedNodeId,
+    topology.nodesById,
+    topology.orchestrator.completedSubtasksCount,
+    topology.orchestrator.model,
+    topology.orchestrator.totalSubtasksCount,
+    verifShortStatus,
+  ]);
+
+  const orchPoint = layout.pointsById[ORCHESTRATOR_NODE_ID];
+  const verifPoint = layout.pointsById[VERIFIER_NODE_ID];
 
   return (
-    <div className="goal-dag" data-testid={`goal-dag-${goal.id}`}>
-      <div className="goal-dag__legend" aria-label="Légende de topologie">
+    <div
+      className={`goal-dag goal-dag--spider${fullScreen ? " goal-dag--fullscreen" : ""}`}
+      data-testid={`goal-dag-${goal.id}`}
+    >
+      {/* Légende minimaliste de la toile */}
+      <div className="goal-dag__legend" aria-label="Légende du graphe araignée">
         <span className="goal-dag__legend-item">
           <span className="goal-dag__legend-dot" data-state="running" aria-hidden="true" />
-          Flux actif
+          Actif
         </span>
         <span className="goal-dag__legend-item">
           <span className="goal-dag__legend-dot" data-state="completed" aria-hidden="true" />
@@ -226,28 +214,84 @@ export function GoalTopologyGraph({ goal, topology }: GoalTopologyGraphProps) {
         </span>
         <span className="goal-dag__legend-item">
           <span className="goal-dag__legend-dot" data-state="stalled" aria-hidden="true" />
-          Watchdog / Relance
+          Escalade
         </span>
+        <span className="goal-dag__legend-item">
+          <span className="goal-dag__legend-dot" data-state="pending" aria-hidden="true" />
+          Attente
+        </span>
+        {topology.waves.length > 0 && (
+          <span className="goal-dag__legend-topology mono">
+            {topology.waves.length} {topology.waves.length > 1 ? "anneaux" : "anneau"} ·{" "}
+            {allSubtaskNodes.length} {allSubtaskNodes.length > 1 ? "points" : "point"}
+          </span>
+        )}
         <span className="goal-dag__legend-hint">
-          Cliquer sur un nœud pour inspecter l'agent
+          Clique sur un point pour ouvrir le détail
         </span>
       </div>
 
       <div className="goal-dag__viewport">
-        <div className="goal-dag__plane" ref={planeRef}>
-          {measuredEdges.length > 0 && planeSize.width > 0 && planeSize.height > 0 && (
-            <svg
-              className="goal-dag__svg"
-              width={planeSize.width}
-              height={planeSize.height}
-              viewBox={`0 0 ${planeSize.width} ${planeSize.height}`}
-              aria-hidden="true"
-            >
-              {measuredEdges.map((edge) => {
+        <div
+          ref={planeRef}
+          className="goal-dag__plane goal-spider__plane"
+          role="group"
+          aria-label={`Graphe araignée de l'objectif ${goal.title}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setSelectedNodeId(null);
+            }
+          }}
+        >
+          {/* Toile d'araignée radiale + fils de dépendance SVG */}
+          <svg
+            className="goal-dag__svg"
+            viewBox={`0 0 ${layout.width} ${layout.height}`}
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            {/* Rayons et anneaux polygonaux de la toile d'araignée */}
+            <g className="goal-spider__web">
+              {layout.spokes.map((spoke) => (
+                <line
+                  key={`spoke-${spoke.index}`}
+                  className="goal-spider__spoke"
+                  x1={spoke.x1}
+                  y1={spoke.y1}
+                  x2={spoke.x2}
+                  y2={spoke.y2}
+                />
+              ))}
+              {layout.rings.map((ring) => (
+                <g key={`ring-${ring.index}`}>
+                  <polygon
+                    className="goal-spider__ring"
+                    data-testid="spider-web-ring"
+                    data-active={ring.isActive ? "true" : undefined}
+                    points={ring.pointsAttr}
+                  />
+                  {ring.label && (
+                    <text
+                      className="goal-spider__ring-label"
+                      x={ring.labelX}
+                      y={ring.labelY}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                    >
+                      {ring.label}
+                    </text>
+                  )}
+                </g>
+              ))}
+            </g>
+
+            {/* Fils de délégation et de dépendance entre points */}
+            <g className="goal-spider__edges">
+              {layout.edges.map((edge) => {
                 const isConnected =
-                  focusedNodeId !== null &&
-                  (edge.fromId === focusedNodeId || edge.toId === focusedNodeId);
-                const isDimmed = focusedNodeId !== null && !isConnected;
+                  activeFocusId !== null &&
+                  (edge.fromId === activeFocusId || edge.toId === activeFocusId);
+                const isDimmed = activeFocusId !== null && !isConnected;
                 return (
                   <g
                     key={edge.id}
@@ -260,286 +304,160 @@ export function GoalTopologyGraph({ goal, topology }: GoalTopologyGraphProps) {
                     {edge.state === "active" && (
                       <path className="goal-dag__edge-pulse" d={edge.d} pathLength={100} />
                     )}
-                    <circle
-                      className="goal-dag__edge-port"
-                      cx={edge.fromX}
-                      cy={edge.fromY}
-                      r={2.6}
-                    />
-                    <circle
-                      className="goal-dag__edge-port"
-                      cx={edge.toX}
-                      cy={edge.toY}
-                      r={2.8}
-                    />
                   </g>
                 );
               })}
-            </svg>
-          )}
+            </g>
+          </svg>
 
-          {/* Colonne 0 : Orchestrateur racine */}
-          <div className="goal-dag__col goal-dag__col--endpoint">
-            <div className="goal-dag__col-head">
-              <span className="goal-dag__col-label">Pilotage</span>
-            </div>
+          {/* Point central : Orchestrateur */}
+          {orchPoint && (
             <button
-              ref={registerNodeRef(ORCHESTRATOR_NODE_ID)}
               type="button"
-              className="goal-node goal-node--orchestrator"
+              className="goal-node goal-node--point goal-node--orchestrator"
+              data-point-kind="orchestrator"
               data-status={topology.orchestrator.visualStatus}
+              data-label-align={orchPoint.labelAlign}
               data-selected={selectedNodeId === ORCHESTRATOR_NODE_ID ? "true" : undefined}
               data-dimmed={
                 connectedNodeIds && !connectedNodeIds.has(ORCHESTRATOR_NODE_ID)
                   ? "true"
                   : undefined
               }
+              style={{
+                left: `${(orchPoint.x / layout.width) * 100}%`,
+                top: `${(orchPoint.y / layout.height) * 100}%`,
+              }}
+              aria-label={`Orchestrateur · ${formatModelLabel(topology.orchestrator.model) || "Auto"} · ${
+                goal.status === "planning" ? "Planification" : orchStatusMeta.label
+              }`}
               aria-pressed={selectedNodeId === ORCHESTRATOR_NODE_ID}
               data-testid={`dag-node-${ORCHESTRATOR_NODE_ID}`}
               onClick={() => toggleSelect(ORCHESTRATOR_NODE_ID)}
               onMouseEnter={() => setHoveredNodeId(ORCHESTRATOR_NODE_ID)}
               onMouseLeave={() => setHoveredNodeId(null)}
+              onFocus={() => setHoveredNodeId(ORCHESTRATOR_NODE_ID)}
+              onBlur={() => setHoveredNodeId(null)}
             >
-              <div className="goal-node__top">
-                <span className="goal-node__role">
-                  <Icon name="cpu" size={14} />
-                  Orchestrateur
-                </span>
-                <span className={orchStatusMeta.badgeClass}>
-                  {goal.status === "planning" ? "Plan" : orchStatusMeta.label}
-                </span>
-              </div>
-              <div className="goal-node__title">
-                {formatModelLabel(topology.orchestrator.model) || "Auto"}
-              </div>
-              <div className="goal-node__phase">{topology.orchestrator.currentPhase}</div>
-              <div className="goal-node__foot">
-                <span>
-                  {topology.orchestrator.completedSubtasksCount}/
-                  {topology.orchestrator.totalSubtasksCount} sous-tâches
-                </span>
-                {topology.orchestrator.activeWorkersCount > 0 && (
-                  <span className="goal-node__live-tag">
-                    <span className="dot" aria-hidden="true" />
-                    {topology.orchestrator.activeWorkersCount} actif
-                    {topology.orchestrator.activeWorkersCount > 1 ? "s" : ""}
-                  </span>
-                )}
-              </div>
+              <span className="goal-point__halo" aria-hidden="true" />
+              <span className="goal-point__dot" aria-hidden="true">
+                <span className="goal-point__nucleus" />
+              </span>
+              <span className="goal-point__label">Orchestrateur</span>
             </button>
-          </div>
-
-          {/* Colonnes intermédiaires : Vagues topologiques de sous-agents */}
-          {topology.waves.length === 0 ? (
-            <div className="goal-dag__col goal-dag__col--wave">
-              <div className="goal-dag__col-head">
-                <span className="goal-dag__col-label">Sous-agents</span>
-              </div>
-              <div className="goal-dag__placeholder" data-active={goal.status === "planning" ? "true" : "false"}>
-                <Icon name="layers" size={16} />
-                <span>
-                  {goal.status === "planning"
-                    ? "Découpage de l'objectif en vagues de sous-agents…"
-                    : "Aucune sous-tâche déléguée"}
-                </span>
-              </div>
-            </div>
-          ) : (
-            topology.waves.map((wave) => (
-              <div key={wave.index} className="goal-dag__col goal-dag__col--wave">
-                <div className="goal-dag__col-head">
-                  <span className="goal-dag__col-label">{wave.label}</span>
-                  {wave.isParallel && (
-                    <span className="goal-dag__parallel-pill" title="Exécution parallèle">
-                      Parallèle ×{wave.nodes.length}
-                    </span>
-                  )}
-                </div>
-                <div className="goal-dag__wave-stack">
-                  {wave.nodes.map((node) => {
-                    const statusMeta = SUBTASK_STATUS_META[node.visualStatus];
-                    const iterRatio =
-                      node.maxIterations > 0
-                        ? clamp01(node.iterations / node.maxIterations)
-                        : node.visualStatus === "completed"
-                          ? 1
-                          : node.iterations > 0
-                            ? clamp01(node.iterations / 12)
-                            : 0;
-                    const isSelected = selectedNodeId === node.id;
-                    const isDimmed =
-                      connectedNodeIds !== null && !connectedNodeIds.has(node.id);
-
-                    return (
-                      <button
-                        key={node.id}
-                        ref={registerNodeRef(node.id)}
-                        type="button"
-                        className="goal-node goal-node--subagent"
-                        data-status={node.visualStatus}
-                        data-selected={isSelected ? "true" : undefined}
-                        data-dimmed={isDimmed ? "true" : undefined}
-                        aria-pressed={isSelected}
-                        data-testid={`dag-node-${node.id}`}
-                        onClick={() => toggleSelect(node.id)}
-                        onMouseEnter={() => setHoveredNodeId(node.id)}
-                        onMouseLeave={() => setHoveredNodeId(null)}
-                      >
-                        <div className="goal-node__top">
-                          <span className="goal-node__role">
-                            <Icon name={node.roleMeta.icon} size={13} />
-                            {node.roleMeta.label}
-                          </span>
-                          <span className={statusMeta.badgeClass}>{statusMeta.label}</span>
-                        </div>
-
-                        <div className="goal-node__title">{node.subtask.title}</div>
-
-                        <div className="goal-node__chips">
-                          <span className="goal-node__model" title={node.effectiveModel}>
-                            {formatModelLabel(node.effectiveModel)}
-                          </span>
-                          {node.escalatedFrom && (
-                            <span
-                              className="goal-node__escalation"
-                              title={`Escalade depuis ${formatModelLabel(node.escalatedFrom)}`}
-                            >
-                              Escalade
-                            </span>
-                          )}
-                          {(node.subtask.attempt > 1 ||
-                            node.visualStatus === "stalled" ||
-                            node.visualStatus === "retrying" ||
-                            node.visualStatus === "failed") && (
-                            <span className="goal-node__attempt">
-                              Essai {node.subtask.attempt}/{node.subtask.max_attempts}
-                            </span>
-                          )}
-                        </div>
-
-                        {(node.lastTool || node.iterations > 0) && (
-                          <div className="goal-node__telemetry">
-                            <div className="goal-node__telemetry-row">
-                              {node.lastTool ? (
-                                <span className="goal-node__tool" title={`Outil : ${node.lastTool}`}>
-                                  <Icon name="zap" size={11} />
-                                  <code>{node.lastTool}</code>
-                                </span>
-                              ) : (
-                                <span className="goal-node__iter-label"> Progression agent</span>
-                              )}
-                              {node.iterations > 0 && (
-                                <span className="goal-node__iter-count">
-                                  {node.maxIterations > 0
-                                    ? `${node.iterations}/${node.maxIterations}`
-                                    : `${node.iterations} itér.`}
-                                </span>
-                              )}
-                            </div>
-                            {iterRatio > 0 && (
-                              <div className="goal-meter goal-meter--xs" aria-hidden="true">
-                                <div
-                                  className="goal-meter__fill"
-                                  style={{ transform: `scaleX(${iterRatio})` }}
-                                />
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {node.subtask.error && (
-                          <div className="goal-node__snippet goal-node__snippet--err">
-                            {node.subtask.error}
-                          </div>
-                        )}
-                        {!node.subtask.error &&
-                          node.visualStatus === "completed" &&
-                          node.subtask.result && (
-                            <div className="goal-node__snippet">
-                              {node.subtask.result}
-                            </div>
-                          )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))
           )}
 
-          {/* Colonne finale : Porte de vérification */}
-          <div className="goal-dag__col goal-dag__col--endpoint">
-            <div className="goal-dag__col-head">
-              <span className="goal-dag__col-label">Validation</span>
-            </div>
+          {/* Points radiaux : Sous-agents répartis sur les anneaux de la toile */}
+          {allSubtaskNodes.map((node) => {
+            const pt = layout.pointsById[node.id];
+            if (!pt) return null;
+            const statusMeta = SUBTASK_STATUS_META[node.visualStatus];
+            const isSelected = selectedNodeId === node.id;
+            const isHovered = hoveredNodeId === node.id;
+            const isDimmed = connectedNodeIds !== null && !connectedNodeIds.has(node.id);
+
+            return (
+              <button
+                key={node.id}
+                type="button"
+                className="goal-node goal-node--point goal-node--subagent"
+                data-point-kind="subagent"
+                data-status={node.visualStatus}
+                data-label-align={pt.labelAlign}
+                data-dense={denseWeb && !isSelected && !isHovered ? "true" : undefined}
+                data-selected={isSelected ? "true" : undefined}
+                data-dimmed={isDimmed ? "true" : undefined}
+                style={{
+                  left: `${(pt.x / layout.width) * 100}%`,
+                  top: `${(pt.y / layout.height) * 100}%`,
+                }}
+                aria-label={`${node.subtask.title} · ${node.roleMeta.label} · ${statusMeta.label}`}
+                aria-pressed={isSelected}
+                data-testid={`dag-node-${node.id}`}
+                onClick={() => toggleSelect(node.id)}
+                onMouseEnter={() => setHoveredNodeId(node.id)}
+                onMouseLeave={() => setHoveredNodeId(null)}
+                onFocus={() => setHoveredNodeId(node.id)}
+                onBlur={() => setHoveredNodeId(null)}
+              >
+                <span className="goal-point__halo" aria-hidden="true" />
+                <span className="goal-point__dot" aria-hidden="true">
+                  <span className="goal-point__nucleus" />
+                </span>
+                <span className="goal-point__label">{node.subtask.title}</span>
+              </button>
+            );
+          })}
+
+          {/* Point sommet : Contrôle HOCS */}
+          {verifPoint && (
             <button
-              ref={registerNodeRef(VERIFIER_NODE_ID)}
               type="button"
-              className="goal-node goal-node--verifier"
+              className="goal-node goal-node--point goal-node--verifier"
+              data-point-kind="verifier"
               data-status={topology.verifier.visualStatus}
+              data-label-align={verifPoint.labelAlign}
               data-selected={selectedNodeId === VERIFIER_NODE_ID ? "true" : undefined}
               data-dimmed={
                 connectedNodeIds && !connectedNodeIds.has(VERIFIER_NODE_ID) ? "true" : undefined
               }
+              style={{
+                left: `${(verifPoint.x / layout.width) * 100}%`,
+                top: `${(verifPoint.y / layout.height) * 100}%`,
+              }}
+              aria-label={`HOCS · ${verifShortStatus} · gemini-4-neon`}
               aria-pressed={selectedNodeId === VERIFIER_NODE_ID}
               data-testid={`dag-node-${VERIFIER_NODE_ID}`}
               onClick={() => toggleSelect(VERIFIER_NODE_ID)}
               onMouseEnter={() => setHoveredNodeId(VERIFIER_NODE_ID)}
               onMouseLeave={() => setHoveredNodeId(null)}
+              onFocus={() => setHoveredNodeId(VERIFIER_NODE_ID)}
+              onBlur={() => setHoveredNodeId(null)}
             >
-              <div className="goal-node__top">
-                <span className="goal-node__role">
-                  <Icon name="shield" size={14} />
-                  Vérification
-                </span>
-                <span className={verifStatusMeta.badgeClass}>
-                  {topology.verifier.visualStatus === "completed"
-                    ? "Certifié"
-                    : topology.verifier.visualStatus === "running"
-                      ? "Audit"
-                      : verifStatusMeta.label}
-                </span>
-              </div>
-              <div className="goal-node__title">Porte qualité</div>
-              <div className="goal-node__phase">
-                {topology.verifier.totalCriteriaCount > 0
-                  ? `${topology.verifier.verifiedCount}/${topology.verifier.totalCriteriaCount} critères validés`
-                  : goal.status === "completed"
-                    ? "Objectif validé de bout en bout"
-                    : "Contrôle final des résultats"}
-              </div>
-              {topology.verifier.totalCriteriaCount > 0 && (
-                <div className="goal-node__criteria-dots" aria-hidden="true">
-                  {goal.success_criteria.map((criterion, i) => {
-                    const isVerified =
-                      goal.status === "completed" ||
-                      goal.verified_criteria.includes(criterion);
-                    return (
-                      <span
-                        key={`${i}-${criterion.slice(0, 12)}`}
-                        className="goal-node__criteria-tick"
-                        data-verified={isVerified ? "true" : "false"}
-                      />
-                    );
-                  })}
-                </div>
-              )}
+              <span className="goal-point__halo" aria-hidden="true" />
+              <span className="goal-point__dot" aria-hidden="true">
+                <span className="goal-point__nucleus" />
+              </span>
+              <span className="goal-point__label">HOCS</span>
             </button>
-          </div>
+          )}
+
+          {/* Aperçu léger au survol d'un point (sans carte permanente sur le graphe) */}
+          {hoveredSummary && (
+            <div className="goal-spider__hover-tip" role="status" aria-live="polite">
+              <span className="goal-spider__hover-title">{hoveredSummary.title}</span>
+              <span className="goal-spider__hover-meta">
+                {hoveredSummary.meta} · {hoveredSummary.status}
+                {hoveredSummary.tool ? ` · ${hoveredSummary.tool}` : ""}
+              </span>
+            </div>
+          )}
+
+          {/* Indication discrète pendant la phase de planification initiale */}
+          {allSubtaskNodes.length === 0 && (
+            <div
+              className="goal-spider__empty-note"
+              data-active={goal.status === "planning" ? "true" : "false"}
+            >
+              {goal.status === "planning"
+                ? "Tissage du plan de sous-agents…"
+                : "Aucun sous-agent délégué"}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Panneau d'inspection contextuel animé à 60fps (transform + opacity uniquement) */}
+      {/* Panneau de détail au clic sur n'importe quel point (60fps transform + opacity) */}
       <AnimatePresence initial={false} mode="wait">
         {selectedNodeId && (
           <motion.section
             key={selectedNodeId}
-            className="goal-inspector"
+            className={`goal-inspector${fullScreen ? " goal-inspector--floating" : ""}`}
             data-testid="goal-node-inspector"
             aria-label="Inspecteur d'agent"
-            initial={{ opacity: 0, y: -6 }}
+            initial={{ opacity: 0, y: fullScreen ? 10 : -6 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
+            exit={{ opacity: 0, y: fullScreen ? 8 : -4 }}
             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
           >
             {selectedNodeId === ORCHESTRATOR_NODE_ID && (
@@ -554,8 +472,10 @@ export function GoalTopologyGraph({ goal, topology }: GoalTopologyGraphProps) {
             {selectedNodeId === VERIFIER_NODE_ID && (
               <VerifierInspector
                 goal={goal}
+                topology={topology}
                 visualStatus={topology.verifier.visualStatus}
                 onClose={() => setSelectedNodeId(null)}
+                onSelectNode={setSelectedNodeId}
               />
             )}
 
@@ -587,6 +507,7 @@ function OrchestratorInspector({
   onSelectNode: (id: string) => void;
 }) {
   const supervisorEvents = goal.events.slice(0, 10);
+  const firstWaveNodes = topology.waves[0]?.nodes ?? [];
 
   return (
     <div className="goal-inspector__inner">
@@ -594,7 +515,7 @@ function OrchestratorInspector({
         <div className="goal-inspector__title-group">
           <span className="goal-node__role">
             <Icon name="cpu" size={14} />
-            Orchestrateur principal
+            Orchestrateur central
           </span>
           <h4 className="goal-inspector__title">
             {formatModelLabel(goal.orchestrator_model) || "Modèle auto"}
@@ -634,6 +555,25 @@ function OrchestratorInspector({
         </div>
       </div>
 
+      {firstWaveNodes.length > 0 && (
+        <div className="goal-inspector__block">
+          <span className="goal-inspector__label">Points lancés depuis le centre</span>
+          <div className="cluster">
+            {firstWaveNodes.map((n) => (
+              <button
+                key={n.id}
+                type="button"
+                className="goal-inspector__dep-chip"
+                onClick={() => onSelectNode(n.id)}
+              >
+                <Icon name={n.roleMeta.icon} size={12} />
+                {n.subtask.title}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {goal.goal && goal.goal !== goal.title && (
         <div className="goal-inspector__block">
           <span className="goal-inspector__label">Consigne initiale</span>
@@ -670,7 +610,7 @@ function OrchestratorInspector({
                     className="goal-inspector__jump"
                     onClick={() => onSelectNode(ev.subtask_id as string)}
                   >
-                    Voir l'agent
+                    Voir le point
                   </button>
                 )}
                 {ev.ts && <time className="goal-inspector__time">{formatShortTime(ev.ts)}</time>}
@@ -685,14 +625,21 @@ function OrchestratorInspector({
 
 function VerifierInspector({
   goal,
+  topology,
   visualStatus,
   onClose,
+  onSelectNode,
 }: {
   goal: GoalRecord;
+  topology: GoalTopology;
   visualStatus: AgentVisualStatus;
   onClose: () => void;
+  onSelectNode: (id: string) => void;
 }) {
   const statusMeta = SUBTASK_STATUS_META[visualStatus];
+  const leafNodes = Object.values(topology.nodesById).filter(
+    (n) => n.dependentIds.length === 0
+  );
 
   return (
     <div className="goal-inspector__inner">
@@ -700,9 +647,9 @@ function VerifierInspector({
         <div className="goal-inspector__title-group">
           <span className="goal-node__role">
             <Icon name="shield" size={14} />
-            Porte de vérification finale
+            HOCS — Head of Common Sense
           </span>
-          <h4 className="goal-inspector__title">Contrôle des critères de réussite</h4>
+          <h4 className="goal-inspector__title">Contrôle final (gemini-4-neon)</h4>
           <span className={statusMeta.badgeClass}>{statusMeta.label}</span>
         </div>
         <button
@@ -714,6 +661,25 @@ function VerifierInspector({
           <Icon name="x" size={15} />
         </button>
       </header>
+
+      {leafNodes.length > 0 && (
+        <div className="goal-inspector__block">
+          <span className="goal-inspector__label">Converge depuis</span>
+          <div className="cluster">
+            {leafNodes.map((leaf) => (
+              <button
+                key={leaf.id}
+                type="button"
+                className="goal-inspector__dep-chip"
+                onClick={() => onSelectNode(leaf.id)}
+              >
+                <Icon name={leaf.roleMeta.icon} size={12} />
+                {leaf.subtask.title}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {goal.success_criteria.length > 0 ? (
         <div className="goal-inspector__block">
@@ -739,7 +705,7 @@ function VerifierInspector({
         </div>
       ) : (
         <p className="goal-inspector__text">
-          L'orchestrateur valide la cohérence globale des livrables des sous-agents avant clôture.
+          HOCS (gemini-4-neon) audite en lecture seule la réussite effective de l'objectif et reformule le livrable avant envoi.
         </p>
       )}
 
@@ -796,9 +762,9 @@ function SubagentInspector({
         <div className="goal-inspector__stat">
           <span>Modèle assigné</span>
           <strong title={node.effectiveModel}>
-            { node.escalatedFrom
+            {node.escalatedFrom
               ? `${formatModelLabel(node.escalatedFrom)} → ${formatModelLabel(node.effectiveModel)}`
-              : formatModelLabel(node.effectiveModel) }
+              : formatModelLabel(node.effectiveModel)}
           </strong>
         </div>
         <div className="goal-inspector__stat">
@@ -821,55 +787,71 @@ function SubagentInspector({
         </div>
       </div>
 
-      {(node.dependsOnIds.length > 0 || node.dependentIds.length > 0) && (
-        <div className="goal-inspector__deps">
-          {node.dependsOnIds.length > 0 && (
-            <div className="goal-inspector__dep-group">
-              <span className="goal-inspector__label">Dépend de</span>
-              <div className="cluster">
-                {node.dependsOnIds.map((depId) => {
-                  const dep = topology.nodesById[depId];
-                  if (!dep) return null;
-                  return (
-                    <button
-                      key={depId}
-                      type="button"
-                      className="goal-inspector__dep-chip"
-                      onClick={() => onSelectNode(depId)}
-                    >
-                      <Icon name={dep.roleMeta.icon} size={12} />
-                      {dep.subtask.title}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {node.dependentIds.length > 0 && (
-            <div className="goal-inspector__dep-group">
-              <span className="goal-inspector__label">Débloque ensuite</span>
-              <div className="cluster">
-                {node.dependentIds.map((nextId) => {
-                  const next = topology.nodesById[nextId];
-                  if (!next) return null;
-                  return (
-                    <button
-                      key={nextId}
-                      type="button"
-                      className="goal-inspector__dep-chip"
-                      onClick={() => onSelectNode(nextId)}
-                    >
-                      <Icon name={next.roleMeta.icon} size={12} />
-                      {next.subtask.title}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+      <div className="goal-inspector__deps">
+        <div className="goal-inspector__dep-group">
+          <span className="goal-inspector__label">Dépend de</span>
+          <div className="cluster">
+            {node.dependsOnIds.length === 0 ? (
+              <button
+                type="button"
+                className="goal-inspector__dep-chip"
+                onClick={() => onSelectNode(ORCHESTRATOR_NODE_ID)}
+              >
+                <Icon name="cpu" size={12} />
+                Orchestrateur
+              </button>
+            ) : (
+              node.dependsOnIds.map((depId) => {
+                const dep = topology.nodesById[depId];
+                if (!dep) return null;
+                return (
+                  <button
+                    key={depId}
+                    type="button"
+                    className="goal-inspector__dep-chip"
+                    onClick={() => onSelectNode(depId)}
+                  >
+                    <Icon name={dep.roleMeta.icon} size={12} />
+                    {dep.subtask.title}
+                  </button>
+                );
+              })
+            )}
+          </div>
         </div>
-      )}
+
+        <div className="goal-inspector__dep-group">
+          <span className="goal-inspector__label">Débloque ensuite</span>
+          <div className="cluster">
+            {node.dependentIds.length === 0 ? (
+              <button
+                type="button"
+                className="goal-inspector__dep-chip"
+                onClick={() => onSelectNode(VERIFIER_NODE_ID)}
+              >
+                <Icon name="shield" size={12} />
+                HOCS
+              </button>
+            ) : (
+              node.dependentIds.map((nextId) => {
+                const next = topology.nodesById[nextId];
+                if (!next) return null;
+                return (
+                  <button
+                    key={nextId}
+                    type="button"
+                    className="goal-inspector__dep-chip"
+                    onClick={() => onSelectNode(nextId)}
+                  >
+                    <Icon name={next.roleMeta.icon} size={12} />
+                    {next.subtask.title}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </div>
 
       {instructionsText && (
         <div className="goal-inspector__block">
@@ -878,11 +860,14 @@ function SubagentInspector({
         </div>
       )}
 
-      {node.lastTool && node.visualStatus === "running" && (
+      {node.lastTool && (
         <div className="goal-inspector__live-box">
           <Icon name="zap" size={14} />
           <span>
-            Exécution en direct de l'outil <code>{node.lastTool}</code>
+            {node.visualStatus === "running"
+              ? "Exécution en direct de l'outil "
+              : "Dernier outil invoqué : "}
+            <code>{node.lastTool}</code>
           </span>
         </div>
       )}
@@ -941,15 +926,12 @@ function SubagentInspector({
 
       {subtaskEvents.length > 0 && (
         <div className="goal-inspector__block">
-          <span className="goal-inspector__label">
-            Interventions superviseur sur cet agent ({subtaskEvents.length})
-          </span>
+          <span className="goal-inspector__label">Journal superviseur lié</span>
           <ul className="goal-inspector__events">
-            {subtaskEvents.map((ev) => (
+            {subtaskEvents.slice(0, 6).map((ev) => (
               <li key={ev.id} className="goal-inspector__event">
                 <span className="badge">{EVENT_KIND_LABELS[ev.kind] ?? ev.kind}</span>
                 <span className="goal-inspector__event-msg">{ev.message}</span>
-                {ev.ts && <time className="goal-inspector__time">{formatShortTime(ev.ts)}</time>}
               </li>
             ))}
           </ul>

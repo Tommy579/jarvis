@@ -46,6 +46,7 @@ _ROLE_TO_DOMAIN: dict[str, str] = {
     "analysis": "research",
     "writer": "writing",
     "vision": "vision",
+    "hocs": "intelligence",
     "verifier": "intelligence",
     "orchestrator": "intelligence",
     "deep": "intelligence",
@@ -180,7 +181,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         output_cost_per_1m=1.40,
         supports_vision=True,
         strengths="Generaliste multimodal rapide : bon partout, sans le cout de l'escalade.",
-        best_for=("general", "code", "coder", "browser", "research", "writer", "verifier"),
+        best_for=("hocs", "general", "code", "coder", "browser", "research", "writer", "verifier"),
         domain_scores={
             "coding": 9,
             "agentic": 9,

@@ -1,5 +1,6 @@
 const KNOWN_MODEL_LABELS: Record<string, string> = {
   "gemini-4-hydrogen": "Gemini 4 Hydrogen",
+  "gemini-4-neon": "Gemini 4 Neon",
   "gemini-4-argon": "Gemini 4 Argon",
   "gemini-4-carbon": "Gemini 4 Carbon",
   "gemini-3-flash-preview": "Gemini 3 Flash",

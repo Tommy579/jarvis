@@ -8,6 +8,7 @@ import base64
 import hashlib
 import hmac
 import html
+import inspect
 import json
 import logging
 import os
@@ -43,6 +44,7 @@ from jarvis_shared.rest_models import (
     AttentionRules,
     AutonomousTaskCreate,
     AutonomousTaskRecord,
+    AutonomousTaskStatus,
     AutonomyAuditEntry,
     AutonomyPolicyConfig,
     AutonomyPolicyUpdate,
@@ -181,6 +183,7 @@ class _SentenceTtsStreamer:
         self._queue: asyncio.Queue[str | None] = asyncio.Queue()
         self._seq = 0
         self.enabled = enabled
+        self._closed = False
         self._task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
@@ -189,10 +192,17 @@ class _SentenceTtsStreamer:
 
     def feed(self, chunk: str) -> None:
         """Appele pour chaque token du flux : met de cote les phrases completes."""
-        if not self.enabled or not chunk:
+        if not self.enabled or self._closed or not chunk:
             return
         self._buffer += chunk
         for sentence in self._extract(final=False):
+            self._queue.put_nowait(sentence)
+
+    def flush(self) -> None:
+        """Envoie le texte en attente avant un appel d'outil sans fermer le flux."""
+        if not self.enabled or self._closed:
+            return
+        for sentence in self._extract(final=True):
             self._queue.put_nowait(sentence)
 
     def _extract(self, *, final: bool) -> list[str]:
@@ -221,11 +231,25 @@ class _SentenceTtsStreamer:
         return sentences
 
     def close(self) -> None:
-        if not self.enabled:
+        if not self.enabled or self._closed:
             return
+        self._closed = True
         for sentence in self._extract(final=True):
             self._queue.put_nowait(sentence)
         self._queue.put_nowait(None)
+
+    def cancel(self) -> None:
+        """Interrompt immediatement la synthese en cours (ex: barge-in utilisateur)."""
+        self._closed = True
+        self._buffer = ""
+        self._pending = ""
+        while not self._queue.empty():
+            try:
+                self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
 
     async def _run(self) -> None:
         while True:
@@ -970,6 +994,10 @@ class JarvisCoreState:
 
         if (not emitted_delta or had_error) and on_delta is not None:
             await on_delta(msg_id, reply)
+        if (not emitted_delta or had_error) and on_sentence is not None:
+            sent_res = on_sentence(reply)
+            if inspect.isawaitable(sent_res):
+                await sent_res
 
         usage_dict = self._build_usage_dict(usages)
         saved_msg = self.db.add_message(
@@ -2005,21 +2033,29 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
                 f"Mode Auto activé (modèle : {default_model}, commandes terminal sans approbation)."
             )
         rt = core_state.ensure_runtime()
-        if not rt.task_manager:
-            return "Gestionnaire autonome indisponible."
+        if not rt.goal_manager:
+            return "Orchestrateur d'objectifs indisponible."
         try:
-            rec = rt.task_manager.start_task(goal=arg, notify_on_finish=True)
-            steps_info = (
-                f"max {rec.max_iterations} étapes"
-                if rec.max_iterations > 0
-                else "sans limite d'étapes"
+            tg_mode = (
+                (core_state.db.get_setting("telegram_terminal_mode") or "auto").strip().lower()
+            )
+            effective_goal = (
+                f"/ask {arg}"
+                if tg_mode == "ask" and not arg.lstrip().lower().startswith("/ask")
+                else arg
+            )
+            g = rt.goal_manager.start_goal(effective_goal, notify_on_finish=True)
+            budget_info = (
+                f"budget max : ${g.max_cost_usd:.2f}"
+                if g.max_cost_usd > 0
+                else "plafond 10 $/jour/fournisseur"
             )
             return (
-                f"🚀 Tâche autonome {rec.id} lancée ({steps_info}). "
-                "Je te préviens dès que c'est terminé."
+                f"🎯 Objectif {g.id} lancé (orchestrateur : {g.orchestrator_model}, "
+                f"{budget_info}). Je supervise jusqu'à vérification HOCS."
             )
         except Exception as exc:
-            return f"Impossible de lancer la tâche : {exc}"
+            return f"Impossible de lancer l'objectif : {exc}"
     if cmd in ("model", "models"):
         rt = core_state.ensure_runtime()
         if arg:
@@ -2142,15 +2178,20 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
         )
     if cmd == "tasks":
         rt = core_state.ensure_runtime()
-        if not rt.task_manager:
-            return "Gestionnaire autonome indisponible."
-        items = rt.task_manager.list_tasks(limit=5)
-        if not items:
-            return "Aucune tâche autonome enregistrée."
-        return "\n".join(
-            f"- {t.id} [{t.status}] ({t.iterations}{f'/{t.max_iterations}' if t.max_iterations > 0 else ''}) : {t.goal[:60]}"
-            for t in items
-        )
+        lines: list[str] = []
+        if rt.goal_manager:
+            for g in rt.goal_manager.list_goals(limit=5):
+                lines.append(
+                    f"- {g.id} [{g.status} {g.progress_pct}%] (${g.cost_usd:.3f}) : {g.title[:55]}"
+                )
+        if rt.task_manager:
+            for t in rt.task_manager.list_tasks(limit=5):
+                lines.append(
+                    f"- {t.id} [{t.status}] ({t.iterations}{f'/{t.max_iterations}' if t.max_iterations > 0 else ''}) : {t.goal[:60]}"
+                )
+        if not lines:
+            return "Aucun objectif ou tâche autonome enregistré."
+        return "\n".join(lines[:8])
     if cmd == "stop":
         rt = core_state.ensure_runtime()
         if not rt.task_manager:
@@ -3932,39 +3973,78 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             cancelled.extend(runtime.goal_manager.emergency_stop_all())
         return {"ok": True, "emergency_stop": True, "cancelled_tasks": cancelled}
 
+    def _goal_to_autonomous_task_record(goal: GoalRecord) -> AutonomousTaskRecord:
+        if goal.status == "completed":
+            mapped_status: AutonomousTaskStatus = "completed"
+        elif goal.status == "cancelled":
+            mapped_status = "cancelled"
+        elif goal.status == "planning":
+            mapped_status = "queued"
+        elif goal.status in ("running", "verifying"):
+            mapped_status = "running"
+        else:
+            mapped_status = "failed"
+        return AutonomousTaskRecord(
+            id=goal.id,
+            goal=goal.goal,
+            status=mapped_status,
+            iterations=sum(len(s.runs) for s in goal.subtasks),
+            max_iterations=0,
+            tokens_used=goal.tokens_used,
+            cost_usd=goal.cost_usd,
+            current_step=goal.current_phase,
+            result_summary=goal.final_summary,
+            error=goal.pause_reason,
+            notify_on_finish=goal.notify_on_finish,
+            created_at=goal.created_at,
+            started_at=goal.created_at,
+            finished_at=goal.finished_at,
+        )
+
     @application.get("/api/autonomy/tasks", response_model=list[AutonomousTaskRecord])
     def list_autonomous_tasks_endpoint(
         limit: int = Query(default=30, ge=1, le=100),
     ) -> list[AutonomousTaskRecord]:
         runtime = core_state.ensure_runtime()
-        assert runtime.task_manager is not None
-        return runtime.task_manager.list_tasks(limit=limit)
+        projected: list[AutonomousTaskRecord] = []
+        if runtime.goal_manager is not None:
+            projected.extend(
+                _goal_to_autonomous_task_record(g)
+                for g in runtime.goal_manager.list_goals(limit=limit)
+            )
+        if runtime.task_manager is not None:
+            projected.extend(runtime.task_manager.list_tasks(limit=limit))
+        projected.sort(key=lambda r: r.created_at or "", reverse=True)
+        return projected[:limit]
 
     @application.post("/api/autonomy/tasks", response_model=AutonomousTaskRecord)
     async def create_autonomous_task_endpoint(
         payload: AutonomousTaskCreate,
     ) -> AutonomousTaskRecord:
         runtime = core_state.ensure_runtime()
-        assert runtime.task_manager is not None
+        assert runtime.goal_manager is not None
         try:
-            return runtime.task_manager.start_task(
-                goal=payload.goal,
-                max_steps=payload.max_steps,
-                max_cost_usd=payload.max_cost_usd,
+            rec = runtime.goal_manager.start_goal(
+                payload.goal,
+                max_cost_usd=float(payload.max_cost_usd or 0.0),
                 notify_on_finish=payload.notify_on_finish,
-                role=payload.role,
             )
+            return _goal_to_autonomous_task_record(rec)
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @application.post("/api/autonomy/tasks/{task_id}/cancel", response_model=AutonomousTaskRecord)
     def cancel_autonomous_task_endpoint(task_id: str) -> AutonomousTaskRecord:
         runtime = core_state.ensure_runtime()
-        assert runtime.task_manager is not None
-        rec = runtime.task_manager.cancel_task(task_id)
-        if not rec:
-            raise HTTPException(status_code=404, detail="Tache autonome introuvable.")
-        return rec
+        if runtime.goal_manager is not None:
+            cancelled_goal = runtime.goal_manager.cancel_goal(task_id)
+            if cancelled_goal is not None:
+                return _goal_to_autonomous_task_record(cancelled_goal)
+        if runtime.task_manager is not None:
+            rec = runtime.task_manager.cancel_task(task_id)
+            if rec is not None:
+                return rec
+        raise HTTPException(status_code=404, detail="Tache autonome introuvable.")
 
     @application.get("/api/autonomy/audit", response_model=list[AutonomyAuditEntry])
     def get_autonomy_audit(
@@ -4125,14 +4205,12 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 enabled=voice,
             )
             tts.start()
+            cancelled = False
             try:
-                await core_state.run_chat_turn(
-                    text,
-                    preserve_full_output=True,
-                    on_delta=lambda mid, chunk: _send_ws(
-                        "assistant.delta", {"text": chunk, "message_id": mid}
-                    ),
-                    on_tool_call=lambda tc, risk_val: _send_ws(
+                async def _on_tool_call(tc: Any, risk_val: int) -> None:
+                    if voice:
+                        tts.flush()
+                    await _send_ws(
                         "tool.call",
                         {
                             "id": tc.id,
@@ -4140,19 +4218,42 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                             "args": tc.arguments,
                             "risk": risk_val if risk_val in (0, 1, 2, 3) else 0,
                         },
+                    )
+
+                async def _on_done(mid: str, usage_dict: dict[str, Any]) -> None:
+                    if voice:
+                        tts.close()
+                    await _send_ws(
+                        "assistant.done",
+                        {
+                            "message_id": mid,
+                            "usage": usage_dict,
+                            "tts_streamed": voice,
+                        },
+                    )
+
+                await core_state.run_chat_turn(
+                    text,
+                    preserve_full_output=True,
+                    on_delta=lambda mid, chunk: _send_ws(
+                        "assistant.delta", {"text": chunk, "message_id": mid}
                     ),
+                    on_tool_call=_on_tool_call,
                     on_tool_result=lambda rec: _send_ws(
                         "tool.result",
                         {"id": rec["id"], "ok": rec["ok"], "summary": rec["summary"]},
                     ),
-                    on_done=lambda mid, usage_dict: _send_ws(
-                        "assistant.done", {"message_id": mid, "usage": usage_dict}
-                    ),
+                    on_done=_on_done,
                     on_sentence=tts.feed if voice else None,
                 )
+            except asyncio.CancelledError:
+                cancelled = True
+                tts.cancel()
+                raise
             finally:
-                tts.close()
-                await tts.wait()
+                if not cancelled:
+                    tts.close()
+                    await tts.wait()
                 try:
                     await _send_ws("state", {"value": "idle"})
                 except Exception:

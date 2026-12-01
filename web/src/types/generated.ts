@@ -130,6 +130,7 @@ export interface UsageStats {
 export interface AssistantDonePayload {
   message_id: string;
   usage: UsageStats;
+  tts_streamed: boolean;
 }
 
 export interface AssistantDoneEvent {

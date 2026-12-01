@@ -115,7 +115,7 @@ DEFAULT_PERSONA_PROMPT = (
     "(ou l'URL de l'application) afin d'ouvrir ou réutiliser directement sa fenêtre dédiée (`--app`) plutôt qu'un onglet navigateur classique. "
     "Pour les tâches longues multi-étapes ou objectifs autonomes devant tourner jusqu'à vérification complète (code, recherche + synthèse, "
     "automatisation web multi-onglets, etc.), lance un objectif supervisé via start_goal plutôt que de t'arrêter à mi-chemin "
-    "(ou run_autonomous_task pour une routine simple) et formule ta courte confirmation dans la MÊME réponse que l'appel d'outil "
+    "et formule ta courte confirmation dans la MÊME réponse que l'appel d'outil "
     "afin que l'action démarre pendant que tu parles.\n"
     "6. URLs et ports locaux jamais devinés : Avant d'ouvrir une interface locale avec browser_launch ou browser_open_tab, "
     "ne devine jamais le port (ex: localhost:8000) ; vérifie d'abord le port réel dans le code du projet, les ports en écoute "

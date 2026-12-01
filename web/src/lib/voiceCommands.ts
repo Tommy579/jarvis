@@ -83,3 +83,21 @@ export function shouldAutoStopVoiceRecord(params: {
   const timeout = params.timeoutMs ?? VOICE_INACTIVITY_TIMEOUT_MS;
   return params.nowMs - params.lastRecognizedAtMs >= timeout;
 }
+
+/**
+ * Determine si le client doit declencher le fallback HTTP `/api/voice/speak`.
+ * Des que le serveur prend en charge le flux `tts.chunk` sur le tour (ou qu'un
+ * chunk/artefact parle deja), on ne doit jamais relancer de synthese client.
+ */
+export function shouldUseClientFallbackTts(params: {
+  ttsChunkReceived: boolean;
+  ttsStreamedByServer: boolean;
+  serverTtsActive: boolean;
+  artifactNarrating: boolean;
+}): boolean {
+  if (params.ttsChunkReceived) return false;
+  if (params.ttsStreamedByServer) return false;
+  if (params.serverTtsActive) return false;
+  if (params.artifactNarrating) return false;
+  return true;
+}

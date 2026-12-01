@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { apiClient } from "./api/client";
 import { CommandPalette, type CommandItem } from "./components/CommandPalette";
+import { HeartbeatIndicator } from "./components/HeartbeatIndicator";
 import { Icon, type IconName } from "./components/Icon";
 import { JarvisLogo } from "./components/JarvisLogo";
 import { ErrorBanner, Skeleton, Toaster } from "./components/ui";
@@ -15,6 +16,7 @@ import {
   extractWakeWord,
   isStopRecordCommand,
   shouldAutoStopVoiceRecord,
+  shouldUseClientFallbackTts,
 } from "./lib/voiceCommands";
 import { HomePage } from "./pages/HomePage";
 import { AudioEngine } from "./sphere/AudioEngine";
@@ -206,6 +208,8 @@ export function App() {
   const audioEngine = useMemo(() => new AudioEngine(), []);
   const wsClientRef = useRef<JarvisWsClient | null>(null);
   const ttsReceivedRef = useRef(false);
+  const serverTtsActiveRef = useRef(false);
+  const voiceTurnQueueRef = useRef<boolean[]>([]);
   const spokenPrefixRef = useRef("");
   const artifactEmittedThisTurnRef = useRef(false);
   const visualWindowRef = useRef<Window | null>(null);
@@ -460,6 +464,7 @@ export function App() {
         if (!active) return;
         if (ev.type === "state" && ev.payload.value === "thinking") {
           ttsReceivedRef.current = false;
+          serverTtsActiveRef.current = voiceTurnQueueRef.current.shift() ?? false;
           spokenPrefixRef.current = "";
           artifactEmittedThisTurnRef.current = false;
         }
@@ -501,7 +506,16 @@ export function App() {
         if (isVisualRoute) {
           return;
         }
-        if (ev.type === "tool.call" && !ttsReceivedRef.current && !spokenPrefixRef.current) {
+        if (
+          ev.type === "tool.call" &&
+          !spokenPrefixRef.current &&
+          shouldUseClientFallbackTts({
+            ttsChunkReceived: ttsReceivedRef.current,
+            ttsStreamedByServer: false,
+            serverTtsActive: serverTtsActiveRef.current,
+            artifactNarrating: false,
+          })
+        ) {
           const streamed = useJarvisStore.getState().streamingText.trim();
           if (streamed.length >= 12) {
             spokenPrefixRef.current = streamed;
@@ -514,7 +528,14 @@ export function App() {
         if (ev.type === "assistant.done") {
           const artifactNarrating =
             artifactEmittedThisTurnRef.current && useJarvisStore.getState().artifactPlaying;
-          if (!ttsReceivedRef.current && !artifactNarrating) {
+          if (
+            shouldUseClientFallbackTts({
+              ttsChunkReceived: ttsReceivedRef.current,
+              ttsStreamedByServer: Boolean(ev.payload.tts_streamed),
+              serverTtsActive: serverTtsActiveRef.current,
+              artifactNarrating,
+            })
+          ) {
             const msgs = useJarvisStore.getState().messages;
             const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
             const fullText = lastAssistant?.content?.trim() ?? "";
@@ -535,14 +556,20 @@ export function App() {
             }
           }
           ttsReceivedRef.current = false;
+          serverTtsActiveRef.current = false;
         }
       },
       onConnectionChange: (connected) => {
+        if (!connected) {
+          voiceTurnQueueRef.current = [];
+          serverTtsActiveRef.current = false;
+        }
         if (active) setWsConnected(connected);
       },
       onTtsChunk: (audioBase64) => {
-        if (isVisualRoute) return;
+        if (!active || isVisualRoute) return;
         ttsReceivedRef.current = true;
+        audioEngine.cancelPendingSpeak();
         // Texte en cours de lecture : permet au moteur audio de reconnaitre son propre echo.
         const streamed = useJarvisStore.getState().streamingText;
         if (streamed) {
@@ -1029,6 +1056,7 @@ export function App() {
       if (wsClientRef.current && useJarvisStore.getState().wsConnected) {
         const voiceOn =
           micActiveRef.current || useJarvisStore.getState().voiceMode !== "off";
+        voiceTurnQueueRef.current.push(voiceOn);
         wsClientRef.current.send({
           type: "user.text",
           payload: { text: payloadText, voice: voiceOn },
@@ -1116,6 +1144,8 @@ export function App() {
       .startMicrophone({
         onBargeIn: () => {
           wasInterruptedRef.current = true;
+          voiceTurnQueueRef.current = [];
+          serverTtsActiveRef.current = false;
           lastRecognizedSpeechAtRef.current = Date.now();
           audioEngine.stopPlayback();
           interruptSpeech();
@@ -1331,6 +1361,8 @@ export function App() {
 
   const handleInterrupt = useCallback(() => {
     wasInterruptedRef.current = true;
+    voiceTurnQueueRef.current = [];
+    serverTtsActiveRef.current = false;
     audioEngine.stopPlayback();
     interruptSpeech();
     // Interruption explicite : le serveur vide la file, on remet le compteur a zero.
@@ -1519,15 +1551,13 @@ export function App() {
                 <Icon name="panelLeft" size={16} />
               </button>
             </div>
-            <span
-              className="status-pill"
-              data-online={wsConnected}
-              data-testid="ws-status-badge"
-              title={wsConnected ? "Connecté au service jarvis-core" : "Service jarvis-core injoignable"}
-            >
-              <span className="dot" aria-hidden="true" />
-              {wsConnected ? "Connecté" : "Hors ligne"}
-            </span>
+            <HeartbeatIndicator
+              status={wsConnected ? "online" : "offline"}
+              label={wsConnected ? "Connecté" : "Hors ligne"}
+              detail={wsConnected ? "jarvis-core actif" : "Service injoignable"}
+              size="sm"
+              testId="ws-status-badge"
+            />
           </div>
 
           <button type="button" className="sidebar__search" onClick={() => setPaletteOpen(true)}>
@@ -1658,7 +1688,7 @@ export function App() {
                   />
                 )}
                 {route === "/memory" && <MemoryOnboardingPage />}
-                {route === "/config" && <ConfigPage />}
+                {route === "/config" && <ConfigPage onOpenGoals={() => navigate("/goals")} />}
                 {route === "/not-found" && <NotFoundPage onGoHome={() => navigate("/")} />}
               </Suspense>
             </motion.div>

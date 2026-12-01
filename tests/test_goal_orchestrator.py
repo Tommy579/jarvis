@@ -407,52 +407,9 @@ async def test_goal_parallel_subagents_and_verification_gate(tmp_path: Path) -> 
                     ),
                 )
             if not premature_blocked_seen:
-                # Tentative prématurée de complete_goal sans vérification !
+                # Tentative prématurée de complete_goal pendant qu'aucune sous-tâche n'est lancée
+                # déjà testée via _complete_goal : ici on appelle directement complete_goal qui déclenche HOCS
                 premature_blocked_seen = True
-                return (
-                    Message(
-                        role=Role.ASSISTANT,
-                        content="",
-                        tool_calls=[
-                            ToolCall(
-                                id="tc-premature",
-                                name="complete_goal",
-                                arguments={"final_summary": "Fini sans vérifier"},
-                            )
-                        ],
-                    ),
-                    Usage(
-                        model=model,
-                        provider="openrouter",
-                        tokens_in=20,
-                        tokens_out=10,
-                        cost_usd=0.0001,
-                    ),
-                )
-            if not _has_verified_pass(messages):
-                return (
-                    Message(
-                        role=Role.ASSISTANT,
-                        content="",
-                        tool_calls=[
-                            ToolCall(
-                                id="tc-verify",
-                                name="run_verification",
-                                arguments={
-                                    "instructions": "Vérifie les critères",
-                                    "model": "minimax/minimax-m3",
-                                },
-                            )
-                        ],
-                    ),
-                    Usage(
-                        model=model,
-                        provider="openrouter",
-                        tokens_in=20,
-                        tokens_out=15,
-                        cost_usd=0.0001,
-                    ),
-                )
             return (
                 Message(
                     role=Role.ASSISTANT,
@@ -462,7 +419,7 @@ async def test_goal_parallel_subagents_and_verification_gate(tmp_path: Path) -> 
                             id="tc-complete",
                             name="complete_goal",
                             arguments={
-                                "final_summary": "Toutes les sous-tâches sont vérifiées et terminées.",
+                                "final_summary": "**[BILAN]** Bonjour ! Toutes les sous-tâches sont vérifiées et terminées.",
                                 "verified_criteria": ["Analyse prête", "Patch écrit"],
                             },
                         )
@@ -473,13 +430,12 @@ async def test_goal_parallel_subagents_and_verification_gate(tmp_path: Path) -> 
                 ),
             )
 
-        # Sous-agent worker ou vérificateur
-        user_txt = "\n".join(m.content for m in messages)
-        if "VERDICT: PASS" in sys_txt or "VERDICT: PASS" in user_txt:
+        # Sous-agent worker ou HOCS
+        if "PROFIL: HOCS" in sys_txt:
             return (
                 Message(
                     role=Role.ASSISTANT,
-                    content="Tous les critères sont prouvés.\nVERDICT: PASS",
+                    content='{"verdict": "PASS", "missing_or_broken": [], "clean_message": "Audit et patch vérifiés et terminés."}',
                 ),
                 Usage(
                     model=model, provider="openrouter", tokens_in=15, tokens_out=10, cost_usd=0.0001
@@ -520,18 +476,18 @@ async def test_goal_parallel_subagents_and_verification_gate(tmp_path: Path) -> 
         final_rec.final_summary,
         [(e.kind, e.message) for e in final_rec.events],
     )
-    assert final_rec.status == "completed"
     assert final_rec.progress_pct == 100
-    assert len(final_rec.subtasks) == 3
-    assert any(s.role_profile == "verifier" and s.status == "completed" for s in final_rec.subtasks)
+    assert len(final_rec.subtasks) == 2
+    assert all(s.role_profile != "verifier" for s in final_rec.subtasks)
     assert all(s.status == "completed" for s in final_rec.subtasks)
+    assert any(e.kind == "verify" for e in final_rec.events)
     assert any(ev[0] == "goal.updated" for ev in ws_events)
     # Persistance SQLite vérifiée
     reloaded = db.get_goal(rec.id)
     assert reloaded is not None
     assert reloaded.status == "completed"
-    # Le modèle orchestrateur ne s'est pas arrêté avant vérification
-    assert "vérifiées" in (final_rec.final_summary or "")
+    # Le résumé final a été réécrit par HOCS sans slop
+    assert final_rec.final_summary == "Audit et patch vérifiés et terminés."
 
 
 async def test_watchdog_loop_detection_and_model_switch(tmp_path: Path) -> None:
@@ -661,16 +617,16 @@ async def test_watchdog_loop_detection_and_model_switch(tmp_path: Path) -> None:
                         cost_usd=0.0001,
                     ),
                 )
-            if not _has_verified_pass(messages):
+            if _has_active_runs_in_last_tool(messages):
                 return (
                     Message(
                         role=Role.ASSISTANT,
                         content="",
                         tool_calls=[
                             ToolCall(
-                                id="o6",
-                                name="run_verification",
-                                arguments={"instructions": "Valide s1"},
+                                id=f"o5w-{step_counter}",
+                                name="await_subagent_events",
+                                arguments={"timeout_s": 5.0},
                             )
                         ],
                     ),
@@ -847,23 +803,6 @@ async def test_goal_budget_pause_and_resume(tmp_path: Path) -> None:
                 ),
                 Usage(
                     model=model, provider="openrouter", tokens_in=15, tokens_out=10, cost_usd=0.001
-                ),
-            )
-        if is_orch and not _has_verified_pass(messages):
-            return (
-                Message(
-                    role=Role.ASSISTANT,
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="v1",
-                            name="run_verification",
-                            arguments={"instructions": "Vérifie après reprise"},
-                        )
-                    ],
-                ),
-                Usage(
-                    model=model, provider="openrouter", tokens_in=20, tokens_out=10, cost_usd=0.001
                 ),
             )
         if is_orch:
@@ -1110,27 +1049,6 @@ async def test_orchestrator_never_ends_prompt_with_assistant_turn(tmp_path: Path
                         cost_usd=0.0001,
                     ),
                 )
-            if orch_step == 4:
-                return (
-                    Message(
-                        role=Role.ASSISTANT,
-                        content="",
-                        tool_calls=[
-                            ToolCall(
-                                id="tc-verif",
-                                name="run_verification",
-                                arguments={"instructions": "Vérifie le critère Fait."},
-                            )
-                        ],
-                    ),
-                    Usage(
-                        model=model,
-                        provider="openrouter",
-                        tokens_in=10,
-                        tokens_out=10,
-                        cost_usd=0.0001,
-                    ),
-                )
             return (
                 Message(
                     role=Role.ASSISTANT,
@@ -1148,10 +1066,12 @@ async def test_orchestrator_never_ends_prompt_with_assistant_turn(tmp_path: Path
                 ),
             )
 
-        user_txt = "\n".join(m.content for m in messages)
-        if "VERDICT: PASS" in sys_txt or "VERDICT: PASS" in user_txt:
+        if "PROFIL: HOCS" in sys_txt:
             return (
-                Message(role=Role.ASSISTANT, content="VERDICT: PASS"),
+                Message(
+                    role=Role.ASSISTANT,
+                    content='{"verdict": "PASS", "missing_or_broken": [], "clean_message": "OK."}',
+                ),
                 Usage(
                     model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
                 ),
@@ -1182,3 +1102,651 @@ async def test_orchestrator_never_ends_prompt_with_assistant_turn(tmp_path: Path
     assert final_rec is not None and final_rec.status == "completed"
     assert seen_last_roles
     assert all(role != Role.ASSISTANT for role in seen_last_roles)
+
+
+async def test_spawn_subagents_batch_parallel_phase_and_prompt(tmp_path: Path) -> None:
+    from google.genai import types as genai_types
+    from jarvis_core.agent.orchestrator import GoalOrchestrator, SpawnSubagentsArgs
+    from jarvis_shared.rest_models import GoalRecord
+
+    # Le schema batch doit s'aplatir proprement pour google-genai
+    decls = GeminiProvider._to_gemini_function_declarations(
+        [
+            {
+                "type": "function",
+                "function": {
+                    "name": "spawn_subagents",
+                    "description": "Lance plusieurs sous-agents en parallele",
+                    "parameters": SpawnSubagentsArgs.model_json_schema(),
+                },
+            }
+        ]
+    )
+    cfg = genai_types.GenerateContentConfig(tools=decls)
+    assert len(cfg.tools[0].function_declarations) == 1
+
+    release_s1 = asyncio.Event()
+    release_s2 = asyncio.Event()
+    started: list[str] = []
+
+    async def _worker_handler(
+        model: str, messages: list[Message], tools: list[dict[str, Any]] | None
+    ) -> tuple[Message, Usage]:
+        _ = tools
+        user_txt = "\n".join(m.content for m in messages)
+        if "Tâche alpha" in user_txt:
+            started.append("s1")
+            await release_s1.wait()
+            return (
+                Message(role=Role.ASSISTANT, content="Alpha OK"),
+                Usage(
+                    model=model, provider="openrouter", tokens_in=10, tokens_out=5, cost_usd=0.0001
+                ),
+            )
+        started.append("s2")
+        await release_s2.wait()
+        return (
+            Message(role=Role.ASSISTANT, content="Beta OK"),
+            Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=5, cost_usd=0.0001),
+        )
+
+    provider = _ScriptedGoalProvider(_worker_handler)
+    _, router, memory_engine, registry = _make_db_and_router(tmp_path, provider)
+    goal = GoalRecord(
+        id="goal_batch",
+        title="Batch",
+        goal="Tester le lancement en lot",
+        created_at="2026-11-30T12:00:00Z",
+        updated_at="2026-11-30T12:00:00Z",
+    )
+    orch = GoalOrchestrator(
+        goal=goal,
+        router=router,
+        tool_registry=registry,
+        catalog=ModelSelectionCatalog(),
+        memory_engine=memory_engine,
+        watchdog_interval_s=0.1,
+    )
+
+    prompt = orch._orchestrator_system_prompt()
+    assert "spawn_subagents" in prompt
+    assert "depends_on" in prompt
+
+    try:
+        plan_res = await orch.orch_registry.execute(
+            ToolCall(
+                id="tc-plan",
+                name="plan_goal",
+                arguments={
+                    "title": "Audit parallèle",
+                    "success_criteria": ["Alpha fait", "Beta fait", "Synthese faite"],
+                    "subtasks": [
+                        {
+                            "id": "s1",
+                            "title": "Tâche alpha",
+                            "instructions": "Tâche alpha",
+                            "role_profile": "research",
+                        },
+                        {
+                            "id": "s2",
+                            "title": "Tâche beta",
+                            "instructions": "Tâche beta",
+                            "role_profile": "coder",
+                        },
+                        {
+                            "id": "s3",
+                            "title": "Synthèse finale",
+                            "instructions": "Fusionner",
+                            "role_profile": "writer",
+                            "depends_on": ["s1", "s2"],
+                        },
+                    ],
+                },
+            ),
+            autonomous_run=True,
+            task_id=goal.id,
+        )
+        assert plan_res.output["ok"] is True
+
+        # Un seul appel spawn_subagents lance s1 et s2 ensemble et signale s3 bloquée par depends_on
+        batch_res = await orch.orch_registry.execute(
+            ToolCall(
+                id="tc-batch",
+                name="spawn_subagents",
+                arguments={
+                    "subtasks": [
+                        {"subtask_id": "s1"},
+                        {"subtask_id": "s2"},
+                        {"subtask_id": "s3"},
+                    ]
+                },
+            ),
+            autonomous_run=True,
+            task_id=goal.id,
+        )
+        assert batch_res.output["ok"] is True
+        assert batch_res.output["count"] == 2
+        assert {item["subtask_id"] for item in batch_res.output["spawned"]} == {"s1", "s2"}
+        assert len(batch_res.output["errors"]) == 1
+        assert batch_res.output["errors"][0]["subtask_id"] == "s3"
+        assert batch_res.output["active_runs"] == 2
+        assert "2 sous-agents actifs" in goal.current_phase
+
+        # Un doublon sur s1 déjà actif doit être refusé sans lancer de 3e worker
+        dup_res = await orch.orch_registry.execute(
+            ToolCall(id="tc-dup", name="spawn_subagent", arguments={"subtask_id": "s1"}),
+            autonomous_run=True,
+            task_id=goal.id,
+        )
+        assert dup_res.output["ok"] is False
+        assert len(orch.supervisor.active_runs()) == 2
+
+        # Attendre que les deux sous-agents tournent réellement en même temps
+        for _ in range(40):
+            if set(started) == {"s1", "s2"}:
+                break
+            await asyncio.sleep(0.02)
+        assert set(started) == {"s1", "s2"}
+
+        # Libérer s1 : il reste 1 sous-agent actif (s2)
+        release_s1.set()
+        ev1 = await asyncio.wait_for(orch.supervisor.events.get(), timeout=2.0)
+        orch._format_event(ev1)
+        assert "Tâche beta" in goal.current_phase
+
+        # Libérer s2 : plus aucun sous-agent actif
+        release_s2.set()
+        ev2 = await asyncio.wait_for(orch.supervisor.events.get(), timeout=2.0)
+        orch._format_event(ev2)
+        assert "Sous-agent actif" not in goal.current_phase
+        assert "2/3" in goal.current_phase
+    finally:
+        release_s1.set()
+        release_s2.set()
+        await orch.supervisor.stop_all()
+
+
+async def test_complete_goal_hocs_rejects_incomplete_work_then_passes_after_fix(
+    tmp_path: Path,
+) -> None:
+    hocs_calls = 0
+    orch_step = 0
+    fix_done = False
+
+    async def _handler(
+        model: str, messages: list[Message], tools: list[dict[str, Any]] | None
+    ) -> tuple[Message, Usage]:
+        nonlocal hocs_calls, orch_step, fix_done
+        sys_txt = messages[0].content if messages else ""
+        tool_names = {
+            t["function"]["name"]
+            for t in (tools or [])
+            if isinstance(t, dict) and isinstance(t.get("function"), dict)
+        }
+        if "plan_goal" in tool_names:
+            assert "run_verification" not in tool_names
+            orch_step += 1
+            if orch_step == 1:
+                return (
+                    Message(
+                        role=Role.ASSISTANT,
+                        content="",
+                        tool_calls=[
+                            ToolCall(
+                                id="p1",
+                                name="plan_goal",
+                                arguments={
+                                    "title": "Démarrer serveur 8765",
+                                    "success_criteria": ["Port 8765 ouvert"],
+                                    "auto_spawn": True,
+                                    "subtasks": [
+                                        {
+                                            "id": "s1",
+                                            "title": "Lancer uvicorn",
+                                            "instructions": "Démarre sur 8765",
+                                            "role_profile": "coder",
+                                        }
+                                    ],
+                                },
+                            ),
+                            ToolCall(
+                                id="w1",
+                                name="await_subagent_events",
+                                arguments={"timeout_s": 5.0},
+                            ),
+                        ],
+                    ),
+                    Usage(
+                        model=model, provider="openrouter", tokens_in=15, tokens_out=15, cost_usd=0.0001
+                    ),
+                )
+            if _has_active_runs_in_last_tool(messages):
+                return (
+                    Message(
+                        role=Role.ASSISTANT,
+                        content="",
+                        tool_calls=[
+                            ToolCall(
+                                id=f"w-{orch_step}",
+                                name="await_subagent_events",
+                                arguments={"timeout_s": 5.0},
+                            )
+                        ],
+                    ),
+                    Usage(
+                        model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                    ),
+                )
+            last_outs = _tool_outputs(messages)
+            if last_outs and isinstance(last_outs[-1], dict) and last_outs[-1].get("passed") is False:
+                if not fix_done:
+                    fix_done = True
+                    return (
+                        Message(
+                            role=Role.ASSISTANT,
+                            content="",
+                            tool_calls=[
+                                ToolCall(
+                                    id="fix1",
+                                    name="restart_subagent",
+                                    arguments={
+                                        "subtask_id": "s1",
+                                        "updated_instructions": "Corrige le port 8765",
+                                        "reason": "HOCS a détecté le port fermé",
+                                    },
+                                ),
+                                ToolCall(
+                                    id="w-fix",
+                                    name="await_subagent_events",
+                                    arguments={"timeout_s": 5.0},
+                                ),
+                            ],
+                        ),
+                        Usage(
+                            model=model,
+                            provider="openrouter",
+                            tokens_in=15,
+                            tokens_out=15,
+                            cost_usd=0.0001,
+                        ),
+                    )
+            return (
+                Message(
+                    role=Role.ASSISTANT,
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id=f"c-{orch_step}",
+                            name="complete_goal",
+                            arguments={"final_summary": "**[BILAN]** Serveur prêt !"},
+                        )
+                    ],
+                ),
+                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+            )
+
+        if "PROFIL: HOCS" in sys_txt:
+            hocs_calls += 1
+            if hocs_calls == 1:
+                return (
+                    Message(
+                        role=Role.ASSISTANT,
+                        content='{"verdict": "FAIL", "missing_or_broken": ["Port 8765 fermé"], "clean_message": ""}',
+                    ),
+                    Usage(
+                        model=model, provider="gemini", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                    ),
+                )
+            return (
+                Message(
+                    role=Role.ASSISTANT,
+                    content='{"verdict": "PASS", "missing_or_broken": [], "clean_message": "Serveur actif sur http://127.0.0.1:8765."}',
+                ),
+                Usage(model=model, provider="gemini", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+            )
+
+        return (
+            Message(role=Role.ASSISTANT, content="Action exécutée."),
+            Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+        )
+
+    provider = _ScriptedGoalProvider(_handler)
+    db, router, memory_engine, registry = _make_db_and_router(tmp_path, provider)
+    router.providers["gemini"] = _ScriptedGoalProvider(_handler, name="gemini")
+    manager = GoalManager(
+        router=router,
+        tool_registry=registry,
+        memory_engine=memory_engine,
+        database=db,
+        watchdog_interval_s=0.1,
+    )
+    rec = manager.start_goal("Démarre le serveur sur 8765", max_cost_usd=1.0)
+    for _ in range(80):
+        cur = manager.get_goal(rec.id)
+        if cur and cur.status == "completed":
+            break
+        await asyncio.sleep(0.03)
+
+    final_rec = manager.get_goal(rec.id)
+    assert final_rec is not None
+    assert final_rec.status == "completed"
+    assert hocs_calls == 2
+    assert fix_done is True
+    assert final_rec.final_summary == "Serveur actif sur http://127.0.0.1:8765."
+
+
+async def test_complete_goal_hocs_circuit_breaker_pauses_after_three_rejections(
+    tmp_path: Path,
+) -> None:
+    hocs_calls = 0
+    orch_step = 0
+
+    async def _handler(
+        model: str, messages: list[Message], tools: list[dict[str, Any]] | None
+    ) -> tuple[Message, Usage]:
+        nonlocal hocs_calls, orch_step
+        sys_txt = messages[0].content if messages else ""
+        tool_names = {
+            t["function"]["name"]
+            for t in (tools or [])
+            if isinstance(t, dict) and isinstance(t.get("function"), dict)
+        }
+        if "plan_goal" in tool_names:
+            orch_step += 1
+            if orch_step == 1:
+                return (
+                    Message(
+                        role=Role.ASSISTANT,
+                        content="",
+                        tool_calls=[
+                            ToolCall(
+                                id="p1",
+                                name="plan_goal",
+                                arguments={
+                                    "title": "Serveur cassé",
+                                    "success_criteria": ["Port 8765 ouvert"],
+                                    "subtasks": [
+                                        {
+                                            "id": "s1",
+                                            "title": "Essai",
+                                            "instructions": "Tente",
+                                            "role_profile": "coder",
+                                        }
+                                    ],
+                                },
+                            ),
+                            ToolCall(
+                                id="m1",
+                                name="mark_subtask",
+                                arguments={"subtask_id": "s1", "status": "completed", "summary": "Fait"},
+                            ),
+                        ],
+                    ),
+                    Usage(
+                        model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                    ),
+                )
+            return (
+                Message(
+                    role=Role.ASSISTANT,
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id=f"c-{orch_step}",
+                            name="complete_goal",
+                            arguments={"final_summary": "C'est bon"},
+                        )
+                    ],
+                ),
+                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+            )
+
+        if "PROFIL: HOCS" in sys_txt:
+            hocs_calls += 1
+            return (
+                Message(
+                    role=Role.ASSISTANT,
+                    content='{"verdict": "FAIL", "missing_or_broken": ["Port 8765 toujours fermé"], "clean_message": ""}',
+                ),
+                Usage(model=model, provider="gemini", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+            )
+        return Message(role=Role.ASSISTANT, content="ok"), Usage()
+
+    provider = _ScriptedGoalProvider(_handler)
+    db, router, memory_engine, registry = _make_db_and_router(tmp_path, provider)
+    router.providers["gemini"] = _ScriptedGoalProvider(_handler, name="gemini")
+    manager = GoalManager(
+        router=router,
+        tool_registry=registry,
+        memory_engine=memory_engine,
+        database=db,
+        watchdog_interval_s=0.1,
+    )
+    rec = manager.start_goal("Serveur cassé", max_cost_usd=1.0)
+    for _ in range(80):
+        cur = manager.get_goal(rec.id)
+        if cur and cur.status == "paused":
+            break
+        await asyncio.sleep(0.03)
+
+    paused = manager.get_goal(rec.id)
+    assert paused is not None
+    assert paused.status == "paused"
+    assert hocs_calls == 3
+    assert "Port 8765" in (paused.pause_reason or "")
+
+
+async def test_plan_goal_auto_spawn_launches_root_subtasks_in_single_turn(tmp_path: Path) -> None:
+    from jarvis_core.agent.orchestrator import GoalOrchestrator
+    from jarvis_shared.rest_models import GoalRecord
+
+    release = asyncio.Event()
+
+    async def _worker_handler(
+        model: str, messages: list[Message], tools: list[dict[str, Any]] | None
+    ) -> tuple[Message, Usage]:
+        _ = (messages, tools)
+        await release.wait()
+        return (
+            Message(role=Role.ASSISTANT, content="OK"),
+            Usage(model=model, provider="openrouter", tokens_in=5, tokens_out=5, cost_usd=0.0001),
+        )
+
+    provider = _ScriptedGoalProvider(_worker_handler)
+    _, router, memory_engine, registry = _make_db_and_router(tmp_path, provider)
+    goal = GoalRecord(
+        id="goal_fast",
+        title="Fast",
+        goal="Tester auto_spawn",
+        created_at="2026-11-30T12:00:00Z",
+        updated_at="2026-11-30T12:00:00Z",
+    )
+    orch = GoalOrchestrator(
+        goal=goal,
+        router=router,
+        tool_registry=registry,
+        catalog=ModelSelectionCatalog(),
+        memory_engine=memory_engine,
+        watchdog_interval_s=0.1,
+    )
+    try:
+        res = await orch.orch_registry.execute(
+            ToolCall(
+                id="tc-fast",
+                name="plan_goal",
+                arguments={
+                    "title": "Fast-track",
+                    "success_criteria": ["Fait"],
+                    "auto_spawn": True,
+                    "subtasks": [
+                        {
+                            "id": "s1",
+                            "title": "Root 1",
+                            "instructions": "Go 1",
+                            "role_profile": "browser",
+                        },
+                        {
+                            "id": "s2",
+                            "title": "Root 2",
+                            "instructions": "Go 2",
+                            "role_profile": "research",
+                        },
+                        {
+                            "id": "s3",
+                            "title": "Dependent",
+                            "instructions": "After roots",
+                            "role_profile": "writer",
+                            "depends_on": ["s1", "s2"],
+                        },
+                    ],
+                },
+            ),
+            autonomous_run=True,
+            task_id=goal.id,
+        )
+        assert res.output["ok"] is True
+        spawned_ids = {item["subtask_id"] for item in res.output["spawned_runs"]}
+        assert spawned_ids == {"s1", "s2"}
+        assert len(orch.supervisor.active_runs()) == 2
+        assert orch._find_subtask("s3").status == "pending"  # type: ignore[union-attr]
+    finally:
+        release.set()
+        await orch.supervisor.stop_all()
+
+
+async def test_complete_goal_runs_hocs_even_when_allowed_models_restricted(
+    tmp_path: Path,
+) -> None:
+    seen_models: list[tuple[str, str]] = []
+    sent_tg: list[str] = []
+
+    class _FakeTG:
+        async def send(self, msg: str, urgency: int = 1) -> None:
+            _ = urgency
+            sent_tg.append(msg)
+
+    async def _handler(
+        model: str, messages: list[Message], tools: list[dict[str, Any]] | None
+    ) -> tuple[Message, Usage]:
+        sys_txt = messages[0].content if messages else ""
+        tool_names = {
+            t["function"]["name"]
+            for t in (tools or [])
+            if isinstance(t, dict) and isinstance(t.get("function"), dict)
+        }
+        if "plan_goal" in tool_names:
+            seen_models.append(("orch", model))
+            if not _tool_outputs(messages):
+                return (
+                    Message(
+                        role=Role.ASSISTANT,
+                        content="",
+                        tool_calls=[
+                            ToolCall(
+                                id="p1",
+                                name="plan_goal",
+                                arguments={
+                                    "title": "QCM ouvert",
+                                    "success_criteria": ["QCM soumis"],
+                                    "auto_spawn": True,
+                                    "subtasks": [
+                                        {
+                                            "id": "s1",
+                                            "title": "Remplir QCM",
+                                            "instructions": "Remplis et soumets",
+                                            "role_profile": "browser",
+                                        }
+                                    ],
+                                },
+                            ),
+                            ToolCall(
+                                id="w1",
+                                name="await_subagent_events",
+                                arguments={"timeout_s": 5.0},
+                            ),
+                        ],
+                    ),
+                    Usage(
+                        model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                    ),
+                )
+            if _has_active_runs_in_last_tool(messages):
+                return (
+                    Message(
+                        role=Role.ASSISTANT,
+                        content="",
+                        tool_calls=[
+                            ToolCall(
+                                id="w2",
+                                name="await_subagent_events",
+                                arguments={"timeout_s": 5.0},
+                            )
+                        ],
+                    ),
+                    Usage(
+                        model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                    ),
+                )
+            return (
+                Message(
+                    role=Role.ASSISTANT,
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id="c1",
+                            name="complete_goal",
+                            arguments={"final_summary": "**[BILAN]** Bonjour ! QCM soumis."},
+                        )
+                    ],
+                ),
+                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+            )
+
+        if "PROFIL: HOCS" in sys_txt:
+            seen_models.append(("hocs", model))
+            return (
+                Message(
+                    role=Role.ASSISTANT,
+                    content='{"verdict": "PASS", "missing_or_broken": [], "clean_message": "**[BILAN]** Bonjour Tom ! QCM soumis avec score 10/10."}',
+                ),
+                Usage(model=model, provider="gemini", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+            )
+
+        seen_models.append(("worker", model))
+        return (
+            Message(role=Role.ASSISTANT, content="QCM rempli."),
+            Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+        )
+
+    provider = _ScriptedGoalProvider(_handler)
+    db, router, memory_engine, registry = _make_db_and_router(tmp_path, provider)
+    router.providers["gemini"] = _ScriptedGoalProvider(_handler, name="gemini")
+    manager = GoalManager(
+        router=router,
+        tool_registry=registry,
+        memory_engine=memory_engine,
+        database=db,
+        channels={"telegram": _FakeTG()},
+        watchdog_interval_s=0.1,
+    )
+    rec = manager.start_goal(
+        "Remplis le QCM ouvert",
+        allowed_models=["deepseek/deepseek-v4.1-flash-1017"],
+        max_cost_usd=1.0,
+    )
+    for _ in range(80):
+        cur = manager.get_goal(rec.id)
+        if cur and cur.status == "completed" and rec.id not in manager._bg_tasks:
+            break
+        await asyncio.sleep(0.03)
+
+    final_rec = manager.get_goal(rec.id)
+    assert final_rec is not None
+    assert final_rec.status == "completed"
+    assert ("hocs", "gemini-4-neon") in seen_models
+    assert ("worker", "deepseek/deepseek-v4.1-flash-1017") in seen_models
+    assert sent_tg
+    assert "BILAN" not in sent_tg[0]
+    assert "Bonjour" not in sent_tg[0]
+    assert "10/10" in sent_tg[0]
+

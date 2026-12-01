@@ -95,6 +95,7 @@ const ROLE_META_MAP: Record<string, AgentRoleMeta> = {
   browser: { key: "browser", label: "Navigateur", icon: "globe" },
   writer: { key: "writer", label: "Rédacteur", icon: "edit" },
   verifier: { key: "verifier", label: "Vérificateur", icon: "shield" },
+  hocs: { key: "hocs", label: "HOCS", icon: "shield" },
   system: { key: "system", label: "Système", icon: "sliders" },
   cli_agent: { key: "cli_agent", label: "Agent CLI", icon: "terminal" },
   general: { key: "general", label: "Généraliste", icon: "zap" },
@@ -496,4 +497,381 @@ export function buildCubicBezierPath(
   const cx1 = Math.round((x1 + dx) * 10) / 10;
   const cx2 = Math.round((x2 - dx) * 10) / 10;
   return `M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`;
+}
+
+export interface SpiderPointPosition {
+  id: string;
+  kind: "orchestrator" | "subagent" | "verifier";
+  x: number;
+  y: number;
+  angleRad: number;
+  radiusRatio: number;
+  ringIndex: number;
+  labelAlign: "top" | "bottom" | "left" | "right";
+}
+
+export interface SpiderRingPolygon {
+  index: number;
+  radiusRatio: number;
+  pointsAttr: string;
+  label: string;
+  labelX: number;
+  labelY: number;
+  isActive: boolean;
+}
+
+export interface SpiderSpokeLine {
+  index: number;
+  angleRad: number;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface SpiderEdgeGeometry {
+  id: string;
+  fromId: string;
+  toId: string;
+  d: string;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  state: EdgeSignalState;
+}
+
+export interface SpiderWebLayout {
+  width: number;
+  height: number;
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  spokes: SpiderSpokeLine[];
+  rings: SpiderRingPolygon[];
+  pointsById: Record<string, SpiderPointPosition>;
+  edges: SpiderEdgeGeometry[];
+}
+
+function round1(v: number): number {
+  return Math.round(v * 10) / 10;
+}
+
+function normalizeAngleSigned(rad: number): number {
+  let a = rad;
+  while (a <= -Math.PI) a += Math.PI * 2;
+  while (a > Math.PI) a -= Math.PI * 2;
+  return a;
+}
+
+function deriveLabelAlign(angleRad: number, isCenter: boolean): SpiderPointPosition["labelAlign"] {
+  if (isCenter) return "bottom";
+  const cos = Math.cos(angleRad);
+  const sin = Math.sin(angleRad);
+  if (Math.abs(sin) > 0.72) {
+    return sin < 0 ? "top" : "bottom";
+  }
+  return cos >= 0 ? "right" : "left";
+}
+
+export function buildSpiderEdgePath(
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  web: { cx: number; cy: number; rx: number; ry: number }
+): string {
+  const x1 = round1(from.x);
+  const y1 = round1(from.y);
+  const x2 = round1(to.x);
+  const y2 = round1(to.y);
+
+  const rx = Math.max(1, web.rx);
+  const ry = Math.max(1, web.ry);
+  const nx1 = (from.x - web.cx) / rx;
+  const ny1 = (from.y - web.cy) / ry;
+  const nx2 = (to.x - web.cx) / rx;
+  const ny2 = (to.y - web.cy) / ry;
+
+  const t1 = Math.hypot(nx1, ny1);
+  const t2 = Math.hypot(nx2, ny2);
+
+  // Fil radial depuis le cœur central (Orchestrateur) : légère tension organique de soie
+  if (t1 < 0.04 || t2 < 0.04) {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const sag = Math.min(10, dist * 0.05);
+    const px = (-dy / dist) * sag;
+    const py = (dx / dist) * sag;
+    const cx1 = round1(from.x + dx * 0.36 + px);
+    const cy1 = round1(from.y + dy * 0.36 + py);
+    const cx2 = round1(from.x + dx * 0.7 + px * 0.5);
+    const cy2 = round1(from.y + dy * 0.7 + py * 0.5);
+    return `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
+  }
+
+  const a1 = Math.atan2(ny1, nx1);
+  const a2 = Math.atan2(ny2, nx2);
+  let delta = normalizeAngleSigned(a2 - a1);
+  // Évite de couper par le centre lorsque deux points sont diamétralement opposés
+  if (Math.abs(Math.abs(delta) - Math.PI) < 0.12) {
+    delta = -Math.PI + 0.001;
+  }
+
+  const absDelta = Math.abs(delta);
+  const arcBoost = absDelta > 1.3 ? (absDelta / Math.PI) * 0.16 : 0;
+  const tc1 = t1 + (t2 - t1) * 0.34 + arcBoost;
+  const tc2 = t1 + (t2 - t1) * 0.68 + arcBoost;
+  const ac1 = a1 + delta * 0.34;
+  const ac2 = a1 + delta * 0.68;
+
+  const cx1 = round1(web.cx + Math.cos(ac1) * rx * tc1);
+  const cy1 = round1(web.cy + Math.sin(ac1) * ry * tc1);
+  const cx2 = round1(web.cx + Math.cos(ac2) * rx * tc2);
+  const cy2 = round1(web.cy + Math.sin(ac2) * ry * tc2);
+
+  return `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
+}
+
+export function computeSpiderLayout(
+  topology: GoalTopology,
+  rawWidth: number,
+  rawHeight: number
+): SpiderWebLayout {
+  const width = rawWidth > 80 ? Math.round(rawWidth) : 880;
+  const height = rawHeight > 80 ? Math.round(rawHeight) : 520;
+  const cx = round1(width / 2);
+  const cy = round1(height / 2);
+
+  const isCompact = width < 560 || height < 380;
+  const padX = isCompact ? Math.max(78, width * 0.19) : Math.min(144, Math.max(96, width * 0.12));
+  const padY = isCompact ? Math.max(46, height * 0.13) : Math.min(68, Math.max(50, height * 0.12));
+
+  const maxRx = Math.max(68, width / 2 - padX);
+  const maxRy = Math.max(68, height / 2 - padY);
+  const rx = round1(Math.min(maxRx, maxRy * 1.18));
+  const ry = round1(Math.min(maxRy, maxRx * 1.15));
+
+  const waveCount = topology.waves.length;
+  const totalRings = Math.max(3, waveCount + 1);
+  const maxWaveNodes = topology.waves.reduce((m, w) => Math.max(m, w.nodes.length), 0);
+  const spokeCount = Math.max(12, maxWaveNodes > 6 ? maxWaveNodes * 2 : 12);
+
+  const spokes: SpiderSpokeLine[] = [];
+  for (let s = 0; s < spokeCount; s += 1) {
+    const angleRad = -Math.PI / 2 + (s * Math.PI * 2) / spokeCount;
+    spokes.push({
+      index: s,
+      angleRad,
+      x1: cx,
+      y1: cy,
+      x2: round1(cx + Math.cos(angleRad) * rx),
+      y2: round1(cy + Math.sin(angleRad) * ry),
+    });
+  }
+
+  const ringRatios: number[] = [];
+  const minInner = waveCount >= 2 ? 0.4 : 0.34;
+  const maxOuter = 0.95;
+  for (let r = 1; r <= totalRings; r += 1) {
+    const ratio =
+      totalRings === 1
+        ? maxOuter
+        : minInner + ((r - 1) / (totalRings - 1)) * (maxOuter - minInner);
+    ringRatios.push(ratio);
+  }
+
+  // Correspondance exacte anneau <-> vague : si 1 seule vague, elle occupe l'anneau médian (index 1)
+  const waveRingIdxOffset = waveCount === 1 ? 1 : 0;
+
+  const labelAngle = -Math.PI / 2 - Math.PI / spokeCount;
+  const rings: SpiderRingPolygon[] = ringRatios.map((ratio, idx) => {
+    const verts: string[] = [];
+    for (let s = 0; s < spokeCount; s += 1) {
+      const a = -Math.PI / 2 + (s * Math.PI * 2) / spokeCount;
+      verts.push(`${round1(cx + Math.cos(a) * rx * ratio)},${round1(cy + Math.sin(a) * ry * ratio)}`);
+    }
+    const waveIdx = idx - waveRingIdxOffset;
+    const matchingWave =
+      waveCount > 0 && waveIdx >= 0 && waveIdx < waveCount ? topology.waves[waveIdx] : null;
+    const isOuterVerifierRing = idx === totalRings - 1;
+    const isActive = matchingWave
+      ? matchingWave.nodes.some(
+          (n) => n.visualStatus === "running" || n.visualStatus === "retrying"
+        )
+      : isOuterVerifierRing && topology.verifier.visualStatus === "running";
+
+    const ringLabel = matchingWave
+      ? `V${waveIdx + 1}`
+      : isOuterVerifierRing
+        ? "HOCS"
+        : "";
+
+    return {
+      index: idx + 1,
+      radiusRatio: ratio,
+      pointsAttr: verts.join(" "),
+      label: ringLabel,
+      labelX: round1(cx + Math.cos(labelAngle) * rx * ratio),
+      labelY: round1(cy + Math.sin(labelAngle) * ry * ratio),
+      isActive,
+    };
+  });
+
+  const pointsById: Record<string, SpiderPointPosition> = {};
+
+  // Cœur de la toile : Orchestrateur au centre (0, 0), libellé dans le cône nord dégagé
+  pointsById[ORCHESTRATOR_NODE_ID] = {
+    id: ORCHESTRATOR_NODE_ID,
+    kind: "orchestrator",
+    x: cx,
+    y: cy,
+    angleRad: -Math.PI / 2,
+    radiusRatio: 0,
+    ringIndex: 0,
+    labelAlign: "top",
+  };
+
+  // Sommet nord de l'anneau externe : HOCS (Vérificateur)
+  const verifierAngle = -Math.PI / 2;
+  const verifierRatio = ringRatios[ringRatios.length - 1] ?? 1;
+  pointsById[VERIFIER_NODE_ID] = {
+    id: VERIFIER_NODE_ID,
+    kind: "verifier",
+    x: round1(cx + Math.cos(verifierAngle) * rx * verifierRatio),
+    y: round1(cy + Math.sin(verifierAngle) * ry * verifierRatio),
+    angleRad: verifierAngle,
+    radiusRatio: verifierRatio,
+    ringIndex: totalRings,
+    labelAlign: "top",
+  };
+
+  // Répartition angulaire des vagues de sous-agents autour de la toile (hors cône nord réservé à HOCS)
+  const arcMargin = 0.72; // ~41° de part et d'autre du sommet nord (-π/2)
+  const arcStart = -Math.PI / 2 + arcMargin;
+  const arcEnd = (Math.PI * 3) / 2 - arcMargin;
+  const arcSpan = arcEnd - arcStart;
+
+  let prevWaveAngles: number[] = [];
+
+  topology.waves.forEach((wave, waveIdx) => {
+    const count = wave.nodes.length;
+    if (count === 0) return;
+
+    const ringIdx = Math.min(waveIdx + waveRingIdxOffset, ringRatios.length - 2);
+    const ringRatio = ringRatios[ringIdx] ?? 0.58;
+
+    // Tri par angle moyen des parents pour minimiser les croisements de fils entre vagues
+    const orderedNodes = [...wave.nodes];
+    if (waveIdx > 0) {
+      orderedNodes.sort((a, b) => {
+        const avgParentAngle = (n: TopologySubtaskNode) => {
+          const parentAngles = n.dependsOnIds
+            .map((pid) => pointsById[pid]?.angleRad)
+            .filter((v): v is number => v !== undefined);
+          if (parentAngles.length === 0) return Math.PI / 2;
+          let sinSum = 0;
+          let cosSum = 0;
+          for (const pa of parentAngles) {
+            sinSum += Math.sin(pa);
+            cosSum += Math.cos(pa);
+          }
+          let mean = Math.atan2(sinSum / parentAngles.length, cosSum / parentAngles.length);
+          if (mean < arcStart - 0.2) mean += Math.PI * 2;
+          return mean;
+        };
+        return avgParentAngle(a) - avgParentAngle(b);
+      });
+    }
+
+    const currentWaveAngles: number[] = [];
+
+    orderedNodes.forEach((node, i) => {
+      const slotAngle =
+        count === 1
+          ? Math.PI / 2
+          : arcStart + ((i + 0.5) / count) * arcSpan;
+
+      let finalAngle = slotAngle;
+      if (waveIdx > 0 && count === 1 && node.dependsOnIds.length > 0) {
+        const parentAngles = node.dependsOnIds
+          .map((pid) => pointsById[pid]?.angleRad)
+          .filter((v): v is number => v !== undefined);
+        if (parentAngles.length > 0) {
+          let sinSum = 0;
+          let cosSum = 0;
+          for (const pa of parentAngles) {
+            sinSum += Math.sin(pa);
+            cosSum += Math.cos(pa);
+          }
+          let mean = Math.atan2(sinSum, cosSum);
+          if (mean < -Math.PI / 2) mean += Math.PI * 2;
+          finalAngle = Math.min(arcEnd, Math.max(arcStart, mean));
+        }
+      }
+
+      // Décale légèrement l'angle si un point de la vague précédente est aligné sur le même rayon
+      if (
+        prevWaveAngles.some((pa) => Math.abs(normalizeAngleSigned(finalAngle - pa)) < 0.34)
+      ) {
+        const candidatePlus = finalAngle + 0.48;
+        const candidateMinus = finalAngle - 0.48;
+        if (candidatePlus <= arcEnd) {
+          finalAngle = candidatePlus;
+        } else if (candidateMinus >= arcStart) {
+          finalAngle = candidateMinus;
+        }
+      }
+
+      currentWaveAngles.push(finalAngle);
+
+      const px = round1(cx + Math.cos(finalAngle) * rx * ringRatio);
+      const py = round1(cy + Math.sin(finalAngle) * ry * ringRatio);
+
+      pointsById[node.id] = {
+        id: node.id,
+        kind: "subagent",
+        x: px,
+        y: py,
+        angleRad: finalAngle,
+        radiusRatio: ringRatio,
+        ringIndex: waveIdx + 1,
+        labelAlign: deriveLabelAlign(finalAngle, false),
+      };
+    });
+
+    prevWaveAngles = currentWaveAngles;
+  });
+
+  const webBox = { cx, cy, rx, ry };
+  const edges: SpiderEdgeGeometry[] = [];
+  for (const edge of topology.edges) {
+    const fromPt = pointsById[edge.fromId];
+    const toPt = pointsById[edge.toId];
+    if (!fromPt || !toPt) continue;
+    edges.push({
+      id: edge.id,
+      fromId: edge.fromId,
+      toId: edge.toId,
+      d: buildSpiderEdgePath(fromPt, toPt, webBox),
+      fromX: fromPt.x,
+      fromY: fromPt.y,
+      toX: toPt.x,
+      toY: toPt.y,
+      state: edge.state,
+    });
+  }
+
+  return {
+    width,
+    height,
+    cx,
+    cy,
+    rx,
+    ry,
+    spokes,
+    rings,
+    pointsById,
+    edges,
+  };
 }

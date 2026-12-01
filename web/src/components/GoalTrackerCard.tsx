@@ -22,7 +22,7 @@ interface GoalTrackerCardProps {
 const STATUS_META: Record<GoalRecord["status"], { label: string; cls: string }> = {
   planning: { label: "Planification", cls: "badge badge--info" },
   running: { label: "En cours", cls: "badge badge--info" },
-  verifying: { label: "Vérification", cls: "badge badge--warn" },
+  verifying: { label: "Audit HOCS", cls: "badge badge--warn" },
   waiting_user: { label: "Attente réponse", cls: "badge badge--warn" },
   waiting_approval: { label: "Approbation requise", cls: "badge badge--warn" },
   paused: { label: "En pause", cls: "badge" },
@@ -234,7 +234,8 @@ export function GoalTrackerCard({ goal, compact = false, onOpenGoals }: GoalTrac
           )}
           {topology.activeWorkersCount > 0 && (
             <span className="goal-card__workers">
-              {topology.activeWorkersCount} sous-agent(s) actif(s)
+              {topology.activeWorkersCount}{" "}
+              {topology.activeWorkersCount > 1 ? "sous-agents actifs" : "sous-agent actif"}
             </span>
           )}
         </div>
@@ -348,7 +349,7 @@ export function GoalTrackerCard({ goal, compact = false, onOpenGoals }: GoalTrac
               <span>+$</span>
               <input
                 type="number"
-                step="0.25"
+                step="0.05"
                 min="0.10"
                 max="20"
                 value={extraBudget}
@@ -386,6 +387,7 @@ function GoalMiniConstellation({ topology }: { topology: GoalTopology }) {
       {topology.waves.map((wave, idx) => (
         <div key={wave.index} className="goal-constellation__wave">
           {idx > 0 && <span className="goal-constellation__arrow" aria-hidden="true">→</span>}
+          <span className="goal-constellation__wave-tag">V{wave.index + 1}</span>
           <div className="goal-constellation__chips">
             {wave.nodes.map((node) => {
               const statusMeta = SUBTASK_STATUS_META[node.visualStatus];

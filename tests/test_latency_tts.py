@@ -204,3 +204,141 @@ def test_apply_speed_is_noop_at_1x(monkeypatch: pytest.MonkeyPatch) -> None:
     data = b"RIFFtest"
     assert tts._apply_speed(data, 1.0) == data
     assert called == []
+
+
+async def test_streamer_flush_cancel_and_idempotent_close() -> None:
+    spoken: list[str] = []
+
+    async def synthesize(sentence: str) -> tuple[str, int]:
+        spoken.append(sentence)
+        return f"audio::{sentence}", 16000
+
+    sent: list[tuple[int, str]] = []
+
+    async def send(seq: int, audio: str) -> None:
+        sent.append((seq, audio))
+
+    streamer = _SentenceTtsStreamer(synthesize=synthesize, send_chunk=send)
+    streamer.start()
+    streamer.feed("Je vérifie la météo")
+    streamer.flush()
+    streamer.feed("Il fait 20 degrés demain.")
+    streamer.close()
+    streamer.close()
+    await streamer.wait(timeout=5)
+
+    assert spoken == ["Je vérifie la météo", "Il fait 20 degrés demain."]
+    assert [seq for seq, _ in sent] == [1, 2]
+
+    # cancel() doit couper les phrases encore en attente sans envoyer la suite
+    release = asyncio.Event()
+    sent_after_cancel: list[tuple[int, str]] = []
+
+    async def slow_synth(sentence: str) -> tuple[str, int]:
+        await release.wait()
+        return f"audio::{sentence}", 16000
+
+    async def send_cancel(seq: int, audio: str) -> None:
+        sent_after_cancel.append((seq, audio))
+
+    streamer2 = _SentenceTtsStreamer(synthesize=slow_synth, send_chunk=send_cancel)
+    streamer2.start()
+    streamer2.feed("Premiere phrase bloquee. Deuxieme phrase ignoree.")
+    await asyncio.sleep(0)
+    streamer2.cancel()
+    release.set()
+    await streamer2.wait(timeout=2)
+    assert sent_after_cancel == []
+
+
+def test_ws_voice_turn_marks_tts_streamed_and_never_duplicates(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+    from jarvis_core.api.server import JarvisCoreState, create_app
+
+    root = Path(__file__).resolve().parents[1]
+    token = "tok-tts-race-1"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("JARVIS_ENV_PATH", str(tmp_path / ".env"))
+    monkeypatch.setenv("JARVIS_API_TOKEN", token)
+    monkeypatch.delenv("JARVIS_ALLOW_INSECURE", raising=False)
+
+    state = JarvisCoreState(
+        data_dir=tmp_path / "data",
+        config_dir=root / "config",
+        legacy_profile_path=tmp_path / "missing.json",
+    )
+    synthesized: list[str] = []
+
+    async def _slow_synth(text: str) -> tuple[str, int]:
+        synthesized.append(text)
+        await asyncio.sleep(0.06)
+        return f"pcm::{text}", 16000
+
+    async def _fake_turn(
+        self: Any,
+        text: str,
+        *,
+        on_delta: Any | None = None,
+        on_done: Any | None = None,
+        on_sentence: Any | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        _ = (self, text, kwargs)
+        for chunk in ["Bonjour Tom. ", "Voici ta réponse."]:
+            if on_delta is not None:
+                await on_delta("msg_voice_1", chunk)
+            if on_sentence is not None:
+                on_sentence(chunk)
+        if on_done is not None:
+            await on_done(
+                "msg_voice_1",
+                {"model": "test", "tokens_in": 5, "tokens_out": 8, "cost": 0.0},
+            )
+        return None
+
+    monkeypatch.setattr(state, "synthesize_speech", _slow_synth)
+    monkeypatch.setattr(JarvisCoreState, "run_chat_turn", _fake_turn)
+
+    app = create_app(state)
+    with TestClient(app) as client:
+        client.get(f"/api/models?token={token}")
+        with client.websocket_connect("/ws") as ws:
+            assert ws.receive_json()["type"] == "state"
+
+            # 1) Tour vocal : assistant.done annonce tts_streamed=True meme avant les tts.chunk
+            ws.send_json({"type": "user.text", "payload": {"text": "Salut", "voice": True}})
+            voice_events: list[dict[str, Any]] = []
+            for _ in range(15):
+                ev = ws.receive_json()
+                voice_events.append(ev)
+                if ev["type"] == "state" and ev["payload"].get("value") == "idle":
+                    break
+
+            done_ev = next(e for e in voice_events if e["type"] == "assistant.done")
+            chunks = [e for e in voice_events if e["type"] == "tts.chunk"]
+            assert done_ev["payload"].get("tts_streamed") is True
+            assert [c["payload"]["audio"] for c in chunks] == [
+                "pcm::Bonjour Tom.",
+                "pcm::Voici ta réponse.",
+            ]
+            assert synthesized == ["Bonjour Tom.", "Voici ta réponse."]
+
+            # 2) Tour texte (voice=False) : aucun tts.chunk et tts_streamed=False
+            synthesized.clear()
+            ws.send_json({"type": "user.text", "payload": {"text": "Texte", "voice": False}})
+            text_events: list[dict[str, Any]] = []
+            for _ in range(15):
+                ev = ws.receive_json()
+                text_events.append(ev)
+                if ev["type"] == "state" and ev["payload"].get("value") == "idle":
+                    break
+
+            done_text = next(e for e in text_events if e["type"] == "assistant.done")
+            assert done_text["payload"].get("tts_streamed") is False
+            assert [e for e in text_events if e["type"] == "tts.chunk"] == []
+            assert synthesized == []
+

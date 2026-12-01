@@ -406,6 +406,7 @@ export class AudioEngine {
         finish(completed);
       };
       this.playbackWaiters.add(onPlaybackDone);
+      controller.signal.addEventListener("abort", () => finish(false), { once: true });
 
       const req =
         fetchTts.length >= 2 ? fetchTts(cleaned, controller.signal) : fetchTts(cleaned);
@@ -767,6 +768,14 @@ export class AudioEngine {
 
   isPlaying(): boolean {
     return this.activeSources.size > 0;
+  }
+
+  cancelPendingSpeak(): void {
+    if (this.speakAbort) {
+      const ctrl = this.speakAbort;
+      this.speakAbort = null;
+      ctrl.abort();
+    }
   }
 
   stopPlayback(): void {

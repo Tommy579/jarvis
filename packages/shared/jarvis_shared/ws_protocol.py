@@ -159,6 +159,7 @@ class UsageStats(BaseModel):
 class AssistantDonePayload(BaseModel):
     message_id: str
     usage: UsageStats
+    tts_streamed: bool = False
 
 
 class AssistantDoneEvent(BaseModel):

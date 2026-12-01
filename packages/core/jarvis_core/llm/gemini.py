@@ -59,6 +59,26 @@ DEFAULT_KNOWN_GEMINI_MODELS: dict[str, ModelCapabilities] = {
         input_cost_per_1m=1.25,
         output_cost_per_1m=5.00,
     ),
+    "gemini-4-neon": ModelCapabilities(
+        model_id="gemini-4-neon",
+        provider="gemini",
+        supports_tools=True,
+        supports_vision=True,
+        supports_audio=True,
+        context_length=1000000,
+        input_cost_per_1m=0.35,
+        output_cost_per_1m=1.40,
+    ),
+    "models/gemini-4-neon": ModelCapabilities(
+        model_id="models/gemini-4-neon",
+        provider="gemini",
+        supports_tools=True,
+        supports_vision=True,
+        supports_audio=True,
+        context_length=1000000,
+        input_cost_per_1m=0.35,
+        output_cost_per_1m=1.40,
+    ),
     "gemini-4-argon": ModelCapabilities(
         model_id="gemini-4-argon",
         provider="gemini",
@@ -377,8 +397,11 @@ class GeminiProvider(LLMProvider):
             except Exception as exc:
                 err_msg = str(exc).lower()
                 if (
-                    "404" in err_msg or "not_found" in err_msg
-                ) and effective_model != "gemini-3.5-flash-lite":
+                    ("404" in err_msg or "not_found" in err_msg)
+                    and not fallback_models
+                    and effective_model != "gemini-3.5-flash-lite"
+                    and not effective_model.removeprefix("models/").startswith("gemini-4-")
+                ):
                     return (
                         client.models.generate_content(
                             model="gemini-3.5-flash-lite",

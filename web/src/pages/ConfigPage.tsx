@@ -13,6 +13,7 @@ import type { RoleModelConfig } from "../types/generated";
 const ROLE_LABELS: Record<string, string> = {
   agent: "Agent principal",
   orchestrator: "Orchestrateur",
+  hocs: "HOCS (Head of Common Sense)",
   triage: "Triage",
   vision: "Vision",
   memory: "Mémoire",
@@ -60,7 +61,11 @@ function isSafeHttpUrl(raw: string | null | undefined): boolean {
   }
 }
 
-export function ConfigPage() {
+interface ConfigPageProps {
+  onOpenGoals?: () => void;
+}
+
+export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
   const qc = useQueryClient();
   const [activeTab, setActiveTab] = useState<ConfigTab>(() => {
     if (typeof window !== "undefined") {
@@ -608,46 +613,66 @@ export function ConfigPage() {
               </div>
             </div>
 
-            {tasksQuery.data && tasksQuery.data.length > 0 && (
-              <div className="card card--flush" style={{ marginTop: "0.75rem" }}>
-                <div className="card__head">
-                  <h3 className="card__title">Tâches autonomes récentes</h3>
+            <p className="muted" style={{ marginTop: "0.75rem", fontSize: "var(--fs-sm)" }}>
+              Les exécutions autonomes sont désormais supervisées dans{" "}
+              <a
+                href="/goals"
+                onClick={(e) => {
+                  if (onOpenGoals) {
+                    e.preventDefault();
+                    onOpenGoals();
+                  }
+                }}
+              >
+                Objectifs supervisés
+              </a>
+              .
+            </p>
+
+            {(() => {
+              const legacyTasks = (tasksQuery.data ?? []).filter((t) => t.id.startsWith("task_"));
+              if (legacyTasks.length === 0) return null;
+              return (
+                <div className="card card--flush" style={{ marginTop: "0.75rem" }}>
+                  <div className="card__head">
+                    <h3 className="card__title">Tâches autonomes récentes</h3>
+                  </div>
+                  <ul className="list">
+                    {legacyTasks.slice(0, 5).map((t) => (
+                      <li key={t.id} className="setting">
+                        <div className="setting__text">
+                          <div className="setting__label">
+                            [{t.status}] {t.goal.slice(0, 80)}
+                          </div>
+                          <div className="setting__desc">
+                            {t.max_iterations > 0
+                              ? `${t.iterations}/${t.max_iterations}`
+                              : t.iterations}{" "}
+                            étapes · ${t.cost_usd.toFixed(4)}
+                            {t.current_step ? ` · ${t.current_step}` : ""}
+                          </div>
+                        </div>
+                        {(t.status === "running" || t.status === "queued") && (
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => {
+                              void runMutation(async () => {
+                                await apiClient.cancelAutonomousTask(t.id);
+                                await qc.invalidateQueries({ queryKey: ["autonomous_tasks"] });
+                                return `Tâche ${t.id} annulée.`;
+                              });
+                            }}
+                          >
+                            Annuler
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-                <ul className="list">
-                  {tasksQuery.data.slice(0, 5).map((t) => (
-                    <li key={t.id} className="setting">
-                      <div className="setting__text">
-                        <div className="setting__label">
-                          [{t.status}] {t.goal.slice(0, 80)}
-                        </div>
-                        <div className="setting__desc">
-                          {t.max_iterations > 0
-                            ? `${t.iterations}/${t.max_iterations}`
-                            : t.iterations}{" "}
-                          étapes · ${t.cost_usd.toFixed(4)}
-                          {t.current_step ? ` · ${t.current_step}` : ""}
-                        </div>
-                      </div>
-                      {(t.status === "running" || t.status === "queued") && (
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => {
-                            void runMutation(async () => {
-                              await apiClient.cancelAutonomousTask(t.id);
-                              await qc.invalidateQueries({ queryKey: ["autonomous_tasks"] });
-                              return `Tâche ${t.id} annulée.`;
-                            });
-                          }}
-                        >
-                          Annuler
-                        </button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+              );
+            })()}
             </section>
           </>
         )}
@@ -680,6 +705,7 @@ export function ConfigPage() {
               <option value="nemotron-3-ultra:cloud">Ollama · Nemotron 3 Ultra</option>
               <option value="minimax-m3:cloud">Ollama · MiniMax M3</option>
               <option value="gemini-4-hydrogen">Vertex AI · Gemini 4 Hydrogen</option>
+              <option value="gemini-4-neon">Vertex AI · Gemini 4 Neon</option>
               <option value="gemini-4-argon">Vertex AI · Gemini 4 Argon</option>
               <option value="gemini-4-carbon">Vertex AI · Gemini 4 Carbon</option>
               <option value="gemini-3.5-flash-lite">Vertex AI · Gemini 3.5 Flash Lite</option>

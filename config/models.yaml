@@ -39,6 +39,13 @@ roles:
       - deepseek/deepseek-v4.1-flash-1017
       - z-ai/glm-5.3
       - gemini-4-hydrogen
+  hocs:
+    model: gemini-4-neon
+    provider: gemini
+    thinking_mode: auto
+    fallback:
+      - gemini-4-argon
+      - deepseek/deepseek-v4.1-flash-1017
   triage:
     model: gemini-4-carbon
     provider: gemini

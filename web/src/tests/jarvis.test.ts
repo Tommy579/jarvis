@@ -1,6 +1,7 @@
 import { createElement, useRef, useState, type ChangeEvent } from "react";
 import { fireEvent, render } from "@testing-library/react";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { GoalTrackerCard } from "../components/GoalTrackerCard";
 import { useSlashComposer } from "../lib/useSlashComposer";
 import {
   AudioEngine,
@@ -21,11 +22,12 @@ import {
   extractWakeWord,
   isStopRecordCommand,
   shouldAutoStopVoiceRecord,
+  shouldUseClientFallbackTts,
   VOICE_INACTIVITY_TIMEOUT_MS,
 } from "../lib/voiceCommands";
 import { spherePillLabel } from "../lib/stateLabel";
 import { useJarvisStore } from "../store/useJarvisStore";
-import type { SphereState } from "../types/generated";
+import type { GoalRecord, SphereState } from "../types/generated";
 import { JarvisWsClient } from "../ws/client";
 
 function resetStore() {
@@ -171,6 +173,7 @@ describe("useJarvisStore", () => {
           tokens_out: 12,
           cost: 0.0002,
         },
+        tts_streamed: false,
       },
     });
 
@@ -242,6 +245,7 @@ describe("useJarvisStore", () => {
           tokens_out: 45,
           cost: 0.001,
         },
+        tts_streamed: false,
       },
     });
 
@@ -648,6 +652,28 @@ describe("AudioEngine helpers", () => {
     expect(playSpy).toHaveBeenCalledWith("AAAA", 16000);
   });
 
+  it("annule un speakText en vol quand un flux tts.chunk serveur arrive (cancelPendingSpeak)", async () => {
+    const engine = new AudioEngine();
+    const playSpy = vi.spyOn(engine, "playTtsChunk").mockImplementation(() => undefined);
+    const deferred: {
+      resolve?: (val: { audio_base64: string; sample_rate: number }) => void;
+    } = {};
+    const fetchTts = vi.fn(
+      (_text: string, _signal?: AbortSignal) =>
+        new Promise<{ audio_base64: string; sample_rate: number }>((resolve) => {
+          deferred.resolve = resolve;
+        })
+    );
+
+    const pending = engine.speakText("Bonjour Tom.", fetchTts);
+    engine.cancelPendingSpeak();
+    deferred.resolve?.({ audio_base64: "DUPLICATE", sample_rate: 16000 });
+    const completed = await pending;
+
+    expect(completed).toBe(false);
+    expect(playSpy).not.toHaveBeenCalled();
+  });
+
   it("coupe la parole immediatement avec stopPlayback", () => {
     const engine = new AudioEngine();
     expect(engine.isPlaying()).toBe(false);
@@ -773,6 +799,53 @@ describe("AudioEngine helpers", () => {
     ).toBe(false);
   });
 
+  it("desactive le fallback client /api/voice/speak des que le serveur gere le flux TTS", () => {
+    // Cas bug : assistant.done arrive avant le 1er tts.chunk -> ttsStreamedByServer=true coupe le doublon
+    expect(
+      shouldUseClientFallbackTts({
+        ttsChunkReceived: false,
+        ttsStreamedByServer: true,
+        serverTtsActive: true,
+        artifactNarrating: false,
+      })
+    ).toBe(false);
+    // Cas tool.call : le serveur streame deja la voix sur ce tour
+    expect(
+      shouldUseClientFallbackTts({
+        ttsChunkReceived: false,
+        ttsStreamedByServer: false,
+        serverTtsActive: true,
+        artifactNarrating: false,
+      })
+    ).toBe(false);
+    // Cas tour texte (voice=false) : aucun flux serveur -> le client parle une seule fois
+    expect(
+      shouldUseClientFallbackTts({
+        ttsChunkReceived: false,
+        ttsStreamedByServer: false,
+        serverTtsActive: false,
+        artifactNarrating: false,
+      })
+    ).toBe(true);
+    // Cas chunk deja recu ou artefact en cours de narration : jamais de doublon
+    expect(
+      shouldUseClientFallbackTts({
+        ttsChunkReceived: true,
+        ttsStreamedByServer: false,
+        serverTtsActive: false,
+        artifactNarrating: false,
+      })
+    ).toBe(false);
+    expect(
+      shouldUseClientFallbackTts({
+        ttsChunkReceived: false,
+        ttsStreamedByServer: false,
+        serverTtsActive: false,
+        artifactNarrating: true,
+      })
+    ).toBe(false);
+  });
+
   it("ajuste et borne wakeWordThreshold dans le store et AudioEngine", () => {
     resetStore();
     expect(standbySpeechThresholdFromWake(0.38)).toBeCloseTo(SPEECH_STANDBY_THRESHOLD, 5);
@@ -835,5 +908,66 @@ describe("useSlashComposer rappel d'historique ArrowUp/ArrowDown", () => {
 
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     expect(textarea.value).toBe("brouillon");
+  });
+});
+
+describe("GoalTrackerCard compteur de sous-agents actifs", () => {
+  beforeEach(() => {
+    resetStore();
+  });
+
+  function makeGoal(runningCount: number): GoalRecord {
+    const now = "2026-11-30T10:00:00Z";
+    return {
+      id: "goal_parallel_ui",
+      title: "Audit parallèle",
+      goal: "Audit parallèle",
+      status: "running",
+      success_criteria: ["OK"],
+      verified_criteria: [],
+      orchestrator_model: "gemini-4-argon",
+      allowed_models: [],
+      tokens_used: 0,
+      cost_usd: 0.01,
+      max_cost_usd: 1.5,
+      progress_pct: 20,
+      current_phase:
+        runningCount > 1
+          ? `${runningCount} sous-agents actifs en parallèle`
+          : "Sous-agent actif : Tâche 1",
+      final_summary: "",
+      pause_reason: null,
+      notify_on_finish: true,
+      subtasks: Array.from({ length: runningCount }, (_, i) => ({
+        id: `s${i + 1}`,
+        goal_id: "goal_parallel_ui",
+        title: `Tâche ${i + 1}`,
+        description: "",
+        instructions: "Fais-le",
+        role_profile: "research",
+        assigned_model: "gemini-4-hydrogen",
+        depends_on: [],
+        status: "running" as const,
+        attempt: 1,
+        max_attempts: 3,
+        result: "",
+        error: null,
+        runs: [],
+        created_at: now,
+        updated_at: now,
+      })),
+      events: [],
+      created_at: now,
+      updated_at: now,
+      finished_at: null,
+    };
+  }
+
+  it("affiche le nombre de sous-agents actifs au pluriel meme sans evenement WebSocket liveSubagents", () => {
+    const { getByText, rerender } = render(createElement(GoalTrackerCard, { goal: makeGoal(2) }));
+    expect(getByText("2 sous-agents actifs")).toBeTruthy();
+
+    rerender(createElement(GoalTrackerCard, { goal: makeGoal(1) }));
+    expect(getByText("1 sous-agent actif")).toBeTruthy();
   });
 });

@@ -97,6 +97,12 @@ DEFAULT_ROLE_ROUTES: dict[str, RoleRoute] = {
         provider="gemini",
         fallback=["deepseek/deepseek-v4.1-flash-1017", "z-ai/glm-5.3", "gemini-4-hydrogen"],
     ),
+    "hocs": RoleRoute(
+        role_name="hocs",
+        model="gemini-4-neon",
+        provider="gemini",
+        fallback=["gemini-4-argon", "deepseek/deepseek-v4.1-flash-1017"],
+    ),
 }
 
 MODEL_ALIASES: dict[str, tuple[str, str]] = {
@@ -116,6 +122,9 @@ MODEL_ALIASES: dict[str, tuple[str, str]] = {
     "hydrogen": ("gemini", "gemini-4-hydrogen"),
     "4-hydrogen": ("gemini", "gemini-4-hydrogen"),
     "gemini-4-hydrogen": ("gemini", "gemini-4-hydrogen"),
+    "neon": ("gemini", "gemini-4-neon"),
+    "4-neon": ("gemini", "gemini-4-neon"),
+    "gemini-4-neon": ("gemini", "gemini-4-neon"),
     "argon": ("gemini", "gemini-4-argon"),
     "4-argon": ("gemini", "gemini-4-argon"),
     "gemini-4-argon": ("gemini", "gemini-4-argon"),
@@ -237,7 +246,11 @@ class LLMRouter:
         return route
 
     def get_role_route(self, role_name: str) -> RoleRoute:
-        return self.roles.get(role_name) or self.roles["agent"]
+        return (
+            self.roles.get(role_name)
+            or DEFAULT_ROLE_ROUTES.get(role_name)
+            or self.roles["agent"]
+        )
 
     @staticmethod
     def _is_candidate_trusted(prov: LLMProvider | None, model_id: str) -> bool:
@@ -516,7 +529,12 @@ class LLMRouter:
                     f"Aucun fournisseur de confiance disponible pour les donnees tres privees (role '{role}')."
                 )
             raise ProviderError(f"Aucun fournisseur configure pour le role '{role}'.")
-        candidates = self._filter_candidates_by_budget(candidates)[:MAX_FALLBACK_ATTEMPTS]
+        max_attempts = (
+            max(MAX_FALLBACK_ATTEMPTS, len(route.fallback) + 1)
+            if role == "hocs"
+            else MAX_FALLBACK_ATTEMPTS
+        )
+        candidates = self._filter_candidates_by_budget(candidates)[:max_attempts]
 
         effective_thinking = thinking_mode or self._effective_thinking_mode(route)
         last_err: Exception | None = None
@@ -529,7 +547,11 @@ class LLMRouter:
                     "fallback_models": (
                         self._openrouter_fallback_slugs(route.fallback)
                         if provider.name == "openrouter"
-                        else None
+                        else (
+                            [m for _, m in candidates if m != model_id] or None
+                            if provider.name == "gemini"
+                            else None
+                        )
                     ),
                     "temperature": temperature,
                 }
@@ -584,7 +606,12 @@ class LLMRouter:
                     f"Aucun fournisseur de confiance disponible pour les donnees tres privees (role '{role}')."
                 )
             raise ProviderError(f"Aucun fournisseur configure pour le role '{role}'.")
-        candidates = self._filter_candidates_by_budget(candidates)[:MAX_FALLBACK_ATTEMPTS]
+        max_attempts = (
+            max(MAX_FALLBACK_ATTEMPTS, len(route.fallback) + 1)
+            if role == "hocs"
+            else MAX_FALLBACK_ATTEMPTS
+        )
+        candidates = self._filter_candidates_by_budget(candidates)[:max_attempts]
 
         effective_thinking = thinking_mode or self._effective_thinking_mode(route)
         last_err: Exception | None = None
@@ -597,7 +624,11 @@ class LLMRouter:
                     "fallback_models": (
                         self._openrouter_fallback_slugs(route.fallback)
                         if provider.name == "openrouter"
-                        else None
+                        else (
+                            [m for _, m in candidates if m != model_id] or None
+                            if provider.name == "gemini"
+                            else None
+                        )
                     ),
                     "temperature": temperature,
                 }

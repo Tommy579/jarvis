@@ -22,7 +22,7 @@ from jarvis_shared.models import (
     Usage,
 )
 
-from jarvis_core.agent.autonomous import AutonomousTaskManager, AutonomyToolkit
+from jarvis_core.agent.autonomous import AutonomousTaskManager
 from jarvis_core.agent.loop import AgentLoop
 from jarvis_core.agent.orchestrator import GoalManager, GoalToolkit
 from jarvis_core.attention.engine import AttentionDecision, AttentionEngine
@@ -530,7 +530,6 @@ def build_runtime(
         channels=senders,
         alert_queue=alert_queue,
     )
-    AutonomyToolkit(task_manager).register_all(registry)
 
     goal_catalog = ModelSelectionCatalog.from_yaml(config_dir)
     goal_manager = GoalManager(

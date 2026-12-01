@@ -9,7 +9,7 @@ test.describe("JARVIS 2.0 Web E2E", () => {
     const statusBadge = page.getByTestId("ws-status-badge");
     const sphere = page.getByTestId("jarvis-sphere");
 
-    await expect(statusBadge).toHaveText("Connecté");
+    await expect(statusBadge).toContainText("Connecté");
     await expect(sphere).toHaveAttribute("data-sphere-state", "idle");
 
     const states = ["listening", "thinking", "speaking", "alert", "idle", "offline"] as const;
@@ -24,7 +24,7 @@ test.describe("JARVIS 2.0 Web E2E", () => {
 
   test("approbation d'une action niveau 2 sur la page Alertes", async ({ page, request }) => {
     await page.goto("/");
-    await expect(page.getByTestId("ws-status-badge")).toHaveText("Connecté");
+    await expect(page.getByTestId("ws-status-badge")).toContainText("Connecté");
 
     const approvalId = `appr_e2e_${Date.now()}`;
     const emitResp = await request.post(`${MOCK_API}/mock/emit`, {
@@ -119,6 +119,60 @@ test.describe("JARVIS 2.0 Web E2E", () => {
     await page.getByLabel("Nouvel objectif autonome").fill("Verifier le build complet et notifier");
     await page.getByRole("button", { name: "Lancer l'objectif" }).click();
     await expect(page.getByText("Verifier le build complet et notifier")).toBeVisible();
+
+    // Le graphe araignée plein écran affiche uniquement l'objectif en cours (anneaux polygonaux + points sans cartes).
+    const activeStage = page.getByTestId("active-goal-stage");
+    await expect(activeStage).toBeVisible();
+    const dag = activeStage.locator(".goal-dag--fullscreen.goal-dag--spider");
+    await expect(dag).toBeVisible();
+    await expect(dag.locator('polygon[data-testid="spider-web-ring"]')).toHaveCount(3);
+    await expect(dag.locator(".goal-node--point.goal-node--subagent")).toHaveCount(4);
+    await expect(dag.locator(".goal-node__body")).toHaveCount(0);
+    await expect(dag.locator("svg.goal-dag__svg path.goal-dag__edge-base").first()).toHaveAttribute(
+      "d",
+      /^M /
+    );
+
+    // Clic sur un point sous-agent -> ouverture de l'inspecteur détaillé flottant.
+    await dag.locator(".goal-node--point.goal-node--subagent").nth(1).click();
+    const inspector = dag.getByTestId("goal-node-inspector");
+    await expect(inspector).toBeVisible();
+    await expect(inspector).toContainText("Mission déléguée");
+
+    // Mini-constellation sur l'accueil tant que l'objectif est actif.
+    await page.locator('nav[aria-label="Navigation principale"] button', { hasText: "Accueil" }).click();
+    await page.getByTestId("home-goal-widget").getByRole("button", { name: "Développer" }).click();
+    await expect(page.getByLabel("Constellation des sous-agents")).toBeVisible();
+
+    // Verification sans debordement horizontal en mobile 375x812 sur la page Objectifs avec graphe plein écran actif.
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/goals");
+    await expect(activeStage).toBeVisible();
+    const goalsMobileNoOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth
+    );
+    expect(goalsMobileNoOverflow).toBeTruthy();
+
+    // Arrêt de l'objectif -> bascule dans « Historique » avec graphe caché par défaut derrière un menu déroulant.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByRole("button", { name: "Arrêter" }).click();
+    await expect(page.getByText("Aucun objectif en cours")).toBeVisible();
+
+    const historyBtn = page.getByTestId("goal-history-button");
+    await historyBtn.click();
+    const historyDrawer = page.getByTestId("goal-history-drawer");
+    await expect(historyDrawer).toBeVisible();
+    await expect(historyDrawer).toContainText("Verifier le build complet et notifier");
+
+    // Le graphe dans l'historique est caché tant qu'on ne clique pas sur son menu déroulant.
+    await expect(historyDrawer.locator(".goal-dag")).toHaveCount(0);
+    const dropdownBtn = historyDrawer.getByRole("button", { name: "Afficher le graphe" }).first();
+    await expect(dropdownBtn).toHaveAttribute("aria-expanded", "false");
+    await dropdownBtn.click();
+    await expect(historyDrawer.locator(".goal-dag")).toBeVisible();
+    await expect(
+      historyDrawer.getByRole("button", { name: "Masquer le graphe" }).first()
+    ).toHaveAttribute("aria-expanded", "true");
   });
 });
 
