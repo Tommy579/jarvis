@@ -41,6 +41,7 @@ export interface JarvisStoreState {
   wsConnected: boolean;
   theme: JarvisTheme;
   activeModel: string;
+  activeProvider: string;
   thinkingMode: ThinkingMode;
   terminalMode: TerminalMode;
   partialTranscript: string;
@@ -75,6 +76,7 @@ export interface JarvisStoreState {
 
   setTheme: (theme: JarvisTheme) => void;
   setActiveModel: (model: string) => void;
+  setActiveProvider: (provider: string) => void;
   setThinkingMode: (mode: ThinkingMode) => void;
   setTerminalMode: (mode: TerminalMode) => void;
   toggleTerminalMode: () => TerminalMode;
@@ -287,6 +289,7 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
   wsConnected: false,
   theme: initialTheme(),
   activeModel: "deepseek/deepseek-v4.1-flash-1017",
+  activeProvider: "openrouter",
   thinkingMode: initialThinkingMode(),
   terminalMode:
     typeof window !== "undefined" && window.localStorage.getItem("jarvis_terminal_mode") === "ask"
@@ -335,6 +338,7 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
   },
 
   setActiveModel: (activeModel) => set({ activeModel }),
+  setActiveProvider: (activeProvider) => set({ activeProvider }),
   setThinkingMode: (thinkingMode) => {
     if (typeof window !== "undefined") {
       try {
@@ -370,7 +374,22 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
     })),
 
   setSphereState: (sphereState) => set({ sphereState }),
-  setActivity: (activity) => set({ activity }),
+  setActivity: (activity) =>
+    set((prev) => {
+      const cur = prev.activity;
+      if (
+        cur === activity ||
+        (cur !== null &&
+          activity !== null &&
+          cur.working === activity.working &&
+          cur.goals === activity.goals &&
+          cur.tasks === activity.tasks &&
+          cur.label === activity.label)
+      ) {
+        return prev;
+      }
+      return { activity };
+    }),
   setQueuedTurns: (queuedTurns) =>
     set(() => ({
       queuedTurns: Math.max(0, queuedTurns),
@@ -859,12 +878,35 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
       }
       case "goal.subagent": {
         const p = event.payload;
-        set((prev) => ({
-          liveSubagents: {
+        set((prev) => {
+          const nextLive: Record<string, SubagentStatusPayload> = {
             ...prev.liveSubagents,
             [p.run_id]: p,
-          },
-        }));
+          };
+          const entries = Object.entries(nextLive);
+          if (entries.length > 40) {
+            const activeEntries: Array<[string, SubagentStatusPayload]> = [];
+            const terminalEntries: Array<[string, SubagentStatusPayload]> = [];
+            for (const entry of entries) {
+              if (
+                entry[1].status === "running" ||
+                entry[1].status === "retrying" ||
+                entry[1].status === "stalled"
+              ) {
+                activeEntries.push(entry);
+              } else {
+                terminalEntries.push(entry);
+              }
+            }
+            const keptTerminal = terminalEntries.slice(-20);
+            const bounded: Record<string, SubagentStatusPayload> = {};
+            for (const [k, v] of [...activeEntries, ...keptTerminal]) {
+              bounded[k] = v;
+            }
+            return { liveSubagents: bounded };
+          }
+          return { liveSubagents: nextLive };
+        });
         break;
       }
       case "goal.intervention": {

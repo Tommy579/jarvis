@@ -3,6 +3,7 @@ import { Canvas, useFrame } from "@react-three/fiber";
 import { motion, type MotionValue, useMotionValue, useSpring, useTransform } from "motion/react";
 import * as THREE from "three";
 import { useJarvisStore } from "../store/useJarvisStore";
+import type { SphereState } from "../types/generated";
 import { AudioEngine } from "./AudioEngine";
 import { SphereFallback2D } from "./SphereFallback2D";
 import { pointFragmentShader, pointVertexShader, sphereFragmentShader, sphereVertexShader } from "./shaders";
@@ -42,10 +43,18 @@ interface CoreMeshProps {
   reducedMotion: boolean;
   pointerX: MotionValue<number>;
   pointerY: MotionValue<number>;
+  sphereStateOverride?: SphereState;
 }
 
-function SphereCoreMesh({ audioEngine, reducedMotion, pointerX, pointerY }: CoreMeshProps) {
-  const sphereState = useJarvisStore((s) => s.sphereState);
+function SphereCoreMesh({
+  audioEngine,
+  reducedMotion,
+  pointerX,
+  pointerY,
+  sphereStateOverride,
+}: CoreMeshProps) {
+  const storeSphereState = useJarvisStore((s) => s.sphereState);
+  const sphereState = sphereStateOverride ?? storeSphereState;
   const theme = useJarvisStore((s) => s.theme);
 
   const parallaxGroupRef = useRef<THREE.Group | null>(null);
@@ -298,10 +307,12 @@ function SphereCoreMesh({ audioEngine, reducedMotion, pointerX, pointerY }: Core
 
 interface VoiceSphereProps {
   audioEngine: AudioEngine;
+  sphereStateOverride?: SphereState;
 }
 
-export function VoiceSphere({ audioEngine }: VoiceSphereProps) {
-  const sphereState = useJarvisStore((s) => s.sphereState);
+export function VoiceSphere({ audioEngine, sphereStateOverride }: VoiceSphereProps) {
+  const storeSphereState = useJarvisStore((s) => s.sphereState);
+  const sphereState = sphereStateOverride ?? storeSphereState;
   const theme = useJarvisStore((s) => s.theme);
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -339,6 +350,16 @@ export function VoiceSphere({ audioEngine }: VoiceSphereProps) {
   }, []);
 
   useEffect(() => {
+    let cachedRect: DOMRect | null = wrapperRef.current?.getBoundingClientRect() ?? null;
+    const updateRect = () => {
+      cachedRect = wrapperRef.current?.getBoundingClientRect() ?? null;
+    };
+
+    const el = wrapperRef.current;
+    const ro =
+      el && typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateRect) : null;
+    if (el) ro?.observe(el);
+
     const syncForeground = () => {
       const visible = !document.hidden;
       const focused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
@@ -361,7 +382,7 @@ export function VoiceSphere({ audioEngine }: VoiceSphereProps) {
         resetPointer();
         return;
       }
-      const rect = wrapperRef.current?.getBoundingClientRect();
+      const rect = cachedRect ?? wrapperRef.current?.getBoundingClientRect() ?? null;
       const cx = rect && rect.width > 0 ? rect.left + rect.width / 2 : window.innerWidth / 2;
       const cy = rect && rect.height > 0 ? rect.top + rect.height / 2 : window.innerHeight / 2;
       const spanX = Math.max(window.innerWidth * 0.5, rect ? rect.width * 1.6 : 300);
@@ -384,14 +405,19 @@ export function VoiceSphere({ audioEngine }: VoiceSphereProps) {
     document.addEventListener("visibilitychange", syncForeground);
     window.addEventListener("focus", syncForeground);
     window.addEventListener("blur", syncForeground);
+    window.addEventListener("resize", updateRect, { passive: true });
+    window.addEventListener("scroll", updateRect, { passive: true });
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     document.documentElement.addEventListener("mouseleave", resetPointer);
     mq?.addEventListener?.("change", onMotion);
 
     return () => {
+      ro?.disconnect();
       document.removeEventListener("visibilitychange", syncForeground);
       window.removeEventListener("focus", syncForeground);
       window.removeEventListener("blur", syncForeground);
+      window.removeEventListener("resize", updateRect);
+      window.removeEventListener("scroll", updateRect);
       window.removeEventListener("pointermove", onPointerMove);
       document.documentElement.removeEventListener("mouseleave", resetPointer);
       mq?.removeEventListener?.("change", onMotion);
@@ -454,6 +480,7 @@ export function VoiceSphere({ audioEngine }: VoiceSphereProps) {
               reducedMotion={reducedMotion}
               pointerX={smoothPointerX}
               pointerY={smoothPointerY}
+              sphereStateOverride={sphereStateOverride}
             />
           </Canvas>
         </CanvasErrorBoundary>

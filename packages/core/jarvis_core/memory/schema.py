@@ -989,6 +989,289 @@ class MemoryDatabase:
             for r in rows
         ]
 
+    def usage_summary(
+        self,
+        *,
+        period: str = "week",
+        start_date: str | None = None,
+        end_date: str | None = None,
+        provider_filter: str | None = None,
+    ) -> dict[str, Any]:
+        """Agrège l'utilisation tokens/coûts sur day/week/month/total/custom par fournisseur et modèle."""
+        now = datetime.now(timezone.utc)
+        today = now.date()
+        norm_period = (period or "week").strip().lower()
+
+        if norm_period == "day":
+            range_start = today
+            range_end = today
+        elif norm_period == "month":
+            range_start = today.replace(day=1)
+            range_end = today
+        elif norm_period == "custom" and start_date:
+            try:
+                range_start = datetime.strptime(start_date[:10], "%Y-%m-%d").date()
+            except ValueError:
+                range_start = today - timedelta(days=6)
+            try:
+                range_end = (
+                    datetime.strptime(end_date[:10], "%Y-%m-%d").date()
+                    if end_date
+                    else today
+                )
+            except ValueError:
+                range_end = today
+            if range_end < range_start:
+                range_start, range_end = range_end, range_start
+        elif norm_period == "total":
+            range_start = None
+            range_end = today
+        else:
+            norm_period = "week"
+            range_start = today - timedelta(days=6)
+            range_end = today
+
+        def _norm_provider(raw_prov: str, model_name: str) -> str:
+            p = (raw_prov or "").strip().lower()
+            m = (model_name or "").strip().lower()
+            if p in ("gemini", "vertex", "vertexai", "google") or (not p and "gemini" in m):
+                return "vertex"
+            if p == "openrouter" or (not p and "/" in m):
+                return "openrouter"
+            if p:
+                return p
+            return "ollama" if (":" in m or m.startswith("qwen")) else "vertex"
+
+        def _provider_label(pid: str) -> str:
+            labels = {
+                "vertex": "Vertex",
+                "openrouter": "OpenRouter",
+                "ollama": "Ollama",
+                "anthropic": "Anthropic",
+                "openai": "OpenAI",
+            }
+            return labels.get(pid, pid.replace("_", " ").title())
+
+        with self._connect() as conn:
+            all_rows = conn.execute(
+                """
+                SELECT substr(ts, 1, 10) AS day, provider, model,
+                       COUNT(*) AS calls,
+                       COALESCE(SUM(tokens_in), 0) AS tokens_in,
+                       COALESCE(SUM(tokens_out), 0) AS tokens_out,
+                       COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                       COALESCE(SUM(cost), 0.0) AS cost
+                FROM llm_calls
+                GROUP BY day, provider, model
+                ORDER BY day DESC
+                """
+            ).fetchall()
+
+        all_days_set: set[str] = set()
+        tokens_7d = 0
+        tokens_30d = 0
+        total_calls_all = 0
+        total_tokens_all = 0
+        cutoff_7d = (today - timedelta(days=6)).isoformat()
+        cutoff_30d = (today - timedelta(days=29)).isoformat()
+        heatmap_cutoff = (today - timedelta(days=111)).isoformat()
+        heatmap_days: dict[str, dict[str, int]] = {}
+
+        start_iso = range_start.isoformat() if range_start else None
+        end_iso = range_end.isoformat() if range_end else None
+
+        provider_acc: dict[str, dict[str, Any]] = {}
+        daily_acc: dict[str, dict[str, Any]] = {}
+        model_acc: dict[tuple[str, str], dict[str, Any]] = {}
+
+        norm_filter = (provider_filter or "").strip().lower()
+        if norm_filter in ("", "all"):
+            norm_filter = ""
+
+        for r in all_rows:
+            day = str(r["day"])
+            prov_id = _norm_provider(str(r["provider"] or ""), str(r["model"] or ""))
+            model_id = str(r["model"] or "")
+            calls = int(r["calls"] or 0)
+            tin = int(r["tokens_in"] or 0)
+            tout = int(r["tokens_out"] or 0)
+            tcached = int(r["cached_tokens"] or 0)
+            cost = float(r["cost"] or 0.0)
+            tot = tin + tout
+
+            all_days_set.add(day)
+            total_calls_all += calls
+            total_tokens_all += tot
+            if day >= cutoff_7d:
+                tokens_7d += tot
+            if day >= cutoff_30d:
+                tokens_30d += tot
+            if day >= heatmap_cutoff:
+                hm = heatmap_days.setdefault(day, {"tokens": 0, "calls": 0})
+                hm["tokens"] += tot
+                hm["calls"] += calls
+
+            in_range = (start_iso is None or day >= start_iso) and (
+                end_iso is None or day <= end_iso
+            )
+            if not in_range:
+                continue
+
+            p_entry = provider_acc.setdefault(
+                prov_id,
+                {
+                    "id": prov_id,
+                    "label": _provider_label(prov_id),
+                    "tokens": 0,
+                    "cost_usd": 0.0,
+                    "calls": 0,
+                    "models": set(),
+                },
+            )
+            p_entry["tokens"] += tot
+            p_entry["cost_usd"] += cost
+            p_entry["calls"] += calls
+            if model_id:
+                p_entry["models"].add(model_id)
+
+            if norm_filter and prov_id != norm_filter:
+                continue
+
+            d_entry = daily_acc.setdefault(
+                day,
+                {
+                    "date": day,
+                    "total_tokens": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cached_tokens": 0,
+                    "cost_usd": 0.0,
+                    "calls": 0,
+                },
+            )
+            d_entry["total_tokens"] += tot
+            d_entry["input_tokens"] += tin
+            d_entry["output_tokens"] += tout
+            d_entry["cached_tokens"] += tcached
+            d_entry["cost_usd"] += cost
+            d_entry["calls"] += calls
+
+            m_entry = model_acc.setdefault(
+                (prov_id, model_id),
+                {
+                    "model": model_id,
+                    "provider": prov_id,
+                    "provider_label": _provider_label(prov_id),
+                    "total_tokens": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cached_tokens": 0,
+                    "cost_usd": 0.0,
+                    "calls": 0,
+                },
+            )
+            m_entry["total_tokens"] += tot
+            m_entry["input_tokens"] += tin
+            m_entry["output_tokens"] += tout
+            m_entry["cached_tokens"] += tcached
+            m_entry["cost_usd"] += cost
+            m_entry["calls"] += calls
+
+        all_providers_tokens = sum(p["tokens"] for p in provider_acc.values())
+        providers_list = sorted(
+            [
+                {
+                    "id": p["id"],
+                    "label": p["label"],
+                    "tokens": p["tokens"],
+                    "pct": round((p["tokens"] / all_providers_tokens) * 100, 2)
+                    if all_providers_tokens > 0
+                    else 0.0,
+                    "models_count": len(p["models"]),
+                    "cost_usd": round(p["cost_usd"], 4),
+                    "calls": p["calls"],
+                }
+                for p in provider_acc.values()
+            ],
+            key=lambda x: x["tokens"],
+            reverse=True,
+        )
+
+        daily_list = sorted(daily_acc.values(), key=lambda x: x["date"], reverse=True)
+        for d in daily_list:
+            d["cost_usd"] = round(d["cost_usd"], 4)
+
+        filtered_total = sum(d["total_tokens"] for d in daily_list)
+        filtered_in = sum(d["input_tokens"] for d in daily_list)
+        filtered_out = sum(d["output_tokens"] for d in daily_list)
+        filtered_cached = sum(d["cached_tokens"] for d in daily_list)
+        filtered_cost = round(sum(d["cost_usd"] for d in daily_list), 2)
+        filtered_calls = sum(d["calls"] for d in daily_list)
+
+        models_list = sorted(
+            model_acc.values(), key=lambda x: x["total_tokens"], reverse=True
+        )
+        for m in models_list:
+            m["cost_usd"] = round(m["cost_usd"], 4)
+            m["pct"] = (
+                round((m["total_tokens"] / filtered_total) * 100, 1)
+                if filtered_total > 0
+                else 0.0
+            )
+
+        # Grille heatmap sur les 16 dernières semaines (112 jours)
+        max_hm_tokens = max((v["tokens"] for v in heatmap_days.values()), default=0)
+        heatmap_grid: list[dict[str, Any]] = []
+        for offset in range(111, -1, -1):
+            d_iso = (today - timedelta(days=offset)).isoformat()
+            info = heatmap_days.get(d_iso, {"tokens": 0, "calls": 0})
+            tok = info["tokens"]
+            if tok <= 0 or max_hm_tokens <= 0:
+                lvl = 0
+            else:
+                ratio = tok / max_hm_tokens
+                lvl = 1 if ratio < 0.2 else 2 if ratio < 0.45 else 3 if ratio < 0.75 else 4
+            heatmap_grid.append(
+                {"date": d_iso, "tokens": tok, "calls": info["calls"], "level": lvl}
+            )
+
+        sorted_days = sorted(all_days_set)
+        started_at = sorted_days[0] if sorted_days else today.isoformat()
+        active_days = len(sorted_days)
+        avg_daily = round(total_tokens_all / active_days) if active_days > 0 else 0
+
+        eff_start = start_iso or started_at
+        eff_end = end_iso or today.isoformat()
+
+        return {
+            "period": norm_period,
+            "start_date": eff_start,
+            "end_date": eff_end,
+            "active_provider": norm_filter or "all",
+            "summary_cards": {
+                "tokens_7d": tokens_7d,
+                "tokens_30d": tokens_30d,
+                "avg_daily_tokens": avg_daily,
+                "total_calls": total_calls_all,
+                "started_at": started_at,
+                "active_days": active_days,
+            },
+            "total_tokens": filtered_total,
+            "input_tokens": filtered_in,
+            "output_tokens": filtered_out,
+            "cached_tokens": filtered_cached,
+            "total_cost_usd": filtered_cost,
+            "total_calls": filtered_calls,
+            "all_providers_models_count": len(
+                {m for p in provider_acc.values() for m in p["models"]}
+            ),
+            "providers": providers_list,
+            "top_models": models_list[:3],
+            "daily_breakdown": daily_list,
+            "model_breakdown": models_list,
+            "heatmap": heatmap_grid,
+        }
+
     # === Chat Messages & Approvals ===
 
     def add_message(

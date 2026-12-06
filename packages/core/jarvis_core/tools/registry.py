@@ -87,6 +87,11 @@ def format_approval_description(tool_name: str, args_dict: dict[str, Any]) -> st
         if len(body) > 400:
             body = f"{body[:400].rstrip()}…"
         return f"Envoi d'un mail\nÀ : {to}\nObjet : {subject}\nMessage : {body}"
+    if tool_name == "tiktok_publish_video":
+        title = str(args_dict.get("title", "")).strip()
+        privacy = str(args_dict.get("privacy_level") or "SELF_ONLY").strip()
+        source = str(args_dict.get("video_path") or args_dict.get("video_url") or "").strip()
+        return f"Publication TikTok ({privacy})\nTitre : {title}\nSource : {source}"
     if tool_name == "run_command":
         cmd = str(args_dict.get("command", "")).strip()
         cwd = str(args_dict.get("cwd") or "/").strip()
@@ -156,6 +161,7 @@ TOOL_CORE_SET: frozenset[str] = frozenset(
         "calendar_list_events",
         "mail_search",
         "start_goal",
+        "start_goals",
         "get_goal_status",
         "delegate_subagent",
         "delegate_subagents",
@@ -195,6 +201,7 @@ TOOL_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "goals": (
         (
             "start_goal",
+            "start_goals",
             "list_goals",
             "steer_goal",
             "delegate_subagents",
@@ -239,9 +246,32 @@ TOOL_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("list_my_orders", "revoke_order", "trading_status"),
         ("ordre", "bourse", "trading", "position", "portefeuille", "action"),
     ),
+    "heartbeat": (
+        ("heartbeat_",),
+        (
+            "heartbeat",
+            "saas",
+            "monitor",
+            "monitors",
+            "incident",
+            "incidents",
+            "worker",
+            "outbox",
+            "stripe",
+            "mrr",
+            "past_due",
+            "supabase",
+            "ping",
+            "billing",
+        ),
+    ),
     "notifications": (
         ("send_notification", "set_notification_policy", "show_notification_policy", "notify_me"),
         ("notification", "alerte", "previens", "notifie", "rappel"),
+    ),
+    "tiktok": (
+        ("tiktok_",),
+        ("tiktok", "tik tok", "publie", "publier", "poster", "video", "vidéo", "reels", "short"),
     ),
     # Ecriture et execution : sans ces deux familles, le sous-ensemble d'outils retirait
     # write_file et run_command du schema a chaque tour, donc l'agent ne pouvait plus ni
@@ -555,7 +585,7 @@ class ToolRegistry:
             if is_dangerous_command(str(args_dict.get("command") or ""), cwd=cmd_cwd):
                 effective_risk = RiskLevel.DANGEROUS
 
-        skip_run_command_approval = spec.name == "run_command" and (
+        skip_run_command_approval = spec.name in ("run_command", "run_cli_subagent") and (
             not ask_terminal_approval or effective_risk < RiskLevel.DANGEROUS
         )
 

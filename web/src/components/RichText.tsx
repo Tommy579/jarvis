@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
+import { isSafeHttpUrl } from "../lib/safeUrl";
 
 function renderInline(text: string): ReactNode[] {
   const parts: ReactNode[] = [];
@@ -26,7 +27,7 @@ function renderInline(text: string): ReactNode[] {
       const splitIdx = token.indexOf("](");
       const label = token.slice(1, splitIdx);
       const href = token.slice(splitIdx + 2, -1).trim();
-      if (/^https?:\/\//i.test(href)) {
+      if (isSafeHttpUrl(href)) {
         parts.push(
           <a
             key={key++}
@@ -74,7 +75,7 @@ function parseAlignments(sepLine: string): Array<"left" | "right" | "center"> {
   });
 }
 
-export function RichText({ content }: { content: string }) {
+export const RichText = memo(function RichText({ content }: { content: string }) {
   const lines = content.split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
@@ -228,4 +229,4 @@ export function RichText({ content }: { content: string }) {
   }
 
   return <div className="rich-text">{blocks}</div>;
-}
+});

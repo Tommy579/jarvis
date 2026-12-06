@@ -244,6 +244,47 @@ class OpenRouterProvider(LLMProvider):
         except Exception:
             return dict(DEFAULT_KNOWN_OPENROUTER_MODELS)
 
+    async def fetch_credits(self) -> dict[str, Any] | None:
+        """Interroge GET /api/v1/credits (ou /auth/key) pour connaitre le solde OpenRouter."""
+        if not self.api_key:
+            return None
+
+        def _sync_credits() -> dict[str, Any] | None:
+            try:
+                resp = httpx.get(
+                    f"{self.base_url}/credits",
+                    headers=self._headers(),
+                    timeout=5.0,
+                )
+                if resp.status_code < 400:
+                    data = resp.json().get("data") or {}
+                    if "total_credits" in data and "total_usage" in data:
+                        total = float(data["total_credits"] or 0.0)
+                        used = float(data["total_usage"] or 0.0)
+                        return {
+                            "total_credits": total,
+                            "total_usage": used,
+                            "remaining_usd": round(total - used, 4),
+                        }
+            except Exception:
+                pass
+            try:
+                resp = httpx.get(
+                    f"{self.base_url}/auth/key",
+                    headers=self._headers(),
+                    timeout=5.0,
+                )
+                if resp.status_code < 400:
+                    data = resp.json().get("data") or {}
+                    rem = data.get("limit_remaining")
+                    if rem is not None:
+                        return {"remaining_usd": round(float(rem), 4)}
+            except Exception:
+                pass
+            return None
+
+        return await asyncio.to_thread(_sync_credits)
+
     @staticmethod
     def _parse_tool_calls(raw_tool_calls: list[dict[str, Any]]) -> list[ToolCall]:
         parsed: list[ToolCall] = []

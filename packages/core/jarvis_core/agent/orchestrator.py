@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from jarvis_shared.models import (
@@ -78,7 +78,7 @@ class SpawnSubagentArgs(BaseModel):
     model: str | None = None
     role_profile: str | None = None
     max_iterations: int | None = Field(default=None, ge=2, le=200)
-    stall_timeout_s: float = Field(default=90.0, ge=5.0, le=180.0)
+    stall_timeout_s: float | None = Field(default=None, ge=5.0, le=300.0)
 
 
 class SpawnSubagentsArgs(BaseModel):
@@ -90,7 +90,7 @@ class SpawnSubagentsArgs(BaseModel):
 
 
 class AwaitEventsArgs(BaseModel):
-    timeout_s: float = Field(default=20.0, ge=0.2, le=60.0)
+    timeout_s: float = Field(default=60.0, ge=0.2, le=180.0)
 
 
 class SteerSubagentArgs(BaseModel):
@@ -147,6 +147,16 @@ class StartGoalArgs(BaseModel):
     notify_on_finish: bool = True
 
 
+class StartGoalsArgs(BaseModel):
+    goals: list[StartGoalArgs] = Field(
+        min_length=2,
+        max_length=8,
+        description=(
+            "Liste de 2 à 8 objectifs autonomes indépendants à lancer simultanément, chacun avec son propre orchestrateur."
+        ),
+    )
+
+
 class ListGoalsArgs(BaseModel):
     limit: int = Field(default=10, ge=1, le=50)
 
@@ -191,8 +201,8 @@ class GoalOrchestrator:
         on_subagent_update: Callable[[SubagentRunRecord], Any] | None = None,
         on_event: Callable[[GoalEventRecord], Any] | None = None,
         watchdog_interval_s: float = 1.0,
-        default_stall_timeout_s: float = 90.0,
-        default_step_timeout_s: float = 75.0,
+        default_stall_timeout_s: float = 140.0,
+        default_step_timeout_s: float = 120.0,
         max_orchestrator_steps: int | None = None,
     ) -> None:
         self.goal = goal
@@ -487,7 +497,7 @@ class GoalOrchestrator:
             model: str | None = None,
             role_profile: str | None = None,
             max_iterations: int | None = None,
-            stall_timeout_s: float = 55.0,
+            stall_timeout_s: float | None = None,
         ) -> dict[str, Any]:
             if subtask_id.strip() == "__hocs__":
                 return {
@@ -586,7 +596,7 @@ class GoalOrchestrator:
                 "active_runs": len(self.supervisor.active_runs()),
             }
 
-        async def _await_subagent_events(timeout_s: float = 20.0) -> dict[str, Any]:
+        async def _await_subagent_events(timeout_s: float = 60.0) -> dict[str, Any]:
             active = self.supervisor.active_runs()
             if not active and self.supervisor.events.empty():
                 return {
@@ -825,8 +835,10 @@ class GoalOrchestrator:
                 title="Contrôle HOCS",
                 instructions=dossier,
                 role_profile="hocs",
-                max_iterations=12,
+                max_iterations=14,
                 max_cost_usd=remaining_budget,
+                step_timeout_s=self.supervisor.default_step_timeout_s,
+                stall_timeout_s=self.supervisor.default_stall_timeout_s,
             )
 
             hocs_ev: SupervisorEvent | None = None
@@ -1075,7 +1087,7 @@ class GoalOrchestrator:
             "Tu ne t'arrêtes JAMAIS tant que l'objectif n'est pas réellement terminé ET validé par HOCS (`complete_goal`).\n\n"
             f"{catalog_desc}\n\n"
             "RÈGLES IMPÉRATIVES D'ORCHESTRATION :\n"
-            "1. Commence toujours par `plan_goal` avec `auto_spawn=true` (pour lancer immédiatement les sous-tâches racines sans perdre un tour), des critères de succès concrets et vérifiables, et un DAG qui maximise le parallélisme (si l'objectif est linéaire ou mono-domaine, crée UNE SEULE sous-tâche directe ; n'ajoute `depends_on` que si une sous-tâche dépend strictement du livrable d'une autre).\n"
+            "1. Commence toujours par `plan_goal` avec `auto_spawn=true` (pour lancer immédiatement les sous-tâches racines sans perdre un tour), des critères de succès concrets et vérifiables, et un DAG qui maximise le parallélisme sans sur-fragmenter : regroupe inspection + implémentation + tests d'un même chantier cohérent dans UNE SEULE sous-tâche `coder` directe, et n'ajoute `depends_on` que si une sous-tâche dépend strictement du livrable d'une autre branche.\n"
             "2. Pour chaque sous-tâche, arbitre avec le prix comme facteur n°1 tout en exigeant une bonne performance dans le domaine visé "
             "(codage, agentique, intelligence, recherche, rédaction) selon les scores du catalogue (`gemini-4-carbon`, `deepseek/deepseek-v4.1-flash-1017`, "
             "`minimax/minimax-m3`, `z-ai/glm-5.3`, `moonshotai/kimi-k3`, `gemini-4-argon`, en gardant `gemini-4-hydrogen` pour les déblocages difficiles "
@@ -1112,6 +1124,7 @@ class GoalOrchestrator:
         tools_schema = self.orch_registry.list_schemas()
         step = 0
         no_tool_streak = 0
+        consecutive_tool_error_turns = 0
         orch_model = self.catalog.resolve_model(
             self.goal.orchestrator_model,
             role_profile="orchestrator",
@@ -1192,6 +1205,13 @@ class GoalOrchestrator:
                 orch_prov = prof.provider if prof else None
                 fb_chain = self.catalog.escalation_chain(orch_model, router=self.router)
 
+                if len(messages) > 120:
+                    tail = messages[-80:]
+                    first_user = next(
+                        (i for i, m in enumerate(tail) if m.role == Role.USER), 0
+                    )
+                    messages = messages[:2] + tail[first_user:]
+
                 if messages and messages[-1].role == Role.ASSISTANT:
                     messages.append(
                         Message(
@@ -1207,7 +1227,7 @@ class GoalOrchestrator:
                     model_override=orch_model,
                     provider_override=orch_prov,
                     fallback_models_override=fb_chain,
-                    timeout_s=60.0,
+                    timeout_s=90.0,
                 )
                 if delta.usage:
                     self.goal.tokens_used += int(delta.usage.tokens_in) + int(
@@ -1300,6 +1320,26 @@ class GoalOrchestrator:
 
                 messages.append(Message(role=Role.TOOL, tool_results=results))
 
+                all_failed = bool(results) and all(
+                    r.is_error or (isinstance(r.output, dict) and r.output.get("ok") is False)
+                    for r in results
+                )
+                if all_failed and not self.supervisor.active_runs():
+                    consecutive_tool_error_turns += 1
+                    if consecutive_tool_error_turns >= 12:
+                        await self.supervisor.stop_all()
+                        self.goal.status = "paused"
+                        self.goal.current_phase = "Pause — boucle d'erreurs"
+                        self.goal.pause_reason = (
+                            "Boucle d'erreurs répétées de l'orchestrateur "
+                            "(12 appels consécutifs en échec)."
+                        )
+                        self._record_event("pause", self.goal.pause_reason)
+                        self._emit_goal()
+                        return self.goal
+                else:
+                    consecutive_tool_error_turns = 0
+
                 if self.goal.status in ("completed", "waiting_user", "cancelled", "paused"):
                     await self.supervisor.stop_all()
                     return self.goal
@@ -1356,8 +1396,11 @@ class GoalManager:
         on_ws_event: Callable[[str, dict[str, Any]], Any] | None = None,
         *,
         watchdog_interval_s: float = 1.0,
-        default_stall_timeout_s: float = 90.0,
-        default_step_timeout_s: float = 75.0,
+        default_stall_timeout_s: float = 140.0,
+        default_step_timeout_s: float = 120.0,
+        max_auto_restarts: int = 3,
+        auto_restart_delay_s: float = 1.0,
+        on_goal_failure_recovery: Callable[[GoalRecord, str], Awaitable[bool]] | None = None,
     ) -> None:
         self.router = router
         self.tool_registry = tool_registry
@@ -1371,10 +1414,14 @@ class GoalManager:
         self.watchdog_interval_s = watchdog_interval_s
         self.default_stall_timeout_s = default_stall_timeout_s
         self.default_step_timeout_s = default_step_timeout_s
+        self.max_auto_restarts = max(0, int(max_auto_restarts))
+        self.auto_restart_delay_s = max(0.0, float(auto_restart_delay_s))
+        self.on_goal_failure_recovery = on_goal_failure_recovery
 
         self._goals: dict[str, GoalRecord] = {}
         self._orchestrators: dict[str, GoalOrchestrator] = {}
         self._bg_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._recovery_attempted: set[str] = set()
 
     def _emit_ws(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.on_ws_event:
@@ -1567,6 +1614,7 @@ class GoalManager:
         *,
         catalog: ModelSelectionCatalog | None = None,
         resume_context: str | None = None,
+        auto_restart_attempt: int = 0,
     ) -> None:
         cat = catalog or (
             ModelSelectionCatalog(allowed_override=record.allowed_models)
@@ -1603,13 +1651,83 @@ class GoalManager:
             ]
 
         async def _runner() -> None:
+            current_task = asyncio.current_task()
             try:
                 final_goal = await orch.run(initial_messages=initial_msgs)
                 self._persist_goal(final_goal)
+
+                if final_goal.status == "completed":
+                    self._recovery_attempted.discard(record.id)
+                    await self._notify_goal_status(final_goal)
+                    return
+
+                if final_goal.status == "failed" and not self.policy.emergency_stop:
+                    err_msg = final_goal.pause_reason or "Erreur inconnue de l'orchestrateur."
+                    if auto_restart_attempt < self.max_auto_restarts:
+                        next_attempt = auto_restart_attempt + 1
+                        orch._record_event(
+                            "resume",
+                            (
+                                f"Relance automatique de l'orchestrateur ({next_attempt}/{self.max_auto_restarts}) "
+                                f"après erreur : {err_msg[:200]}"
+                            ),
+                        )
+                        final_goal.status = "running"
+                        final_goal.pause_reason = None
+                        final_goal.current_phase = (
+                            f"Relance automatique ({next_attempt}/{self.max_auto_restarts})"
+                        )
+                        self._persist_goal(final_goal)
+                        if self.auto_restart_delay_s > 0:
+                            await asyncio.sleep(self.auto_restart_delay_s)
+                        if not self.policy.emergency_stop:
+                            self._launch_orchestrator(
+                                final_goal,
+                                catalog=cat,
+                                resume_context=(
+                                    f"Relance automatique #{next_attempt} après erreur de l'orchestrateur : "
+                                    f"{err_msg}\nReprends l'exécution des sous-tâches restantes."
+                                ),
+                                auto_restart_attempt=next_attempt,
+                            )
+                            return
+
+                    if (
+                        record.id not in self._recovery_attempted
+                        and self.on_goal_failure_recovery is not None
+                    ):
+                        self._recovery_attempted.add(record.id)
+                        orch._record_event(
+                            "error",
+                            (
+                                f"Échec après {self.max_auto_restarts} relances automatiques. "
+                                "Intervention de l'agent principal pour résoudre l'erreur."
+                            ),
+                        )
+                        final_goal.current_phase = "Résolution par l'agent principal"
+                        self._persist_goal(final_goal)
+                        recovered = False
+                        try:
+                            recovered = bool(
+                                await self.on_goal_failure_recovery(final_goal, err_msg)
+                            )
+                        except Exception:
+                            recovered = False
+                        if recovered and (
+                            final_goal.status != "failed"
+                            or (
+                                record.id in self._bg_tasks
+                                and self._bg_tasks.get(record.id) is not current_task
+                            )
+                        ):
+                            return
+
                 await self._notify_goal_status(final_goal)
             finally:
-                self._bg_tasks.pop(record.id, None)
-                self._orchestrators.pop(record.id, None)
+                if self._bg_tasks.get(record.id) is current_task:
+                    self._bg_tasks.pop(record.id, None)
+                if self._orchestrators.get(record.id) is orch:
+                    self._orchestrators.pop(record.id, None)
 
         self._bg_tasks[record.id] = asyncio.create_task(_runner(), name=f"jarvis-goal-{record.id}")
 
@@ -1728,6 +1846,40 @@ class GoalToolkit:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    async def start_goals(self, args: StartGoalsArgs) -> dict[str, Any]:
+        started: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        for item in args.goals[:8]:
+            try:
+                rec = self.manager.start_goal(
+                    goal_text=item.goal,
+                    max_cost_usd=item.max_cost_usd,
+                    orchestrator_model=item.orchestrator_model,
+                    notify_on_finish=item.notify_on_finish,
+                )
+                started.append(
+                    {
+                        "goal_id": rec.id,
+                        "title": rec.title,
+                        "status": rec.status,
+                        "orchestrator_model": rec.orchestrator_model,
+                        "max_cost_usd": rec.max_cost_usd,
+                    }
+                )
+            except Exception as exc:
+                errors.append({"goal": item.goal[:120], "error": str(exc)})
+        return {
+            "ok": len(started) > 0,
+            "count": len(started),
+            "goals": started,
+            "errors": errors,
+            "message": (
+                f"{len(started)} objectif(s) lancé(s) en parallèle avec leurs propres orchestrateurs."
+                if started
+                else "Aucun objectif n'a pu être lancé."
+            ),
+        }
+
     async def list_goals(self, args: ListGoalsArgs) -> dict[str, Any]:
         goals = self.manager.list_goals(limit=args.limit)
         return {
@@ -1786,12 +1938,21 @@ class GoalToolkit:
             (
                 "start_goal",
                 (
-                    "Reserve uniquement aux projets complexes ou taches longues multi-etapes (ne pas utiliser pour "
-                    "une commande simple, un lancement d'app/GUI ou une verification ponctuelle : preferer delegate_subagent). "
-                    "Lance un objectif autonome complet orchestre jusqu'a verification finale."
+                    "Lance un objectif autonome complet orchestré en arrière-plan jusqu'à vérification finale. "
+                    "Plusieurs start_goal peuvent tourner en parallèle simultanément."
                 ),
                 StartGoalArgs,
                 self.start_goal,
+                RiskLevel.REVERSIBLE_WRITE,
+            ),
+            (
+                "start_goals",
+                (
+                    "Lance 2 à 8 objectifs autonomes indépendants en parallèle, chacun dans son propre orchestrateur "
+                    "en arrière-plan. À utiliser dès qu'une demande comporte plusieurs chantiers ou projets distincts."
+                ),
+                StartGoalsArgs,
+                self.start_goals,
                 RiskLevel.REVERSIBLE_WRITE,
             ),
             (

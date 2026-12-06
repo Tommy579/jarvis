@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AnimatePresence, MotionConfig, motion } from "motion/react";
+import { MotionConfig, motion } from "motion/react";
 import { apiClient } from "./api/client";
 import { CommandPalette, type CommandItem } from "./components/CommandPalette";
 import { HeartbeatIndicator } from "./components/HeartbeatIndicator";
@@ -12,6 +12,7 @@ import { setSchemePreference, useColorScheme } from "./lib/colorScheme";
 import { getAuthToken } from "./lib/authToken";
 import { formatModelLabel } from "./lib/modelLabels";
 import { SLASH_COMMANDS } from "./lib/slashCommands";
+import { prefetchPresetUsageSummaries } from "./lib/usageQuery";
 import {
   extractWakeWord,
   isStopRecordCommand,
@@ -43,6 +44,9 @@ const MemoryOnboardingPage = lazy(() =>
 const NotFoundPage = lazy(() =>
   import("./pages/NotFoundPage").then((m) => ({ default: m.NotFoundPage }))
 );
+const UsagePage = lazy(() =>
+  import("./pages/UsagePage").then((m) => ({ default: m.UsagePage }))
+);
 // three.js ne doit pas entrer dans le bundle initial : la fenetre n'est chargee qu'a l'usage.
 const VisualArtifactWindow = lazy(() =>
   import("./components/VisualArtifactWindow").then((m) => ({
@@ -50,7 +54,7 @@ const VisualArtifactWindow = lazy(() =>
   }))
 );
 
-type AppRoute = "/" | "/conversation" | "/goals" | "/alerts" | "/memory" | "/config" | "/visual" | "/not-found";
+type AppRoute = "/" | "/conversation" | "/goals" | "/alerts" | "/memory" | "/usage" | "/config" | "/visual" | "/not-found";
 
 const VISUAL_CHANNEL_NAME = "jarvis_visual_channel";
 
@@ -98,10 +102,10 @@ const ROUTES: RouteMeta[] = [
   },
   {
     path: "/goals",
-    label: "Objectifs",
+    label: "Agents",
     icon: "target",
-    title: "JARVIS 2.0 | Objectifs autonomes",
-    description: "Supervision en direct des objectifs, sous-agents multi-modèles et watchdog.",
+    title: "JARVIS 2.0 | Agents",
+    description: "Carte en direct des agents, orchestrateurs (Jarvis & Heartbeat), sous-agents et watchdog.",
   },
   {
     path: "/alerts",
@@ -116,6 +120,13 @@ const ROUTES: RouteMeta[] = [
     icon: "memory",
     title: "JARVIS 2.0 | Mémoire",
     description: "Faits, wiki personnel, proches et questionnaire de profil.",
+  },
+  {
+    path: "/usage",
+    label: "Utilisation",
+    icon: "zap",
+    title: "JARVIS 2.0 | Utilisation",
+    description: "Suivi des tokens, coûts et activité par fournisseur et par modèle.",
   },
   {
     path: "/config",
@@ -171,6 +182,7 @@ function resolveRoute(pathname: string): AppRoute {
   const clean = pathname !== "/" && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
   if (clean === "" || clean === "/") return "/";
   if (clean === "/visual") return "/visual";
+  if (clean === "/agents") return "/goals";
   const match = ROUTES.find((r) => r.path === clean);
   return match ? match.path : "/not-found";
 }
@@ -197,6 +209,17 @@ function isEditableTarget(target: EventTarget | null): boolean {
     return true;
   }
   return target.isContentEditable;
+}
+
+function isValidVisualArtifact(v: unknown): v is VisualArtifactPayload {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const obj = v as Record<string, unknown>;
+  return (
+    typeof obj.id === "string" &&
+    obj.id.length > 0 &&
+    Array.isArray(obj.elements) &&
+    Array.isArray(obj.steps)
+  );
 }
 
 export function App() {
@@ -226,13 +249,22 @@ export function App() {
   const artifactViewMode = useJarvisStore((s) => s.artifactViewMode);
   const sphereState = useJarvisStore((s) => s.sphereState);
   const activeModel = useJarvisStore((s) => s.activeModel);
+  const workspace = useJarvisStore((s) => s.workspace);
   const wakeWordEnabled = useJarvisStore((s) => s.wakeWordEnabled);
   const wakeWordThreshold = useJarvisStore((s) => s.wakeWordThreshold);
   const voiceMode = useJarvisStore((s) => s.voiceMode);
   const theme = useJarvisStore((s) => s.theme);
   const sensors = useJarvisStore((s) => s.sensors);
-  const approvals = useJarvisStore((s) => s.approvals);
-  const goals = useJarvisStore((s) => s.goals);
+  const pendingApprovalsCount = useJarvisStore(
+    (s) => s.approvals.filter((a) => a.status === "pending").length
+  );
+  const activeGoalsCount = useJarvisStore((s) =>
+    Object.values(s.goals).filter((g) =>
+      ["planning", "running", "verifying", "waiting_user", "waiting_approval", "paused_budget"].includes(
+        g.status
+      )
+    ).length
+  );
   const lastError = useJarvisStore((s) => s.lastError);
 
   const micSensor = sensors.find((s) => s.sensor === "mic");
@@ -251,6 +283,7 @@ export function App() {
   const setActivity = useJarvisStore((s) => s.setActivity);
   const setQueuedTurns = useJarvisStore((s) => s.setQueuedTurns);
   const setActiveModel = useJarvisStore((s) => s.setActiveModel);
+  const setActiveProvider = useJarvisStore((s) => s.setActiveProvider);
   const setThinkingMode = useJarvisStore((s) => s.setThinkingMode);
   const setMessages = useJarvisStore((s) => s.setMessages);
   const setApprovals = useJarvisStore((s) => s.setApprovals);
@@ -264,12 +297,6 @@ export function App() {
   const interruptSpeech = useJarvisStore((s) => s.interruptSpeech);
   const handleServerEvent = useJarvisStore((s) => s.handleServerEvent);
 
-  const pendingApprovalsCount = approvals.filter((a) => a.status === "pending").length;
-  const activeGoalsCount = Object.values(goals).filter((g) =>
-    ["planning", "running", "verifying", "waiting_user", "waiting_approval", "paused_budget"].includes(
-      g.status
-    )
-  ).length;
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     return window.localStorage.getItem("jarvis_sidebar_collapsed") === "1";
@@ -338,6 +365,9 @@ export function App() {
             if (agentCfg?.model) {
               setActiveModel(agentCfg.model);
             }
+            if (agentCfg?.provider) {
+              setActiveProvider(agentCfg.provider);
+            }
             if (agentCfg?.thinking_mode) {
               setThinkingMode(agentCfg.thinking_mode);
             }
@@ -369,7 +399,7 @@ export function App() {
         }
       }
     },
-    [setActiveModel, setAlerts, setApprovals, setSensors, setThinkingMode]
+    [setActiveModel, setActiveProvider, setAlerts, setApprovals, setSensors, setThinkingMode]
   );
 
   const retrySection = useCallback(
@@ -435,6 +465,7 @@ export function App() {
       }
     };
 
+    let micRestartTimer: number | null = null;
     const goalRefreshTimers = new Map<string, number>();
     const scheduleGoalRefresh = (goalId: string) => {
       if (!goalId || isVisualRoute) return;
@@ -548,8 +579,10 @@ export function App() {
                 audioEngine.speakText(remainder, apiClient.speakVoice);
               }
             } else if (!fullText && micActiveRef.current) {
-              setTimeout(() => {
-                if (micActiveRef.current) {
+              if (micRestartTimer !== null) window.clearTimeout(micRestartTimer);
+              micRestartTimer = window.setTimeout(() => {
+                micRestartTimer = null;
+                if (active && micActiveRef.current) {
                   startMicListeningRef.current();
                 }
               }, 500);
@@ -592,6 +625,10 @@ export function App() {
     return () => {
       active = false;
       bootstrapActiveRef.current = false;
+      if (micRestartTimer !== null) {
+        window.clearTimeout(micRestartTimer);
+        micRestartTimer = null;
+      }
       for (const timer of goalRefreshTimers.values()) {
         window.clearTimeout(timer);
       }
@@ -641,7 +678,9 @@ export function App() {
             audioEngine.stopPlayback();
           }
           const st = useJarvisStore.getState();
-          if (typeof msg.stepIndex === "number") st.setArtifactStepIndex(msg.stepIndex);
+          if (typeof msg.stepIndex === "number" && Number.isInteger(msg.stepIndex) && msg.stepIndex >= 0) {
+            st.setArtifactStepIndex(msg.stepIndex);
+          }
           if (typeof msg.playing === "boolean") st.setArtifactPlaying(msg.playing);
           if (msg.viewMode === "2d" || msg.viewMode === "3d") st.setArtifactViewMode(msg.viewMode);
         } else if (msg.type === "artifact:user_closed") {
@@ -656,21 +695,25 @@ export function App() {
       }
 
       if (msg.type === "artifact:open") {
+        if (!isValidVisualArtifact(msg.artifact)) return;
         setMainSynced(true);
         closedByRemoteRef.current = false;
         handleServerEvent({ type: "visual.artifact", payload: msg.artifact });
       } else if (msg.type === "artifact:sync") {
         setMainSynced(true);
         const st = useJarvisStore.getState();
+        if (msg.artifact !== null && !isValidVisualArtifact(msg.artifact)) return;
         if (msg.artifact && st.activeArtifact?.id !== msg.artifact.id) {
           st.setActiveArtifact(msg.artifact);
         } else if (!msg.artifact && st.activeArtifact) {
           st.closeArtifact();
         }
         if (msg.artifact) {
-          st.setArtifactStepIndex(msg.stepIndex);
-          st.setArtifactPlaying(msg.playing);
-          st.setArtifactViewMode(msg.viewMode);
+          if (typeof msg.stepIndex === "number" && Number.isInteger(msg.stepIndex) && msg.stepIndex >= 0) {
+            st.setArtifactStepIndex(msg.stepIndex);
+          }
+          if (typeof msg.playing === "boolean") st.setArtifactPlaying(msg.playing);
+          if (msg.viewMode === "2d" || msg.viewMode === "3d") st.setArtifactViewMode(msg.viewMode);
         }
       } else if (msg.type === "artifact:close") {
         closedByRemoteRef.current = true;
@@ -684,8 +727,8 @@ export function App() {
       try {
         const raw = window.localStorage.getItem("jarvis_active_artifact");
         if (raw && !useJarvisStore.getState().activeArtifact) {
-          const parsed = JSON.parse(raw) as VisualArtifactPayload;
-          if (parsed && parsed.id) {
+          const parsed: unknown = JSON.parse(raw);
+          if (isValidVisualArtifact(parsed)) {
             useJarvisStore.getState().setActiveArtifact(parsed);
           }
         }
@@ -770,18 +813,24 @@ export function App() {
   }, [activeArtifact, artifactPlaying, artifactStepIndex, audioEngine, isVisualRoute]);
 
   const handleSelectModel = useCallback(
-    (model: string) => {
+    (model: string, provider?: string) => {
       setActiveModel(model);
+      if (provider) {
+        setActiveProvider(provider);
+      }
       wsClientRef.current?.send({
         type: "settings.model",
-        payload: { role: "agent", model, thinking_mode: null },
+        payload: { role: "agent", model, provider: provider ?? null, thinking_mode: null },
       });
       apiClient
-        .updateRoleModel("agent", model)
-        .then(() => queryClient.invalidateQueries({ queryKey: ["models"] }))
+        .updateRoleModel("agent", model, undefined, undefined, provider)
+        .then((updated) => {
+          setActiveProvider(updated.provider);
+          return queryClient.invalidateQueries({ queryKey: ["models"] });
+        })
         .catch(() => undefined);
     },
-    [queryClient, setActiveModel]
+    [queryClient, setActiveModel, setActiveProvider]
   );
 
   const handleSelectThinking = useCallback(
@@ -815,8 +864,57 @@ export function App() {
 
         if (cleanCmd === "/clear" || cleanCmd === "/new") {
           store.clearMessagesLocal();
+          void queryClient.invalidateQueries({ queryKey: ["messages"] });
           apiClient.clearMessages().catch(() => undefined);
-          toast.ok("Nouvelle conversation démarrée.");
+          toast.ok("Nouvelle conversation démarrée (contexte vidé).");
+          return;
+        }
+
+        if (cleanCmd === "/context" || cleanCmd === "/ctx") {
+          try {
+            const info = await apiClient.getContextBreakdown();
+            const rows = info.sections
+              .map((sec) => {
+                const pct =
+                  info.total_tokens > 0
+                    ? `${((sec.tokens / info.total_tokens) * 100).toFixed(1)}%`
+                    : "0.0%";
+                return `| ${sec.label} | ${sec.tokens.toLocaleString("fr-FR")} | ${pct} | ${sec.items} |`;
+              })
+              .join("\n");
+            const lastInLine =
+              info.last_prompt_tokens > 0
+                ? ` · Dernier appel : **${info.last_prompt_tokens.toLocaleString("fr-FR")}** tokens_in`
+                : "";
+            store.appendSystemMessage(
+              `### Répartition du contexte\n\n` +
+                `Modèle : \`${info.model}\` (\`${info.thinking_mode}\`) · ` +
+                `Total estimé : **${info.total_tokens.toLocaleString("fr-FR")}** / ${info.context_window.toLocaleString("fr-FR")} jetons (**${info.usage_pct}%**) · ` +
+                `Historique RAM : **${info.history_count}** msg (budget ${info.history_budget.toLocaleString("fr-FR")})${lastInLine}\n\n` +
+                `| Section | Jetons | Part | Éléments |\n` +
+                `| --- | ---: | ---: | ---: |\n` +
+                rows
+            );
+          } catch {
+            store.appendSystemMessage("Impossible de récupérer la répartition du contexte.");
+          }
+          return;
+        }
+
+        if (cleanCmd === "/compact") {
+          try {
+            const res = await apiClient.compactContext();
+            const summaryPart = res.summary ? `\n\n${res.summary}` : "";
+            store.appendSystemMessage(
+              `### Contexte compacté\n\n` +
+                `${res.messages_before} → **${res.messages_after}** messages · ` +
+                `${res.tokens_before.toLocaleString("fr-FR")} → **${res.tokens_after.toLocaleString("fr-FR")}** jetons ` +
+                `(**-${res.tokens_saved.toLocaleString("fr-FR")}** jetons)${summaryPart}`
+            );
+            toast.ok(`Contexte compacté (-${res.tokens_saved.toLocaleString("fr-FR")} jetons).`);
+          } catch {
+            store.appendSystemMessage("Impossible de compacter le contexte.");
+          }
           return;
         }
 
@@ -1299,6 +1397,7 @@ export function App() {
   useEffect(() => {
     let active = true;
     const refresh = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       apiClient
         .getActivity()
         .then((a) => {
@@ -1306,11 +1405,16 @@ export function App() {
         })
         .catch(() => undefined);
     };
+    const onVis = () => {
+      if (!document.hidden) refresh();
+    };
     refresh();
     const timer = window.setInterval(refresh, 4000);
+    document.addEventListener("visibilitychange", onVis);
     return () => {
       active = false;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVis);
     };
   }, [setActivity]);
 
@@ -1523,6 +1627,35 @@ export function App() {
     );
   }
 
+  const prefetchRoute = useCallback(
+    (path: AppRoute) => {
+      switch (path) {
+        case "/conversation":
+          void import("./pages/ConversationPage");
+          break;
+        case "/goals":
+          void import("./pages/GoalsPage");
+          break;
+        case "/alerts":
+          void import("./pages/AlertsApprovalsPage");
+          break;
+        case "/memory":
+          void import("./pages/MemoryOnboardingPage");
+          break;
+        case "/usage":
+          void import("./pages/UsagePage");
+          prefetchPresetUsageSummaries(queryClient);
+          break;
+        case "/config":
+          void import("./pages/ConfigPage");
+          break;
+        default:
+          break;
+      }
+    },
+    [queryClient]
+  );
+
   return (
     <MotionConfig reducedMotion="user">
       <div
@@ -1544,9 +1677,10 @@ export function App() {
               <button
                 type="button"
                 className="icon-btn icon-btn--sm sidebar__toggle"
-                aria-label="Fermer le panneau de gauche"
-                title="Fermer le panneau de gauche"
-                onClick={() => toggleSidebar(true)}
+                aria-label={sidebarCollapsed ? "Ouvrir le panneau de gauche" : "Fermer le panneau de gauche"}
+                title={sidebarCollapsed ? "Ouvrir le panneau de gauche" : "Fermer le panneau de gauche"}
+                aria-expanded={!sidebarCollapsed}
+                onClick={() => toggleSidebar(!sidebarCollapsed)}
               >
                 <Icon name="panelLeft" size={16} />
               </button>
@@ -1560,7 +1694,13 @@ export function App() {
             />
           </div>
 
-          <button type="button" className="sidebar__search" onClick={() => setPaletteOpen(true)}>
+          <button
+            type="button"
+            className="sidebar__search"
+            aria-label="Rechercher, aller à…"
+            title="Rechercher, aller à… (Ctrl K)"
+            onClick={() => setPaletteOpen(true)}
+          >
             <Icon name="search" size={16} />
             <span>Rechercher, aller à…</span>
             <span className="kbd">Ctrl K</span>
@@ -1575,7 +1715,10 @@ export function App() {
                   type="button"
                   className="nav__item"
                   aria-current={isCurrent ? "page" : undefined}
+                  title={sidebarCollapsed ? item.label : undefined}
                   onClick={() => navigate(item.path)}
+                  onMouseEnter={() => prefetchRoute(item.path)}
+                  onFocus={() => prefetchRoute(item.path)}
                 >
                   <Icon name={item.icon} size={20} />
                   <span className="nav__label">{item.label}</span>
@@ -1607,6 +1750,9 @@ export function App() {
               <span className="sidebar__model-label">Modèle actif</span>
               <span className="sidebar__model-value">{formatModelLabel(activeModel)}</span>
             </div>
+            <p className="sidebar__workspace" title={workspace || "Aucun workspace actif"}>
+              Workspace : {workspace || "aucun"}
+            </p>
             <p className="sidebar__privacy">
               Données locales dans ~/jarvis-data. Aucune clé API exposée.
             </p>
@@ -1614,17 +1760,6 @@ export function App() {
         </aside>
 
         <main className="main" id="main-content" tabIndex={-1}>
-          {sidebarCollapsed && (
-            <button
-              type="button"
-              className="icon-btn sidebar__reopen"
-              aria-label="Ouvrir le panneau de gauche"
-              title="Ouvrir le panneau de gauche"
-              onClick={() => toggleSidebar(false)}
-            >
-              <Icon name="panelLeft" size={18} />
-            </button>
-          )}
           {(lastError || visibleSectionErrors.length > 0) && (
             <div className="app__banners" style={{ maxWidth: 1080, margin: "0 auto 16px" }}>
               {lastError && (
@@ -1646,53 +1781,51 @@ export function App() {
             </div>
           )}
 
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={route}
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+          <motion.div
+            key={route}
+            initial={{ opacity: 0, y: 3 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.1, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <Suspense
+              fallback={
+                <section className="page">
+                  <div className="card">
+                    <Skeleton lines={5} />
+                  </div>
+                </section>
+              }
             >
-              <Suspense
-                fallback={
-                  <section className="page">
-                    <div className="card">
-                      <Skeleton lines={5} />
-                    </div>
-                  </section>
-                }
-              >
-                {route === "/" && (
-                  <HomePage
-                    audioEngine={audioEngine}
-                    onSendText={handleSendText}
-                    onToggleSensor={handleToggleSensor}
-                    onSelectModel={handleSelectModel}
-                    onSelectThinking={handleSelectThinking}
-                    onInterrupt={handleInterrupt}
-                    onOpenGoals={() => navigate("/goals")}
-                  />
-                )}
-                {route === "/conversation" && (
-                  <ConversationPage
-                    onSendText={handleSendText}
-                    onOpenGoals={() => navigate("/goals")}
-                  />
-                )}
-                {route === "/goals" && <GoalsPage />}
-                {route === "/alerts" && (
-                  <AlertsApprovalsPage
-                    onApproveAction={handleApproveAction}
-                    onAckAlert={handleAckAlert}
-                  />
-                )}
-                {route === "/memory" && <MemoryOnboardingPage />}
-                {route === "/config" && <ConfigPage onOpenGoals={() => navigate("/goals")} />}
-                {route === "/not-found" && <NotFoundPage onGoHome={() => navigate("/")} />}
-              </Suspense>
-            </motion.div>
-          </AnimatePresence>
+              {route === "/" && (
+                <HomePage
+                  audioEngine={audioEngine}
+                  onSendText={handleSendText}
+                  onToggleSensor={handleToggleSensor}
+                  onSelectModel={handleSelectModel}
+                  onSelectThinking={handleSelectThinking}
+                  onInterrupt={handleInterrupt}
+                  onOpenGoals={() => navigate("/goals")}
+                />
+              )}
+              {route === "/conversation" && (
+                <ConversationPage
+                  onSendText={handleSendText}
+                  onOpenGoals={() => navigate("/goals")}
+                />
+              )}
+              {route === "/goals" && <GoalsPage />}
+              {route === "/alerts" && (
+                <AlertsApprovalsPage
+                  onApproveAction={handleApproveAction}
+                  onAckAlert={handleAckAlert}
+                />
+              )}
+              {route === "/memory" && <MemoryOnboardingPage />}
+              {route === "/usage" && <UsagePage />}
+              {route === "/config" && <ConfigPage onOpenGoals={() => navigate("/goals")} />}
+              {route === "/not-found" && <NotFoundPage onGoHome={() => navigate("/")} />}
+            </Suspense>
+          </motion.div>
         </main>
 
         <CommandPalette

@@ -26,6 +26,15 @@ from ..security import wrap_untrusted_content
 from .presence import PresenceDetector, PresenceSnapshot
 
 
+BRIEFING_EVENT_TYPES: frozenset[str] = frozenset(
+    {
+        "routine.morning_briefing",
+        "routine.evening_review",
+        "heartbeat.daily_briefing",
+    }
+)
+
+
 @dataclass
 class AttentionDecision:
     urgency: UrgencyLevel
@@ -223,6 +232,23 @@ class AttentionEngine:
                 return UrgencyLevel.INFO, "Cycle TraderBot ignore (marche ferme)"
             return UrgencyLevel.NORMAL, "Cycle TraderBot termine"
 
+        if event.event_type in (
+            "heartbeat.down",
+            "heartbeat.service_unhealthy",
+            "heartbeat.worker_stalled",
+        ):
+            return UrgencyLevel.URGENT, "Incident critique sur le SaaS Heartbeat"
+
+        if event.event_type in ("heartbeat.outbox_failed", "heartbeat.billing_alert"):
+            return UrgencyLevel.IMPORTANT, "Alerte ops ou billing sur le SaaS Heartbeat"
+
+        if event.event_type in (
+            "heartbeat.recovery",
+            "heartbeat.digest",
+            "heartbeat.daily_briefing",
+        ):
+            return UrgencyLevel.NORMAL, "Mise a jour du SaaS Heartbeat"
+
         if event.event_type == "probe.failed":
             failures = int(event.payload.get("consecutive_failures", 1))
             if failures >= 3:
@@ -370,8 +396,21 @@ class AttentionEngine:
                 )
                 msg = best_order.message_template.replace("{summary}", summary)
                 event.urgency = urgency
+                try:
+                    raw_ch = json.loads(best_order.channels_json or "[]")
+                    order_channels = [str(c) for c in raw_ch] if isinstance(raw_ch, list) else []
+                except Exception:
+                    order_channels = []
+                if not order_channels and "telegram" in (best_order.note or "").lower():
+                    order_channels = ["telegram"]
                 return self._dispatch_decision(
-                    urgency, msg, reason, dedup_key, current_hour=current_hour, event=event
+                    urgency,
+                    msg,
+                    reason,
+                    dedup_key,
+                    current_hour=current_hour,
+                    event=event,
+                    forced_channels=order_channels or None,
                 )
 
         urgency, reason = self.evaluate_deterministic_rule(event)
@@ -393,6 +432,7 @@ class AttentionEngine:
         dedup_key: str,
         current_hour: int = 14,
         event: SystemEvent | None = None,
+        forced_channels: list[str] | None = None,
     ) -> AttentionDecision:
         self._sync_presence_from_policy(self.current_policy)
         snap = self.presence.snapshot(current_hour=current_hour)
@@ -403,6 +443,13 @@ class AttentionEngine:
             message=message,
             dedup_key=dedup_key,
         )
+        if forced_channels:
+            decision.deferred_to_digest = False
+            merged = list(decision.channels)
+            for ch in forced_channels:
+                if ch and ch not in merged:
+                    merged.append(ch)
+            decision.channels = merged
         if decision.deferred_to_digest and event is not None:
             self.digest_queue.append(event)
             return decision
@@ -410,6 +457,14 @@ class AttentionEngine:
         if not decision.channels and not decision.deferred_to_digest:
             # Politique désactivée ou canaux vides
             return decision
+
+        if (
+            event is not None
+            and event.event_type in BRIEFING_EVENT_TYPES
+            and "telegram" not in decision.channels
+            and "telegram_silent" not in decision.channels
+        ):
+            decision.channels = [*decision.channels, "telegram_silent"]
 
         notif = NotificationRecord(
             channel=",".join(decision.channels),

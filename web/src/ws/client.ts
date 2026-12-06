@@ -64,11 +64,24 @@ export class JarvisWsClient {
     socket.onmessage = (msg) => {
       if (this.ws !== socket) return;
       try {
-        const parsed = JSON.parse(String(msg.data)) as ServerWsEvent;
-        if (parsed.type === "tts.chunk") {
-          this.onTtsChunk?.(parsed.payload.audio, parsed.payload.seq, parsed.payload.is_last);
+        const parsed: unknown = JSON.parse(String(msg.data));
+        if (
+          !parsed ||
+          typeof parsed !== "object" ||
+          Array.isArray(parsed) ||
+          typeof (parsed as { type?: unknown }).type !== "string" ||
+          !("payload" in parsed)
+        ) {
+          return;
         }
-        this.onEvent(parsed);
+        const event = parsed as ServerWsEvent;
+        if (event.type === "tts.chunk") {
+          const p = event.payload as { audio?: unknown; seq?: unknown; is_last?: unknown };
+          if (p && typeof p === "object" && typeof p.audio === "string") {
+            this.onTtsChunk?.(p.audio, Number(p.seq) || 0, Boolean(p.is_last));
+          }
+        }
+        this.onEvent(event);
       } catch {
         // Ignorer une trame malformee sans interrompre la session
       }

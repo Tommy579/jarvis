@@ -18,6 +18,46 @@ const KNOWN_MODEL_LABELS: Record<string, string> = {
   "nemotron-3-ultra:cloud": "Nemotron 3 Ultra",
 };
 
+export type LlmProviderId = "gemini" | "openrouter" | "ollama";
+
+export const LLM_PROVIDER_OPTIONS: ReadonlyArray<{ value: LlmProviderId; label: string }> = [
+  { value: "gemini", label: "Vertex AI / Gemini" },
+  { value: "openrouter", label: "OpenRouter" },
+  { value: "ollama", label: "Ollama" },
+];
+
+export const MODELS_BY_PROVIDER: Record<string, string[]> = {
+  gemini: [
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-4-argon",
+    "gemini-4-carbon",
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.1-pro-preview",
+  ],
+  openrouter: [
+    "deepseek/deepseek-v4.1-flash-1017",
+    "z-ai/glm-5.3",
+    "minimax/minimax-m3",
+    "moonshotai/kimi-k3",
+  ],
+  ollama: [
+    "qwen3.5:2b",
+    "qwen3.5:0.8b",
+    "gemma4:31b-cloud",
+    "nemotron-3-ultra:cloud",
+    "minimax-m3:cloud",
+  ],
+};
+
+export function inferModelProvider(modelId: string): LlmProviderId {
+  const m = (modelId || "").trim();
+  if (m.includes("/") && !m.startsWith("models/")) return "openrouter";
+  if (m.includes(":")) return "ollama";
+  return "gemini";
+}
+
 export function formatModelLabel(modelId: string): string {
   const trimmed = (modelId || "").trim();
   if (!trimmed) return "";

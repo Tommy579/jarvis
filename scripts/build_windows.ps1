@@ -103,6 +103,9 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller a echoue." }
 # 5/6 Assemblage du livrable (config, interface, modele .env, binaire Rust, icones)
 Write-Host "[5/6] Assemblage du dossier JARVIS..." -ForegroundColor Cyan
 Copy-Item (Join-Path $RootDir "config") -Destination $DistDir -Recurse -Force
+if (Test-Path (Join-Path $RootDir "skills")) {
+    Copy-Item (Join-Path $RootDir "skills") -Destination $DistDir -Recurse -Force
+}
 New-Item -ItemType Directory -Path (Join-Path $DistDir "web") -Force | Out-Null
 Copy-Item (Join-Path $RootDir "web\dist") -Destination (Join-Path $DistDir "web\dist") -Recurse -Force
 Copy-Item (Join-Path $RootDir ".env.example") -Destination (Join-Path $DistDir ".env.example") -Force

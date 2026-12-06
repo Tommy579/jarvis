@@ -50,6 +50,12 @@ MICROSOFT_OAUTH_SCOPES = (
     "Calendars.ReadWrite",
 )
 
+TIKTOK_OAUTH_SCOPES = (
+    "user.info.basic",
+    "video.upload",
+    "video.publish",
+)
+
 
 def default_oauth_redirect_uri(provider: str) -> str:
     host = os.environ.get("JARVIS_HOST", "127.0.0.1").strip() or "127.0.0.1"
@@ -58,6 +64,13 @@ def default_oauth_redirect_uri(provider: str) -> str:
         host = "127.0.0.1"
     port = os.environ.get("JARVIS_PORT", "8765").strip() or "8765"
     return f"http://{host}:{port}/api/oauth/{provider}/callback"
+
+
+def tiktok_oauth_redirect_uri() -> str:
+    override = os.environ.get("TIKTOK_REDIRECT_URI", "").strip()
+    if override.startswith(("http://", "https://")):
+        return override
+    return default_oauth_redirect_uri("tiktok")
 
 
 def build_google_playground_url() -> str:
@@ -116,6 +129,26 @@ def build_microsoft_oauth_authorize_url(
     return f"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?{urlencode(params)}"
 
 
+def build_tiktok_oauth_authorize_url(
+    client_key: str,
+    redirect_uri: str,
+    state: str | None = None,
+    code_challenge: str | None = None,
+) -> str:
+    params: dict[str, str] = {
+        "client_key": client_key,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": ",".join(TIKTOK_OAUTH_SCOPES),
+    }
+    if state:
+        params["state"] = state
+    if code_challenge:
+        params["code_challenge"] = code_challenge
+        params["code_challenge_method"] = "S256"
+    return f"https://www.tiktok.com/v2/auth/authorize/?{urlencode(params)}"
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -141,6 +174,13 @@ _OAUTH_REFRESH_CONFIG: dict[str, tuple[str, str, str, str, str]] = {
         "SPOTIFY_CLIENT_SECRET",
         "SPOTIFY_ACCESS_TOKEN",
         "SPOTIFY_REFRESH_TOKEN",
+    ),
+    "tiktok": (
+        "https://open.tiktokapis.com/v2/oauth/token/",
+        "TIKTOK_CLIENT_KEY",
+        "TIKTOK_CLIENT_SECRET",
+        "TIKTOK_ACCESS_TOKEN",
+        "TIKTOK_REFRESH_TOKEN",
     ),
 }
 
@@ -201,15 +241,26 @@ async def refresh_oauth_access_token(
         if not (client_id and client_secret and refresh_token):
             return None
 
+        token_data: dict[str, str] = {
+            "client_secret": client_secret,
+            "refresh_token": refresh_token,
+            "grant_type": "refresh_token",
+        }
+        if provider == "tiktok":
+            token_data["client_key"] = client_id
+            req_headers = {
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cache-Control": "no-cache",
+            }
+        else:
+            token_data["client_id"] = client_id
+            req_headers = {}
+
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
                 token_url,
-                data={
-                    "client_id": client_id,
-                    "client_secret": client_secret,
-                    "refresh_token": refresh_token,
-                    "grant_type": "refresh_token",
-                },
+                data=token_data,
+                headers=req_headers or None,
             )
         if resp.status_code >= 400:
             return None

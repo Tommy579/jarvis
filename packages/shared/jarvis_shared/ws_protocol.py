@@ -59,6 +59,7 @@ class AlertAckEvent(BaseModel):
 class SettingsModelPayload(BaseModel):
     role: str
     model: str
+    provider: str | None = None
     thinking_mode: Literal["auto", "off", "low", "medium", "high"] | None = None
 
 

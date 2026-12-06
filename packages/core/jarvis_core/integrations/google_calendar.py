@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..memory.schema import MemoryDatabase
@@ -31,7 +31,7 @@ class GoogleCalendarIntegration(GoogleOAuthIntegration):
         if not self.access_token:
             return {"ok": False, "error": "Jeton OAuth Google Calendar manquant."}
 
-        events = await self.list_upcoming_events(max_results=10)
+        events = await self.list_upcoming_events(max_results=25, days_ahead=7)
         for ev in events:
             summary = ev.get("summary", "Evenement sans titre")
             start = ev.get("start", {}).get("dateTime") or ev.get("start", {}).get("date", "")
@@ -48,19 +48,24 @@ class GoogleCalendarIntegration(GoogleOAuthIntegration):
         self.mark_synced()
         return {"ok": True, "synced_events": len(events)}
 
-    async def list_upcoming_events(self, max_results: int = 10) -> list[dict[str, Any]]:
+    async def list_upcoming_events(
+        self, max_results: int = 10, days_ahead: int | None = None
+    ) -> list[dict[str, Any]]:
         if not self.access_token:
             return []
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc)
+        params: dict[str, Any] = {
+            "maxResults": max_results,
+            "singleEvents": "true",
+            "orderBy": "startTime",
+            "timeMin": now.isoformat(),
+        }
+        if days_ahead is not None:
+            params["timeMax"] = (now + timedelta(days=days_ahead)).isoformat()
         resp = await self._oauth_request(
             "GET",
             "https://www.googleapis.com/calendar/v3/calendars/primary/events",
-            params={
-                "maxResults": max_results,
-                "singleEvents": "true",
-                "orderBy": "startTime",
-                "timeMin": now_iso,
-            },
+            params=params,
         )
         return resp.json().get("items", [])
 

@@ -1,5 +1,5 @@
 defaults:
-  provider: openrouter
+  provider: gemini
   daily_budget_usd: 10.0
 
 # Latence : tours simples (question courte, aucun outil) routes vers le modele le plus rapide.
@@ -12,37 +12,42 @@ latency:
 autonomous_pool:
   - gemini-4-neon
   - gemini-4-carbon
+  - gemini-4-argon
+  - gemini-4-hydrogen
+  - gemini-3.5-flash-lite
   - deepseek/deepseek-v4.1-flash-1017
   - minimax/minimax-m3
   - z-ai/glm-5.3
   - moonshotai/kimi-k3
-  - gemini-4-argon
-  - gemini-4-hydrogen
   - qwen3.5:2b
 
 roles:
   agent:
-    model: deepseek/deepseek-v4.1-flash-1017
-    provider: openrouter
+    model: gemini-4-hydrogen
+    provider: gemini
     thinking_mode: auto
     fallback:
-      - z-ai/glm-5.3
-      - minimax/minimax-m3
-      - moonshotai/kimi-k3
       - gemini-4-argon
       - gemini-3.5-flash-lite
+  browser:
+    model: gemini-4-hydrogen
+    provider: gemini
+    thinking_mode: medium
+    fallback:
+      - gemini-4-argon
+      - gemini-4-carbon
   orchestrator:
     model: gemini-4-argon
     provider: gemini
-    thinking_mode: auto
+    thinking_mode: low
     fallback:
-      - deepseek/deepseek-v4.1-flash-1017
-      - z-ai/glm-5.3
       - gemini-4-hydrogen
+      - deepseek/deepseek-v4.1-flash-1017
+      - gemini-4-carbon
   hocs:
     model: gemini-4-neon
     provider: gemini
-    thinking_mode: auto
+    thinking_mode: low
     fallback:
       - gemini-4-argon
       - deepseek/deepseek-v4.1-flash-1017
@@ -52,22 +57,25 @@ roles:
     thinking_mode: auto
     fallback:
       - gemini-4-argon
+      - gemini-3.5-flash-lite
   vision:
     model: gemini-4-carbon
     provider: gemini
     thinking_mode: auto
     fallback:
       - gemini-4-argon
+      - gemini-4-hydrogen
   memory:
-    model: deepseek/deepseek-v4.1-flash-1017
-    provider: openrouter
+    model: gemini-4-hydrogen
+    provider: gemini
     thinking_mode: auto
     fallback:
       - gemini-3.5-flash-lite
+      - gemini-4-carbon
   deep:
     model: gemini-4-hydrogen
     provider: gemini
     thinking_mode: auto
     fallback:
       - gemini-4-argon
-      - deepseek/deepseek-v4.1-flash-1017
+      - gemini-4-neon

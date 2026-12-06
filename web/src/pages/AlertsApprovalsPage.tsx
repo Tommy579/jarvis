@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
 import { Icon } from "../components/Icon";
@@ -51,11 +51,20 @@ export function AlertsApprovalsPage({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [alertFilter, setAlertFilter] = useState<AlertFilter>("all");
 
-  const filteredAlerts = alerts.filter((a) => {
-    if (alertFilter === "urgent") return a.urgency >= 3;
-    if (alertFilter === "unacked") return a.status === "sent";
-    return true;
-  });
+  const filteredAlerts = useMemo(
+    () =>
+      alerts.filter((a) => {
+        if (alertFilter === "urgent") return a.urgency >= 3;
+        if (alertFilter === "unacked") return a.status === "sent";
+        return true;
+      }),
+    [alerts, alertFilter]
+  );
+  const pendingCount = useMemo(
+    () => approvals.filter((a) => a.status === "pending").length,
+    [approvals]
+  );
+  const hasPendingApprovals = pendingCount > 0;
 
   const approvalsQuery = useQuery({
     queryKey: ["approvals"],
@@ -78,9 +87,11 @@ export function AlertsApprovalsPage({
   }, [alertsQuery.data, mergeAlerts]);
 
   useEffect(() => {
+    if (!hasPendingApprovals) return;
+    setNowMs(Date.now());
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [hasPendingApprovals]);
 
   const handleDecision = async (id: string, approved: boolean) => {
     await onApproveAction(id, approved);
@@ -128,9 +139,7 @@ export function AlertsApprovalsPage({
         <div className="card card--flush">
           <div className="card__head">
             <h2 className="card__title">Approbations (niveaux 2 et 3)</h2>
-            <span className="badge mono">
-              {approvals.filter((a) => a.status === "pending").length} en attente
-            </span>
+            <span className="badge mono">{pendingCount} en attente</span>
           </div>
 
           <QueryErrorBanner

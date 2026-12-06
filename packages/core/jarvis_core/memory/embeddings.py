@@ -1,10 +1,28 @@
-"""Moteur d'embeddings (fastembed local multilingual-e5-small / bge-m3 ou repli n-gram deterministe)."""
+"""Moteur d'embeddings (fastembed local multilingue ou repli n-gram deterministe)."""
 
 from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
+from typing import Any
+
+DEFAULT_FASTEMBED_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+_FASTEMBED_CACHE: dict[str, Any] = {}
+
+
+def _should_enable_fastembed(explicit: bool | None) -> bool:
+    if explicit is not None:
+        return explicit
+    backend = os.environ.get("JARVIS_EMBEDDINGS_BACKEND", "").strip().lower()
+    if backend in ("ngram", "deterministic", "off", "false", "0"):
+        return False
+    if backend in ("fastembed", "on", "true", "1"):
+        return True
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    return True
 
 
 class EmbeddingEngine:
@@ -12,20 +30,28 @@ class EmbeddingEngine:
 
     def __init__(
         self,
-        model_name: str = "intfloat/multilingual-e5-small",
+        model_name: str = DEFAULT_FASTEMBED_MODEL,
         dim: int = 128,
-        use_fastembed: bool = False,
+        use_fastembed: bool | None = None,
     ):
         self.model_name = model_name
         self.dim = dim
         self._fastembed_model = None
-        if use_fastembed:
+        if _should_enable_fastembed(use_fastembed):
             try:
-                from fastembed import TextEmbedding  # type: ignore
+                cached = _FASTEMBED_CACHE.get(model_name)
+                if cached is None:
+                    from fastembed import TextEmbedding  # type: ignore
 
-                self._fastembed_model = TextEmbedding(model_name=model_name)
+                    cached = TextEmbedding(model_name=model_name)
+                    _FASTEMBED_CACHE[model_name] = cached
+                self._fastembed_model = cached
             except Exception:
                 self._fastembed_model = None
+
+    @property
+    def using_fastembed(self) -> bool:
+        return self._fastembed_model is not None
 
     def embed(self, text: str) -> list[float]:
         if self._fastembed_model is not None:

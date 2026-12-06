@@ -1,17 +1,25 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiClient, type DoctorReport } from "../api/client";
+import {
+  apiClient,
+  type DoctorReport,
+  type ModelProvidersResponse,
+  type SubagentModelsResponse,
+} from "../api/client";
 import { Icon } from "../components/Icon";
 import { VoiceProfilesCard } from "../components/VoiceProfilesCard";
 import { QueryErrorBanner } from "../components/QueryErrorBanner";
 import { PageHeader, Segmented } from "../components/ui";
 import { setSchemePreference, useColorScheme, type SchemePreference } from "../lib/colorScheme";
+import { formatModelLabel, LLM_PROVIDER_OPTIONS, MODELS_BY_PROVIDER } from "../lib/modelLabels";
+import { isSafeHttpUrl, sanitizeUrlParamText } from "../lib/safeUrl";
 import { useJarvisStore, type JarvisTheme, type ThinkingMode } from "../store/useJarvisStore";
 import { errorMessage, toast } from "../store/useToastStore";
 import type { RoleModelConfig } from "../types/generated";
 
 const ROLE_LABELS: Record<string, string> = {
   agent: "Agent principal",
+  browser: "Navigateur (Browser)",
   orchestrator: "Orchestrateur",
   hocs: "HOCS (Head of Common Sense)",
   triage: "Triage",
@@ -32,7 +40,7 @@ type ConfigTab = "appearance" | "models" | "autonomy" | "integrations" | "alerts
 
 const CONFIG_TABS: { value: ConfigTab; label: string }[] = [
   { value: "appearance", label: "Apparence & Système" },
-  { value: "models", label: "Modèles & Coûts" },
+  { value: "models", label: "Modèles" },
   { value: "autonomy", label: "Autonomie" },
   { value: "integrations", label: "Intégrations" },
   { value: "alerts", label: "Alertes, Voix & Capteurs" },
@@ -51,16 +59,6 @@ const HASH_TO_TAB: Record<string, ConfigTab> = {
   "#capteurs": "alerts",
 };
 
-function isSafeHttpUrl(raw: string | null | undefined): boolean {
-  if (!raw) return false;
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
 interface ConfigPageProps {
   onOpenGoals?: () => void;
 }
@@ -76,6 +74,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
   const theme = useJarvisStore((s) => s.theme);
   const setTheme = useJarvisStore((s) => s.setTheme);
   const setActiveModel = useJarvisStore((s) => s.setActiveModel);
+  const setActiveProvider = useJarvisStore((s) => s.setActiveProvider);
   const setThinkingMode = useJarvisStore((s) => s.setThinkingMode);
   const setSensors = useJarvisStore((s) => s.setSensors);
   const wakeWordEnabled = useJarvisStore((s) => s.wakeWordEnabled);
@@ -90,7 +89,6 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
   const [newBlacklistApp, setNewBlacklistApp] = useState("");
   const [allowedDomainsDraft, setAllowedDomainsDraft] = useState("");
   const [domainsInit, setDomainsInit] = useState(false);
-  const [runningEvals, setRunningEvals] = useState(false);
   const [editingIntId, setEditingIntId] = useState<string | null>(null);
   const [cfgToken, setCfgToken] = useState("");
   const [cfgUrl, setCfgUrl] = useState("");
@@ -104,11 +102,11 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
     const oauthStatus = params.get("oauth");
     if (!oauthStatus) return;
     if (oauthStatus === "success") {
-      const provider = params.get("provider") || "OAuth";
+      const provider = sanitizeUrlParamText(params.get("provider"), "OAuth");
       toast.ok(`Connexion ${provider} réussie.`);
       void qc.invalidateQueries({ queryKey: ["integrations"] });
     } else if (oauthStatus === "error") {
-      const reason = params.get("reason") || "autorisation refusée";
+      const reason = sanitizeUrlParamText(params.get("reason"), "autorisation refusée");
       toast.error(`Échec OAuth : ${reason}`);
     }
     window.history.replaceState({}, "", window.location.pathname + window.location.hash);
@@ -119,28 +117,18 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
     queryFn: apiClient.getModels,
     enabled: activeTab === "models",
   });
-  const usageQuery = useQuery({
-    queryKey: ["usage"],
-    queryFn: apiClient.getDailyUsage,
-    enabled: activeTab === "models",
-  });
-  const budgetQuery = useQuery({
-    queryKey: ["budget"],
-    queryFn: apiClient.getDailyBudget,
-    enabled: activeTab === "models",
-  });
-  const [dailyBudgetDraft, setDailyBudgetDraft] = useState("5.00");
   const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
+  const [customSubagentModel, setCustomSubagentModel] = useState("");
+  const [refreshingProviders, setRefreshingProviders] = useState(false);
 
-  useEffect(() => {
-    if (budgetQuery.data) {
-      setDailyBudgetDraft(String(budgetQuery.data.daily_budget_usd));
-    }
-  }, [budgetQuery.data]);
-  const evalsQuery = useQuery({
-    queryKey: ["evals"],
-    queryFn: apiClient.getLatestEvals,
-    retry: false,
+  const subagentModelsQuery = useQuery({
+    queryKey: ["subagent_models"],
+    queryFn: apiClient.getSubagentModels,
+    enabled: activeTab === "models",
+  });
+  const providersQuery = useQuery({
+    queryKey: ["model_providers"],
+    queryFn: apiClient.getModelProviders,
     enabled: activeTab === "models",
   });
   const integrationsQuery = useQuery({
@@ -207,8 +195,6 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
       setDomainsInit(true);
     }
   }, [autonomyQuery.data, domainsInit]);
-
-  const maxCost = Math.max(0.001, ...(usageQuery.data ?? []).map((u) => u.cost));
 
   const runMutation = async (fn: () => Promise<string | void>) => {
     try {
@@ -624,7 +610,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
                   }
                 }}
               >
-                Objectifs supervisés
+                Agents
               </a>
               .
             </p>
@@ -683,21 +669,54 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
               query={modelsQuery}
               fallback="Impossible de charger la configuration des modèles."
             />
-            <QueryErrorBanner
-              query={usageQuery}
-              fallback="Impossible de charger la consommation du jour."
-            />
-            <QueryErrorBanner
-              query={budgetQuery}
-              fallback="Impossible de charger le plafond budgétaire journalier."
-            />
             {/* Modeles */}
           <section id="modeles" className="settings__section">
-            <h2>Modèles par rôle</h2>
-            <p>
-              Identifiants Ollama local, OpenRouter ou Gemini utilisés pour chaque rôle et chaîne de
-              repli.
-            </p>
+            <div className="cluster" style={{ justifyContent: "space-between", alignItems: "flex-end" }}>
+              <div>
+                <h2>Modèles par rôle</h2>
+                <p>
+                  Identifiants Ollama local, OpenRouter ou Gemini utilisés pour chaque rôle et chaîne de
+                  repli.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn--sm"
+                disabled={refreshingProviders}
+                onClick={() => {
+                  setRefreshingProviders(true);
+                  void runMutation(async () => {
+                    const res = await apiClient.refreshModelProviders();
+                    qc.setQueryData<ModelProvidersResponse>(["model_providers"], res);
+                    await Promise.all([
+                      qc.invalidateQueries({ queryKey: ["models"] }),
+                      qc.invalidateQueries({ queryKey: ["subagent_models"] }),
+                    ]);
+                    const activeCount = res.providers.filter((p) => p.available).length;
+                    const orCredits = res.providers.find((p) => p.id === "openrouter")?.credits_remaining_usd;
+                    const creditNote =
+                      typeof orCredits === "number" ? ` · OpenRouter $${orCredits.toFixed(2)}` : "";
+                    return `Fournisseurs actualisés (${activeCount} actif(s)${creditNote}).`;
+                  }).finally(() => setRefreshingProviders(false));
+                }}
+              >
+                {refreshingProviders ? "Actualisation…" : "Actualiser les fournisseurs"}
+              </button>
+            </div>
+            {(providersQuery.data?.providers ?? []).length > 0 && (
+              <div className="cluster" style={{ gap: "var(--sp-2)", flexWrap: "wrap" }}>
+                {(providersQuery.data?.providers ?? []).map((p) => (
+                  <span
+                    key={p.id}
+                    className={`badge ${p.available ? "badge--ok" : p.exhausted ? "badge--warn" : ""}`}
+                    title={p.detail}
+                    data-testid={`provider-status-${p.id}`}
+                  >
+                    {p.label} · {p.detail}
+                  </span>
+                ))}
+              </div>
+            )}
             <datalist id="jarvis-model-suggestions">
               <option value="qwen3.5:2b">Ollama local · Qwen 3.5 2B</option>
               <option value="qwen3.5:0.8b">Ollama local · Qwen 3.5 0.8B</option>
@@ -716,6 +735,15 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
               <option value="minimax/minimax-m3">OpenRouter · MiniMax M3</option>
               <option value="moonshotai/kimi-k3">OpenRouter · Kimi K3</option>
             </datalist>
+            {LLM_PROVIDER_OPTIONS.map((prov) => (
+              <datalist key={prov.value} id={`jarvis-model-suggestions-${prov.value}`}>
+                {(MODELS_BY_PROVIDER[prov.value] ?? []).map((id) => (
+                  <option key={id} value={id}>
+                    {prov.label} · {formatModelLabel(id)}
+                  </option>
+                ))}
+              </datalist>
+            ))}
             <div className="card card--flush">
               {!modelsQuery.isLoading && !modelsQuery.isError && (modelsQuery.data ?? []).length === 0 && (
                 <div className="muted" style={{ fontSize: "var(--fs-sm)", padding: "var(--sp-4)" }}>
@@ -730,27 +758,69 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
                       <span className="badge mono">{cfg.provider}</span>
                     </div>
                     <div className="model-row__controls">
+                      <select
+                        className="select select--sm"
+                        aria-label={`Fournisseur pour le rôle ${cfg.role}`}
+                        value={cfg.provider}
+                        onChange={(e) => {
+                          const nextProvider = e.target.value;
+                          void runMutation(async () => {
+                            const updated = await apiClient.updateRoleModel(
+                              cfg.role,
+                              cfg.model,
+                              cfg.fallback,
+                              cfg.thinking_mode,
+                              nextProvider
+                            );
+                            qc.setQueryData<RoleModelConfig[]>(["models"], (prev) =>
+                              prev?.map((item) => (item.role === updated.role ? updated : item))
+                            );
+                            if (cfg.role === "agent") setActiveProvider(updated.provider);
+                            await qc.invalidateQueries({ queryKey: ["models"] });
+                            return `Fournisseur ${cfg.role} mis à jour.`;
+                          });
+                        }}
+                      >
+                        {LLM_PROVIDER_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                        {!LLM_PROVIDER_OPTIONS.some((opt) => opt.value === cfg.provider) && (
+                          <option value={cfg.provider}>{cfg.provider}</option>
+                        )}
+                      </select>
                       <input
                         key={`${cfg.role}:${cfg.model}`}
                         type="text"
-                        list="jarvis-model-suggestions"
+                        list={
+                          MODELS_BY_PROVIDER[cfg.provider]
+                            ? `jarvis-model-suggestions-${cfg.provider}`
+                            : "jarvis-model-suggestions"
+                        }
                         className="input mono"
                         aria-label={`Modèle pour le rôle ${cfg.role}`}
                         defaultValue={cfg.model}
                         onBlur={(e) => {
                           const val = e.target.value.trim();
                           if (val && val !== cfg.model) {
+                            const autoInfer =
+                              val.includes("/") || val.includes(":") || val.startsWith("gemini-");
                             void runMutation(async () => {
                               const updated = await apiClient.updateRoleModel(
                                 cfg.role,
                                 val,
                                 cfg.fallback,
-                                cfg.thinking_mode
+                                cfg.thinking_mode,
+                                autoInfer ? undefined : cfg.provider
                               );
                               qc.setQueryData<RoleModelConfig[]>(["models"], (prev) =>
                                 prev?.map((item) => (item.role === updated.role ? updated : item))
                               );
-                              if (cfg.role === "agent") setActiveModel(val);
+                              if (cfg.role === "agent") {
+                                setActiveModel(updated.model);
+                                setActiveProvider(updated.provider);
+                              }
                               await qc.invalidateQueries({ queryKey: ["models"] });
                               return `Modèle ${cfg.role} mis à jour.`;
                             });
@@ -768,7 +838,8 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
                               cfg.role,
                               cfg.model,
                               cfg.fallback,
-                              nextThinking
+                              nextThinking,
+                              cfg.provider
                             );
                             qc.setQueryData<RoleModelConfig[]>(["models"], (prev) =>
                               prev?.map((item) => (item.role === updated.role ? updated : item))
@@ -795,146 +866,191 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
             </div>
           </section>
 
-          {/* Couts et evals */}
-          <section id="couts" className="settings__section">
-            <div className="cluster" style={{ justifyContent: "space-between" }}>
+          {/* Modeles autorises pour les sous-agents (orchestrateurs) */}
+          <section id="subagent-models" className="settings__section">
+            <div className="cluster" style={{ justifyContent: "space-between", alignItems: "flex-end" }}>
               <div>
-                <h2 style={{ fontSize: "var(--fs-lg)" }}>Coûts journaliers et banc d'essai</h2>
+                <h2>Modèles des sous-agents (orchestrateurs)</h2>
+                <p>
+                  Active les modèles autorisés et définis leur ordre de priorité (1 = essayé en premier).
+                  L&apos;orchestrateur répartit toujours chaque sous-tâche selon les benchmarks par domaine.
+                </p>
               </div>
               <button
                 type="button"
-                className="btn"
-                disabled={runningEvals}
-                onClick={() => {
-                  setRunningEvals(true);
+                className="btn btn--ghost btn--sm"
+                onClick={() =>
                   void runMutation(async () => {
-                    const suite = await apiClient.runEvals();
-                    qc.setQueryData(["evals"], suite);
-                    return `Banc d'essai terminé : ${suite.passed}/${suite.total} réussis.`;
-                  }).finally(() => setRunningEvals(false));
-                }}
+                    const updated = await apiClient.resetSubagentModels();
+                    qc.setQueryData<SubagentModelsResponse>(["subagent_models"], updated);
+                    return "Liste des sous-agents réinitialisée par défaut.";
+                  })
+                }
               >
-                {runningEvals ? "Exécution…" : "Lancer evals"}
+                Réinitialiser
               </button>
             </div>
+            <QueryErrorBanner
+              query={subagentModelsQuery}
+              fallback="Impossible de charger la liste des modèles de sous-agents."
+            />
+            {(() => {
+              const allSubModels = subagentModelsQuery.data?.models ?? [];
+              const enabledIds = allSubModels.filter((m) => m.enabled).map((m) => m.id);
+              const saveOrder = (nextIds: string[], msg: string) =>
+                void runMutation(async () => {
+                  const updated = await apiClient.updateSubagentModels(nextIds);
+                  qc.setQueryData<SubagentModelsResponse>(["subagent_models"], updated);
+                  return msg;
+                });
 
-            <div className="card stack">
-              <form
-                className="cluster"
-                style={{ justifyContent: "space-between", alignItems: "flex-end", gap: "var(--sp-3)" }}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const parsed = Number.parseFloat(dailyBudgetDraft);
-                  if (!Number.isFinite(parsed) || parsed < 0) return;
-                  void runMutation(async () => {
-                    const res = await apiClient.updateDailyBudget(parsed);
-                    qc.setQueryData(["budget"], res);
-                    return res.daily_budget_usd === 0
-                      ? "Plafond journalier désactivé (illimité)."
-                      : `Plafond journalier réglé à $${res.daily_budget_usd.toFixed(2)}.`;
-                  });
-                }}
-              >
-                <label className="stack" style={{ gap: 4, flex: "1 1 220px" }}>
-                  <span style={{ fontSize: "var(--fs-xs)" }} className="muted">
-                    Plafond journalier par fournisseur LLM (USD) — 0 = illimité
-                  </span>
-                  <input
-                    type="number"
-                    className="input"
-                    min="0"
-                    max="1000"
-                    step="0.5"
-                    value={dailyBudgetDraft}
-                    onChange={(e) => setDailyBudgetDraft(e.target.value)}
-                  />
-                </label>
-                <div className="cluster" style={{ gap: "var(--sp-2)" }}>
-                  <button type="submit" className="btn btn--primary btn--sm">
-                    Enregistrer
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--sm"
-                    onClick={() => {
-                      setDailyBudgetDraft("0");
-                      void runMutation(async () => {
-                        const res = await apiClient.updateDailyBudget(0);
-                        qc.setQueryData(["budget"], res);
-                        return "Plafond journalier désactivé (illimité).";
-                      });
+              return (
+                <div className="card card--flush">
+                  <ul className="list">
+                    {allSubModels.map((m) => {
+                      const enabledIdx = enabledIds.indexOf(m.id);
+                      const isEnabled = enabledIdx !== -1;
+                      const isOnlyEnabled = isEnabled && enabledIds.length <= 1;
+                      const bench = Object.entries(m.domain_scores ?? {})
+                        .filter(([, score]) => score > 0)
+                        .slice(0, 4)
+                        .map(([dom, score]) => `${dom.slice(0, 4)} ${score}`)
+                        .join(" · ");
+
+                      return (
+                        <li
+                          key={m.id}
+                          className="model-row"
+                          style={{ opacity: isEnabled ? 1 : 0.6 }}
+                          data-testid={`subagent-model-${m.id}`}
+                        >
+                          <div className="cluster" style={{ gap: "var(--sp-2)", alignItems: "center" }}>
+                            <input
+                              type="checkbox"
+                              checked={isEnabled}
+                              disabled={isOnlyEnabled}
+                              aria-label={`Autoriser ${m.id} pour les sous-agents`}
+                              onChange={() => {
+                                if (isEnabled) {
+                                  if (enabledIds.length <= 1) return;
+                                  saveOrder(
+                                    enabledIds.filter((id) => id !== m.id),
+                                    `${formatModelLabel(m.id)} retiré des sous-agents.`
+                                  );
+                                } else {
+                                  saveOrder(
+                                    [...enabledIds, m.id],
+                                    `${formatModelLabel(m.id)} autorisé pour les sous-agents.`
+                                  );
+                                }
+                              }}
+                            />
+                            <div>
+                              <div className="model-row__role">
+                                {isEnabled ? `#${enabledIdx + 1} · ` : ""}
+                                {formatModelLabel(m.id)}
+                              </div>
+                              <div className="cluster" style={{ gap: "var(--sp-1)", marginTop: 2 }}>
+                                <span className="badge mono">{m.provider}</span>
+                                <span className="muted mono" style={{ fontSize: "var(--fs-xs)" }}>
+                                  {m.id}
+                                </span>
+                                {!m.available && isEnabled && (
+                                  <span className="badge badge--warn">fournisseur inactif</span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="model-row__controls">
+                            {bench && (
+                              <span
+                                className="muted mono"
+                                style={{ fontSize: "var(--fs-xs)" }}
+                                title={m.strengths}
+                              >
+                                {bench}
+                              </span>
+                            )}
+                            {isEnabled && (
+                              <div className="cluster" style={{ gap: 4 }}>
+                                <button
+                                  type="button"
+                                  className="btn btn--ghost btn--sm"
+                                  disabled={enabledIdx <= 0}
+                                  aria-label={`Monter la priorité de ${m.id}`}
+                                  title="Monter"
+                                  onClick={() => {
+                                    const next = [...enabledIds];
+                                    [next[enabledIdx - 1], next[enabledIdx]] = [
+                                      next[enabledIdx],
+                                      next[enabledIdx - 1],
+                                    ];
+                                    saveOrder(next, `Priorité de ${formatModelLabel(m.id)} augmentée.`);
+                                  }}
+                                >
+                                  ↑
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn--ghost btn--sm"
+                                  disabled={enabledIdx >= enabledIds.length - 1}
+                                  aria-label={`Baisser la priorité de ${m.id}`}
+                                  title="Descendre"
+                                  onClick={() => {
+                                    const next = [...enabledIds];
+                                    [next[enabledIdx], next[enabledIdx + 1]] = [
+                                      next[enabledIdx + 1],
+                                      next[enabledIdx],
+                                    ];
+                                    saveOrder(next, `Priorité de ${formatModelLabel(m.id)} abaissée.`);
+                                  }}
+                                >
+                                  ↓
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  <form
+                    className="cluster"
+                    style={{ padding: "var(--sp-3) var(--sp-4)", borderTop: "1px solid var(--line)" }}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const val = customSubagentModel.trim();
+                      if (!val) return;
+                      if (enabledIds.includes(val)) {
+                        toast.info(`${val} est déjà dans la liste.`);
+                        return;
+                      }
+                      setCustomSubagentModel("");
+                      saveOrder([...enabledIds, val], `${val} ajouté aux sous-agents.`);
                     }}
                   >
-                    Illimité (0)
-                  </button>
-                </div>
-              </form>
-
-              {(usageQuery.data ?? []).length === 0 ? (
-                <div className="muted" style={{ fontSize: "var(--fs-sm)" }}>
-                  {usageQuery.isError
-                    ? "Consommation indisponible : le service jarvis-core n'a pas répondu."
-                    : "Aucune consommation enregistrée pour l'instant."}
-                </div>
-              ) : (
-                (usageQuery.data ?? []).map((row) => (
-                  <div key={`${row.date}-${row.model}`} className="usage-bar">
-                    <span className="mono muted">{row.date}</span>
-                    <div className="usage-bar__track">
-                      <div
-                        className="usage-bar__fill"
-                        style={{ width: `${Math.min(100, (row.cost / maxCost) * 100)}%` }}
-                      />
-                    </div>
-                    <span className="mono" style={{ textAlign: "right" }}>
-                      ${row.cost.toFixed(4)}
-                    </span>
-                  </div>
-                ))
-              )}
-
-              {evalsQuery.data ? (
-                <div
-                  className="stack"
-                  style={{
-                    marginTop: "var(--sp-2)",
-                    paddingTop: "var(--sp-3)",
-                    borderTop: "1px solid var(--line)",
-                  }}
-                >
-                  <div className="cluster" style={{ justifyContent: "space-between" }}>
-                    <strong>Banc d'essai</strong>
-                    <span className="badge badge--ok mono">
-                      {evalsQuery.data.passed}/{evalsQuery.data.total} réussis
-                    </span>
-                  </div>
-                  {evalsQuery.data.scenarios.map((sc) => (
-                    <div
-                      key={sc.id}
-                      className="cluster"
-                      style={{ justifyContent: "space-between", fontSize: "var(--fs-sm)" }}
+                    <input
+                      type="text"
+                      list="jarvis-model-suggestions"
+                      className="input mono"
+                      style={{ flex: 1, minWidth: 220 }}
+                      placeholder="Ajouter un modèle (ex: gemini-4-argon, deepseek/deepseek-v4.1-flash-1017)"
+                      aria-label="Ajouter un modèle pour les sous-agents"
+                      value={customSubagentModel}
+                      onChange={(e) => setCustomSubagentModel(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="btn btn--sm"
+                      disabled={!customSubagentModel.trim()}
                     >
-                      <span>{sc.title}</span>
-                      <span className={`badge mono ${sc.passed ? "badge--ok" : "badge--danger"}`}>
-                        {sc.passed ? "OK" : "ÉCHEC"} · {Math.round(sc.latency_ms)} ms
-                      </span>
-                    </div>
-                  ))}
+                      Ajouter
+                    </button>
+                  </form>
                 </div>
-              ) : !evalsQuery.isLoading ? (
-                <div className="mono muted" style={{ fontSize: "var(--fs-xs)" }}>
-                  {evalsQuery.isError ? (
-                    "Résultats du banc d'essai indisponibles."
-                  ) : (
-                    <>
-                      Banc d'essai jamais exécuté (ou lancez{" "}
-                      <span className="kbd">jarvis eval --save</span>).
-                    </>
-                  )}
-                </div>
-              ) : null}
-            </div>
-            </section>
+              );
+            })()}
+          </section>
           </>
         )}
 
@@ -970,7 +1086,9 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
                       ? "Microsoft / Outlook"
                       : item.oauth_provider === "spotify"
                         ? "Spotify"
-                        : item.name;
+                        : item.oauth_provider === "tiktok"
+                          ? "TikTok"
+                          : item.name;
                 const connectOAuth = () =>
                   void runMutation(async () => {
                     const res = await apiClient.getIntegrationOAuthUrl(item.id);
@@ -1120,12 +1238,14 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
                             {!item.oauth_client_configured && (
                               <div className="stack">
                                 <span className="muted" style={{ fontSize: "var(--fs-xs)" }}>
-                                  OAuth direct : renseigne une seule fois Client ID et Client Secret {providerName} (ou utilise le jeton manuel).
+                                  OAuth direct : renseigne une seule fois{" "}
+                                  {item.oauth_provider === "tiktok" ? "Client Key" : "Client ID"} et
+                                  Client Secret {providerName} (ou utilise le jeton manuel).
                                 </span>
                                 <input
                                   type="text"
                                   className="input input--sm mono"
-                                  placeholder={`Client ID ${providerName}`}
+                                  placeholder={`${item.oauth_provider === "tiktok" ? "Client Key" : "Client ID"} ${providerName}`}
                                   value={cfgClientId}
                                   onChange={(e) => setCfgClientId(e.target.value)}
                                 />
@@ -1138,6 +1258,16 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
                                 />
                               </div>
                             )}
+                            {item.oauth_provider === "tiktok" &&
+                              (!item.oauth_client_configured || showManualToken) && (
+                                <input
+                                  type="url"
+                                  className="input input--sm mono"
+                                  placeholder="Redirect URI HTTPS TikTok (optionnel, ex : https://.../api/oauth/tiktok/callback)"
+                                  value={cfgUrl}
+                                  onChange={(e) => setCfgUrl(e.target.value)}
+                                />
+                              )}
                             {showManualToken && (
                               <input
                                 type="password"

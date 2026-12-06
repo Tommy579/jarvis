@@ -134,7 +134,7 @@ class OutlookCalendarIntegration(MicrosoftOAuthIntegration):
         if not self.access_token:
             return {"ok": False, "error": "Jeton OAuth Outlook Calendar manquant."}
 
-        events = await self.list_upcoming_events(max_results=10)
+        events = await self.list_upcoming_events(max_results=25)
         for ev in events:
             summary = ev.get("subject", "Evenement sans titre")
             start = ev.get("start", {}).get("dateTime", "")

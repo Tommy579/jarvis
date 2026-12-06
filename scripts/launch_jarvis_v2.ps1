@@ -9,9 +9,13 @@ $RootDir = Split-Path -Parent $ScriptDir
 Set-Location $RootDir
 
 $EnvFile = Join-Path $RootDir ".env"
+$env:JARVIS_ENV_PATH = $EnvFile
 $env:PYTHONPATH = "$RootDir\packages\shared;$RootDir\packages\core;$RootDir\packages\desktop;$RootDir"
 if (-not $env:JARVIS_WEB_URL) { $env:JARVIS_WEB_URL = "http://localhost:8765" }
 if (-not $env:JARVIS_WINDOW_SIZE) { $env:JARVIS_WINDOW_SIZE = "1307,824" }
+
+$StateDir = if ($env:JARVIS_DATA_DIR) { $env:JARVIS_DATA_DIR } else { Join-Path $env:LOCALAPPDATA "JARVIS" }
+if (-not (Test-Path $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
 
 # --- Jeton d'acces : repris de .env, sinon genere et persiste (meme logique que le .sh) ---
 $Token = $env:JARVIS_API_TOKEN
@@ -52,8 +56,14 @@ function Test-JarvisHealth {
 }
 
 if (-not (Test-JarvisHealth)) {
-    $LogOut = Join-Path $env:TEMP "jarvis-core.log"
-    $LogErr = Join-Path $env:TEMP "jarvis-core.err.log"
+    if (-not (Test-Path (Join-Path $RootDir "web\dist\index.html"))) {
+        Write-Warning "web\dist\index.html absent : compilez le frontend avec 'cd web && npm run build'."
+    }
+    $LogOut = Join-Path $StateDir "jarvis-core.log"
+    $LogErr = Join-Path $StateDir "jarvis-core.err.log"
+    if ((Test-Path $LogOut) -and ((Get-Item $LogOut).Length -gt 5MB)) {
+        Move-Item -Path $LogOut -Destination "$LogOut.1" -Force
+    }
     Start-Process -FilePath $PythonBin `
         -ArgumentList "-m", "uvicorn", "jarvis_core.api.server:app", "--host", "127.0.0.1", "--port", "8765" `
         -WorkingDirectory $RootDir `
@@ -68,16 +78,23 @@ if (-not (Test-JarvisHealth)) {
 }
 
 if (-not (Test-JarvisHealth)) {
-    throw "jarvis-core ne repond pas sur $($env:JARVIS_WEB_URL) (voir $env:TEMP\jarvis-core.err.log)."
+    throw "jarvis-core ne repond pas sur $($env:JARVIS_WEB_URL) (voir $StateDir\jarvis-core.err.log)."
 }
 
 $AppUrl = "$($env:JARVIS_WEB_URL)/?token=$Token"
 
 if ($BackendOnly) {
     Write-Host "jarvis-core actif sur $($env:JARVIS_WEB_URL)"
-    Write-Host "Interface : $AppUrl"
+    if ([Console]::IsOutputRedirected) {
+        Write-Host "Interface : $($env:JARVIS_WEB_URL)/?token=<JARVIS_API_TOKEN de .env>"
+    } else {
+        Write-Host "Interface : $AppUrl"
+    }
     exit 0
 }
+
+$ProfileDir = Join-Path $StateDir "chromium-profile"
+if (-not (Test-Path $ProfileDir)) { New-Item -ItemType Directory -Path $ProfileDir -Force | Out-Null }
 
 $BrowserPaths = @(
     "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
@@ -88,7 +105,7 @@ $BrowserPaths = @(
 $Browser = $BrowserPaths | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 if ($Browser) {
-    Start-Process -FilePath $Browser -ArgumentList "--disable-popup-blocking", "--app=$AppUrl", "--window-size=$($env:JARVIS_WINDOW_SIZE)"
+    Start-Process -FilePath $Browser -ArgumentList "--user-data-dir=$ProfileDir", "--disable-popup-blocking", "--app=$AppUrl", "--window-size=$($env:JARVIS_WINDOW_SIZE)"
 } else {
     Start-Process $AppUrl
 }

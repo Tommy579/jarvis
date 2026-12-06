@@ -8,6 +8,8 @@ import inspect
 import json
 import os
 import re
+import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -133,12 +135,19 @@ class DelegateSubagentArgs(BaseModel):
         default=None,
         description="Contexte ou données spécifiques nécessaires à la réalisation de la sous-tâche.",
     )
+    wait: bool = Field(
+        default=False,
+        description=(
+            "Toujours exécuté en arrière-plan sur l'agent principal pour garder la conversation "
+            "disponible en parallèle ; ce paramètre est ignoré au niveau principal."
+        ),
+    )
 
 
 class DelegateSubagentsArgs(BaseModel):
     tasks: list[str] = Field(
         min_length=2,
-        max_length=6,
+        max_length=12,
         description=(
             "Sous-tâches indépendantes à exécuter en parallèle. Chaque entrée doit être "
             "autonome (le sous-agent ne voit pas la conversation)."
@@ -147,6 +156,13 @@ class DelegateSubagentsArgs(BaseModel):
     role: str = Field(
         default="deep",
         description="Rôle LLM ciblé pour tous les sous-agents ('deep', 'agent', 'memory').",
+    )
+    wait: bool = Field(
+        default=False,
+        description=(
+            "Exécuté en arrière-plan par défaut sur l'agent principal pour garder la conversation "
+            "disponible ; passer wait=True uniquement si l'appelant exige d'attendre tous les résultats."
+        ),
     )
 
 
@@ -188,6 +204,7 @@ class AgentLoop:
     # quand un fournisseur tombait ; les p90 mesures sont de 6 a 16 s, donc 45 s laisse
     # une marge de 3x sur le pire cas observe sans bloquer le tour.
     LLM_STEP_TIMEOUT_S = 45.0
+    STREAM_HEARTBEAT_INTERVAL_S = 4.0
 
     @staticmethod
     def _prune_old_snapshots(messages: list[Message], keep_recent: int = 2) -> list[Message]:
@@ -243,12 +260,18 @@ class AgentLoop:
         fast_chat_model: str | None = None,
         fast_chat_provider: str | None = None,
         model_catalog: Any = None,
+        on_ws_event: Callable[[str, dict[str, Any]], Any] | None = None,
+        alert_queue: asyncio.Queue[Any] | None = None,
     ):
         self.router = router
         self.tool_registry = tool_registry
         self.memory_engine = memory_engine
         # Catalogue de modeles : sert a appliquer l'ordre de priorite des sous-agents.
         self.model_catalog = model_catalog
+        self.on_ws_event = on_ws_event
+        self.alert_queue = alert_queue
+        self._background_subagent_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._background_subagent_results: list[dict[str, Any]] = []
         self.allow_extended_iterations = allow_extended_iterations
         if max_iterations is None:
             # Par defaut : aucun plafond dur, une tache longue n'est jamais coupee
@@ -282,9 +305,274 @@ class AgentLoop:
             fast_chat_provider or os.environ.get("JARVIS_FAST_CHAT_PROVIDER") or None
         )
         self.history: list[Message] = []
+        self._last_tokens_in: int = 0
         self._turn_lock = asyncio.Lock()
         if register_delegate_tool:
             self._register_subagent_tool()
+
+    def clear_history(self) -> int:
+        """Vide integralement l'historique conversationnel en RAM et les retours en attente."""
+        count = len(self.history)
+        self.history.clear()
+        self._background_subagent_results.clear()
+        self._last_tokens_in = 0
+        return count
+
+    def inspect_context(self, channel: str = "web") -> dict[str, Any]:
+        """Calcule la repartition actuelle du contexte envoye au modele principal."""
+        from jarvis_core.llm.gemini import DEFAULT_KNOWN_GEMINI_MODELS
+        from jarvis_core.memory.engine import DEFAULT_PERSONA_PROMPT, MemoryEngine
+
+        active_model = "inconnu"
+        active_thinking = "auto"
+        context_window = 128_000
+        if self.router is not None:
+            try:
+                route = self.router.get_role_route("agent")
+                active_model = route.model
+                active_thinking = self.router._effective_thinking_mode(route)
+            except Exception:
+                pass
+            try:
+                caps = self.router.list_capabilities()
+                cap = caps.get(active_model) or caps.get(
+                    active_model.removeprefix("models/").removeprefix("google/")
+                )
+                if cap is not None and cap.context_length > 0:
+                    context_window = int(cap.context_length)
+            except Exception:
+                pass
+        if context_window == 128_000:
+            clean_m = active_model.removeprefix("models/").removeprefix("google/")
+            gem_cap = DEFAULT_KNOWN_GEMINI_MODELS.get(clean_m)
+            if gem_cap is not None and gem_cap.context_length > 0:
+                context_window = int(gem_cap.context_length)
+            elif clean_m.startswith("gemini-"):
+                context_window = 1_000_000
+
+        last_user = ""
+        for msg in reversed(self.history):
+            if msg.role == Role.USER and msg.content.strip():
+                last_user = msg.content.strip()
+                break
+
+        schemas: list[dict[str, Any]] = []
+        if self.tool_registry is not None:
+            tool_subset_enabled = os.environ.get("JARVIS_TOOL_SUBSET", "1") != "0"
+            sticky: set[str] = set()
+            for msg in self.history[-6:]:
+                sticky.update(tc.name for tc in msg.tool_calls)
+            schemas = self.tool_registry.list_schemas(
+                has_untrusted_context=False,
+                allowed_tools=self.allowed_tools,
+                excluded_tools=self.excluded_tools,
+                intent=last_user if (tool_subset_enabled and last_user) else None,
+                recent_tools=sticky if tool_subset_enabled else None,
+            )
+        tools_json = json.dumps(schemas, ensure_ascii=False) if schemas else ""
+        tools_tokens = MemoryEngine._estimate_tokens(tools_json) if tools_json else 0
+
+        if self.memory_engine is not None:
+            bd = self.memory_engine.inspect_context_breakdown(
+                query=last_user,
+                history=self.history,
+                live_state={"channel": channel},
+                channel=channel,
+            )
+        else:
+            sys_txt = self.system_prompt_override or DEFAULT_PERSONA_PROMPT
+            conv_msgs = [m for m in self.history if m.role != Role.TOOL]
+            tool_msgs = [m for m in self.history if m.role == Role.TOOL]
+            bd = {
+                "system_budget": MemoryEngine.TOKEN_BUDGET,
+                "history_budget": MemoryEngine.HISTORY_TOKEN_BUDGET,
+                "system_persona": {
+                    "tokens": MemoryEngine._estimate_tokens(sys_txt),
+                    "chars": len(sys_txt),
+                    "items": 1,
+                },
+                "wiki_profile": {"tokens": 0, "chars": 0, "items": 0},
+                "memory_recall": {"tokens": 0, "chars": 0, "items": 0},
+                "history_messages": {
+                    "tokens": sum(MemoryEngine._message_tokens(m) for m in conv_msgs),
+                    "chars": sum(len(m.content or "") for m in conv_msgs),
+                    "items": len(conv_msgs),
+                },
+                "history_tools": {
+                    "tokens": sum(MemoryEngine._message_tokens(m) for m in tool_msgs),
+                    "chars": 0,
+                    "items": sum(len(m.tool_results) for m in tool_msgs),
+                },
+            }
+
+        sections = [
+            {
+                "id": "system_persona",
+                "label": "Prompt système & règles",
+                **bd["system_persona"],
+            },
+            {
+                "id": "wiki_profile",
+                "label": "Profil & Wiki (moi.md)",
+                **bd["wiki_profile"],
+            },
+            {
+                "id": "memory_recall",
+                "label": "Mémoire & état courant",
+                **bd["memory_recall"],
+            },
+            {
+                "id": "tools_schema",
+                "label": "Schémas d'outils actifs",
+                "tokens": tools_tokens,
+                "chars": len(tools_json),
+                "items": len(schemas),
+            },
+            {
+                "id": "history_messages",
+                "label": "Historique conversation",
+                **bd["history_messages"],
+            },
+            {
+                "id": "history_tools",
+                "label": "Sorties d'outils (historique)",
+                **bd["history_tools"],
+            },
+        ]
+        total_tokens = sum(int(sec["tokens"]) for sec in sections)
+        return {
+            "model": active_model,
+            "thinking_mode": active_thinking,
+            "context_window": context_window,
+            "total_tokens": total_tokens,
+            "usage_pct": round((total_tokens / max(1, context_window)) * 100.0, 1),
+            "history_count": len(self.history),
+            "history_budget": int(bd["history_budget"]),
+            "last_prompt_tokens": self._last_tokens_in,
+            "sections": sections,
+        }
+
+    async def compact_history(self, keep_recent: int = 4) -> dict[str, Any]:
+        """Compacte l'historique en RAM pour reduire les tokens et accelerer les prochains tours."""
+        from jarvis_core.memory.engine import MemoryEngine
+
+        async with self._turn_lock:
+            messages_before = len(self.history)
+            tokens_before = sum(MemoryEngine._message_tokens(m) for m in self.history)
+            if not self.history:
+                return {
+                    "ok": True,
+                    "messages_before": 0,
+                    "messages_after": 0,
+                    "tokens_before": 0,
+                    "tokens_after": 0,
+                    "tokens_saved": 0,
+                    "summary": "",
+                }
+
+            if len(self.history) <= keep_recent:
+                self.history = [
+                    MemoryEngine._compact_tool_message(m) if m.role == Role.TOOL else m
+                    for m in self.history
+                ]
+                tokens_after = sum(MemoryEngine._message_tokens(m) for m in self.history)
+                return {
+                    "ok": True,
+                    "messages_before": messages_before,
+                    "messages_after": len(self.history),
+                    "tokens_before": tokens_before,
+                    "tokens_after": tokens_after,
+                    "tokens_saved": max(0, tokens_before - tokens_after),
+                    "summary": "Sorties d'outils anciennes compactées.",
+                }
+
+            split_idx = len(self.history) - keep_recent
+            # Eviter de laisser un Role.TOOL orphelin en tete de kept sans son assistant(tool_calls).
+            while split_idx > 0 and self.history[split_idx].role == Role.TOOL:
+                split_idx -= 1
+            if split_idx == 0:
+                self.history = [
+                    MemoryEngine._compact_tool_message(m) if m.role == Role.TOOL else m
+                    for m in self.history
+                ]
+                tokens_after = sum(MemoryEngine._message_tokens(m) for m in self.history)
+                return {
+                    "ok": True,
+                    "messages_before": messages_before,
+                    "messages_after": len(self.history),
+                    "tokens_before": tokens_before,
+                    "tokens_after": tokens_after,
+                    "tokens_saved": max(0, tokens_before - tokens_after),
+                    "summary": "Sorties d'outils anciennes compactées.",
+                }
+
+            dropped = self.history[:split_idx]
+            kept = [
+                MemoryEngine._compact_tool_message(m) if m.role == Role.TOOL else m
+                for m in self.history[split_idx:]
+            ]
+            summary = MemoryEngine._recap_dropped(dropped)
+
+            if self.router is not None:
+                lines: list[str] = []
+                for m in dropped:
+                    txt = (m.content or "").strip()
+                    if txt:
+                        lines.append(f"{m.role.value}: {' '.join(txt.split())[:400]}")
+                    if m.tool_calls:
+                        lines.append(
+                            "tool_calls: " + ", ".join(tc.name for tc in m.tool_calls[:8])
+                        )
+                transcript = "\n".join(lines)[-12000:]
+                if transcript:
+                    prompt_msgs = [
+                        Message(
+                            role=Role.SYSTEM,
+                            content=(
+                                "Résume cet historique de conversation en 3 à 6 puces concises en français "
+                                "(décisions, fichiers/chemins clés, résultats obtenus, tâches en cours). "
+                                "Sois factuel et bref."
+                            ),
+                        ),
+                        Message(role=Role.USER, content=transcript),
+                    ]
+                    for role_cand in ("memory", "agent"):
+                        try:
+                            delta = await self.router.complete(
+                                role=role_cand,
+                                messages=prompt_msgs,
+                                temperature=0.1,
+                                timeout_s=12.0,
+                                thinking_mode="off",
+                            )
+                            candidate = (delta.text or "").strip()
+                            if candidate:
+                                summary = candidate
+                                break
+                        except Exception:
+                            continue
+
+            if summary:
+                self.history = [
+                    Message(
+                        role=Role.SYSTEM,
+                        content=f"Résumé compacté de la conversation précédente :\n{summary}",
+                    ),
+                    *kept,
+                ]
+            else:
+                self.history = kept
+
+            tokens_after = sum(MemoryEngine._message_tokens(m) for m in self.history)
+            return {
+                "ok": True,
+                "messages_before": messages_before,
+                "messages_after": len(self.history),
+                "tokens_before": tokens_before,
+                "tokens_after": tokens_after,
+                "tokens_saved": max(0, tokens_before - tokens_after),
+                "summary": summary,
+            }
 
     def _register_subagent_tool(self) -> None:
         """Enregistre l'outil delegate_subagent permettant au modele d'orchestrer des sous-agents."""
@@ -339,30 +627,238 @@ class AgentLoop:
                 ).model_dump()
             return out
 
+        async def _emit_subagent_ws(payload: dict[str, Any]) -> None:
+            if self.on_ws_event is None:
+                return
+            try:
+                res = self.on_ws_event("goal.subagent", payload)
+                if inspect.isawaitable(res):
+                    await res
+            except Exception:
+                pass
+
+        async def _notify_subagent_finished(
+            sub_id: str,
+            task_text: str,
+            res: dict[str, Any],
+        ) -> None:
+            if self.alert_queue is None:
+                return
+            try:
+                from jarvis_shared.models import AttentionDecision, NotificationRecord, UrgencyLevel
+
+                ok = bool(res.get("ok"))
+                urgency = UrgencyLevel.NORMAL if ok else UrgencyLevel.URGENT
+                body = str(res.get("result") or res.get("error") or "(aucun détail)").strip()
+                if len(body) > 900:
+                    body = f"{body[:900].rstrip()}…"
+                prefix = "✅ Sous-agent général terminé" if ok else "⚠️ Échec sous-agent général"
+                msg = f"{prefix} ({sub_id})\nTâche : {task_text[:140]}\n\n{body}"
+                notif = NotificationRecord(
+                    channel="web",
+                    urgency=urgency,
+                    message=msg,
+                    reason=f"general_subagent:{'completed' if ok else 'failed'}",
+                )
+                dec = AttentionDecision(
+                    urgency=urgency,
+                    channels=["web"],
+                    message=msg,
+                    reason=f"general_subagent:{'completed' if ok else 'failed'}",
+                    dedup_key=f"subagent:{sub_id}",
+                )
+                if self.alert_queue.full():
+                    try:
+                        self.alert_queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                self.alert_queue.put_nowait((notif, dec))
+            except Exception:
+                pass
+
+        async def _emit_general_subagent_status(
+            sub_id: str,
+            title: str,
+            status: str,
+            *,
+            model: str = "",
+            cost_usd: float = 0.0,
+            error: str | None = None,
+        ) -> None:
+            await _emit_subagent_ws(
+                {
+                    "goal_id": "orchestrator:general_subagent",
+                    "subtask_id": sub_id,
+                    "run_id": sub_id,
+                    "title": title[:100],
+                    "model": model,
+                    "role_profile": "general_subagent",
+                    "status": status,
+                    "iterations": 0,
+                    "max_iterations": 0,
+                    "cost_usd": cost_usd,
+                    "last_tool": "",
+                    "error": error,
+                }
+            )
+
+        async def _spawn_background_subagent(
+            task_item: str,
+            role: str,
+            context: str | None,
+        ) -> str:
+            sub_id = f"sub_{uuid.uuid4().hex[:10]}"
+            await _emit_general_subagent_status(sub_id, task_item, "running")
+
+            async def _run_background() -> None:
+                try:
+                    res = await _execute_subagent(task_item, role, context)
+                except Exception as exc:
+                    res = {"ok": False, "error": str(exc)}
+                finally:
+                    self._background_subagent_tasks.pop(sub_id, None)
+
+                ok = bool(res.get("ok"))
+                usage_raw = res.get(TOOL_USAGE_KEY)
+                cost = (
+                    float(usage_raw.get("cost_usd", 0.0)) if isinstance(usage_raw, dict) else 0.0
+                )
+                model_used = (
+                    str(usage_raw.get("model", "")) if isinstance(usage_raw, dict) else ""
+                )
+                self._background_subagent_results.append(
+                    {
+                        "subagent_id": sub_id,
+                        "task": task_item[:200],
+                        "ok": ok,
+                        "result": str(res.get("result") or "")[:1200],
+                        "error": res.get("error"),
+                    }
+                )
+                await _emit_general_subagent_status(
+                    sub_id,
+                    task_item,
+                    "completed" if ok else "failed",
+                    model=model_used,
+                    cost_usd=cost,
+                    error=res.get("error"),
+                )
+                await _notify_subagent_finished(sub_id, task_item, res)
+
+            bg_task = asyncio.create_task(_run_background(), name=f"delegate_subagent:{sub_id}")
+            self._background_subagent_tasks[sub_id] = bg_task
+            return sub_id
+
         async def _handle_delegate_subagent(
             task: str,
             role: str = "deep",
             context: str | None = None,
+            wait: bool = False,
             **kwargs: Any,
         ) -> dict[str, Any]:
             _ = kwargs
-            return await _execute_subagent(task, role, context)
+            current_depth = max(self.subagent_depth, _CURRENT_SUBAGENT_DEPTH.get())
+            if wait and current_depth > 0:
+                return await _execute_subagent(task, role, context)
+
+            if self.tool_registry.autonomy_policy.emergency_stop:
+                return {
+                    "ok": False,
+                    "error": "Arret d'urgence actif : delegation suspendue par l'utilisateur.",
+                }
+            if current_depth >= 2:
+                return {
+                    "ok": False,
+                    "error": "Profondeur maximale de sous-agents atteinte (2 niveaux maximum).",
+                }
+
+            sub_id = await _spawn_background_subagent(task, role, context)
+            return {
+                "ok": True,
+                "status": "started",
+                "background": True,
+                "subagent_id": sub_id,
+                "role": role,
+                "task": task[:200],
+                "message": (
+                    "Sous-agent général lancé en arrière-plan sans bloquer l'agent principal. "
+                    "Tu peux répondre immédiatement à l'utilisateur ; le résultat lui sera notifié automatiquement dès la fin."
+                ),
+            }
 
         async def _handle_delegate_subagents(
             tasks: list[str],
             role: str = "deep",
+            wait: bool = False,
             **kwargs: Any,
         ) -> dict[str, Any]:
-            """Sous-taches independantes lancees en parallele : le tour dure le plus long, pas la somme."""
+            """Sous-taches independantes lancees en parallele (non-bloquantes par defaut)."""
             _ = kwargs
             if len(tasks) < 2:
                 return {"ok": False, "error": "Fournir au moins deux sous-taches independantes."}
+
+            if self.tool_registry.autonomy_policy.emergency_stop:
+                return {
+                    "ok": False,
+                    "error": "Arret d'urgence actif : delegation suspendue par l'utilisateur.",
+                }
+            current_depth = max(self.subagent_depth, _CURRENT_SUBAGENT_DEPTH.get())
+            if current_depth >= 2:
+                return {
+                    "ok": False,
+                    "error": "Profondeur maximale de sous-agents atteinte (2 niveaux maximum).",
+                }
+
+            batch = tasks[:12]
+            if not wait and current_depth == 0:
+                sub_ids = [await _spawn_background_subagent(t, role, None) for t in batch]
+                return {
+                    "ok": True,
+                    "status": "started",
+                    "background": True,
+                    "count": len(sub_ids),
+                    "subagent_ids": sub_ids,
+                    "role": role,
+                    "message": (
+                        "Sous-agents généraux lancés en arrière-plan sans bloquer l'agent principal. "
+                        "Tu peux répondre immédiatement à l'utilisateur ; les résultats lui seront notifiés automatiquement dès la fin."
+                    ),
+                }
+
+            async def _run_tracked(task_item: str) -> dict[str, Any]:
+                sub_id = f"sub_{uuid.uuid4().hex[:10]}"
+                await _emit_general_subagent_status(sub_id, task_item, "running")
+                try:
+                    res = await _execute_subagent(task_item, role, None)
+                except Exception as exc:
+                    await _emit_general_subagent_status(
+                        sub_id, task_item, "failed", error=str(exc)
+                    )
+                    raise
+                ok = bool(res.get("ok"))
+                usage_raw = res.get(TOOL_USAGE_KEY)
+                cost = (
+                    float(usage_raw.get("cost_usd", 0.0)) if isinstance(usage_raw, dict) else 0.0
+                )
+                model_used = (
+                    str(usage_raw.get("model", "")) if isinstance(usage_raw, dict) else ""
+                )
+                await _emit_general_subagent_status(
+                    sub_id,
+                    task_item,
+                    "completed" if ok else "failed",
+                    model=model_used,
+                    cost_usd=cost,
+                    error=res.get("error"),
+                )
+                return res
+
             results = await asyncio.gather(
-                *[_execute_subagent(task, role, None) for task in tasks[:6]],
+                *[_run_tracked(task) for task in batch],
                 return_exceptions=True,
             )
             payload: list[dict[str, Any]] = []
-            for task, result in zip(tasks[:6], results, strict=False):
+            for task, result in zip(batch, results, strict=False):
                 if isinstance(result, BaseException):
                     payload.append({"task": task, "ok": False, "error": str(result)})
                 else:
@@ -374,7 +870,7 @@ class AgentLoop:
                 name="delegate_subagent",
                 description=(
                     "Délègue une action ponctuelle (commande shell, lancement d'app/GUI/serveur, vérification de port ou modification ciblée) "
-                    "ou une sous-tâche spécialisée à un sous-agent autonome rapide, sans lancer de plan lourd."
+                    "ou une sous-tâche spécialisée au sous-agent général indépendant en arrière-plan, sans jamais bloquer l'agent conversationnel principal."
                 ),
                 handler=_handle_delegate_subagent,
                 args_model=DelegateSubagentArgs,
@@ -386,8 +882,8 @@ class AgentLoop:
                 ToolSpec(
                     name="delegate_subagents",
                     description=(
-                        "Lance 2 à 6 sous-tâches indépendantes en parallèle et rend leurs résultats. "
-                        "À utiliser dès que plusieurs recherches ou vérifications ne dépendent pas l'une de l'autre."
+                        "Lance 2 à 12 sous-tâches indépendantes en parallèle en arrière-plan sans bloquer l'agent principal. "
+                        "À utiliser dès que plusieurs recherches, éditions ou vérifications ne dépendent pas l'une de l'autre."
                     ),
                     handler=_handle_delegate_subagents,
                     args_model=DelegateSubagentsArgs,
@@ -456,6 +952,22 @@ class AgentLoop:
             effective_ask, user_input = extract_ask_flag(user_input)
         else:
             effective_ask = ask_terminal_approval
+        if self.subagent_depth == 0 and self._background_subagent_results:
+            finished = self._background_subagent_results[:]
+            self._background_subagent_results.clear()
+            notes = []
+            for item in finished[-5:]:
+                status_lbl = "succès" if item.get("ok") else "échec"
+                detail = item.get("result") or item.get("error") or ""
+                notes.append(
+                    f"- [{item.get('subagent_id')}] ({status_lbl}) Tâche: {item.get('task')} -> {detail[:500]}"
+                )
+            user_input = (
+                f"{user_input}\n\n"
+                "[Sous-agents généraux terminés en arrière-plan depuis le dernier tour :\n"
+                + "\n".join(notes)
+                + "]"
+            )
         async with self._turn_lock:
             return await self._run_turn_locked(
                 user_input=user_input,
@@ -577,7 +1089,8 @@ class AgentLoop:
                 user_input
             ):
                 require_trusted_provider = True
-            context_messages = self.memory_engine.assemble_context(
+            context_messages = await asyncio.to_thread(
+                self.memory_engine.assemble_context,
                 query=user_input,
                 history=self.history,
                 live_state=effective_live_state,
@@ -701,6 +1214,23 @@ class AgentLoop:
                     recent_tools=sticky_tools if tool_subset_enabled else None,
                 )
 
+                if (
+                    role_name == "hocs"
+                    and effective_max_iters is not None
+                    and effective_max_iters >= 2
+                    and iteration == effective_max_iters
+                ):
+                    final_hocs_msg = Message(
+                        role=Role.USER,
+                        content=(
+                            "[SYSTÈME] Dernière itération HOCS : n'appelle plus d'outils "
+                            "et rends immédiatement ton verdict JSON final (PASS ou FAIL)."
+                        ),
+                    )
+                    self.history.append(final_hocs_msg)
+                    context_messages.append(final_hocs_msg)
+                    tools_schema = []
+
                 text_chunks: list[str] = []
                 turn_tool_calls: list[ToolCall] = []
                 in_flight_tool_tasks: dict[str, asyncio.Task[ToolResult]] = {}
@@ -708,6 +1238,19 @@ class AgentLoop:
                 allow_early_dispatch = not (autonomous_run or supervised_subagent)
 
                 pruned_messages = self._prune_old_snapshots(context_messages, keep_recent=2)
+                from jarvis_core.memory.engine import MemoryEngine
+
+                last_tool_idx = max(
+                    (i for i, m in enumerate(pruned_messages) if m.role == Role.TOOL),
+                    default=-1,
+                )
+                if last_tool_idx > 0:
+                    pruned_messages = [
+                        MemoryEngine._compact_tool_message(m)
+                        if (m.role == Role.TOOL and i != last_tool_idx)
+                        else m
+                        for i, m in enumerate(pruned_messages)
+                    ]
                 stream_kwargs: dict[str, Any] = {
                     "role": role_name,
                     "messages": pruned_messages,
@@ -757,8 +1300,23 @@ class AgentLoop:
                     turn_tool_calls.clear()
                     await self._cancel_in_flight(in_flight_tool_tasks)
                     try:
+                        last_stream_hb_mono = time.monotonic()
                         async with asyncio.timeout(effective_step_timeout):
                             async for delta in self.router.stream(**stream_kwargs):
+                                if on_heartbeat is not None:
+                                    now_hb = time.monotonic()
+                                    if now_hb - last_stream_hb_mono >= self.STREAM_HEARTBEAT_INTERVAL_S:
+                                        last_stream_hb_mono = now_hb
+                                        await self._maybe_call(
+                                            on_heartbeat,
+                                            {
+                                                "phase": "llm_stream",
+                                                "iteration": iteration,
+                                                "total_tokens": total_tokens,
+                                                "total_cost": total_cost,
+                                                "consecutive_errors": consecutive_errors,
+                                            },
+                                        )
                                 if delta.text:
                                     self._set_state(AgentState.SPEAKING)
                                     text_chunks.append(delta.text)
@@ -785,6 +1343,8 @@ class AgentLoop:
                                                 )
                                 if delta.usage:
                                     usages.append(delta.usage)
+                                    if int(delta.usage.tokens_in) > 0:
+                                        self._last_tokens_in = int(delta.usage.tokens_in)
                                     total_tokens += int(delta.usage.tokens_in) + int(
                                         delta.usage.tokens_out
                                     )

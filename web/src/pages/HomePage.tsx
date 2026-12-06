@@ -1,18 +1,19 @@
 import {
   Suspense,
   lazy,
-  useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
 } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
 import { GoalTrackerCard } from "../components/GoalTrackerCard";
 import { Icon } from "../components/Icon";
 import { RichText } from "../components/RichText";
 import { SlashCommandMenu } from "../components/SlashCommandMenu";
-import { formatModelLabel } from "../lib/modelLabels";
+import { formatModelLabel, LLM_PROVIDER_OPTIONS, MODELS_BY_PROVIDER } from "../lib/modelLabels";
 import { spherePillLabel } from "../lib/stateLabel";
 import { useSlashComposer } from "../lib/useSlashComposer";
 import { useJarvisStore, type ThinkingMode } from "../store/useJarvisStore";
@@ -24,17 +25,21 @@ const VoiceSphere = lazy(() =>
   import("../sphere/VoiceSphere").then((m) => ({ default: m.VoiceSphere }))
 );
 
-/** Frame caméra conservée en mémoire pour le crossfade (double buffer). */
-interface CameraFrame {
-  url: string;
-  seq: number;
+/** Recherche la séquence ASCII ``\r\n\r\n`` dans un tampon binaire. */
+function findHeaderEnd(buf: Uint8Array, from = 0): number {
+  for (let i = from; i <= buf.length - 4; i += 1) {
+    if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 interface HomePageProps {
   audioEngine: AudioEngine;
   onSendText: (text: string) => void;
   onToggleSensor: (sensor: SensorName, paused: boolean) => void;
-  onSelectModel: (model: string) => void;
+  onSelectModel: (model: string, provider?: string) => void;
   onSelectThinking: (mode: ThinkingMode) => void;
   onInterrupt: () => void;
   onOpenGoals?: () => void;
@@ -66,11 +71,17 @@ const THINKING_OPTIONS: { value: ThinkingMode; label: string }[] = [
   { value: "high", label: "Profond" },
 ];
 
-const QUICK_PROMPTS = [
-  "Résume mes derniers échanges",
-  "État de mes objectifs",
-  "Vérifie mes alertes en attente",
-];
+function buildTimeGreeting(name?: string | null): string {
+  const hour = new Date().getHours();
+  const salutation =
+    hour >= 5 && hour < 18
+      ? "Bonjour"
+      : hour >= 18 && hour < 22
+        ? "Bonsoir"
+        : "Bonne nuit";
+  const cleanName = (name || "").trim();
+  return cleanName ? `${salutation}, ${cleanName}` : salutation;
+}
 
 export function HomePage({
   audioEngine,
@@ -88,10 +99,12 @@ export function HomePage({
   const finalTranscript = useJarvisStore((s) => s.finalTranscript);
   const streamingText = useJarvisStore((s) => s.streamingText);
   const streamingMessageId = useJarvisStore((s) => s.streamingMessageId);
+  const streamingStepBoundary = useJarvisStore((s) => s.streamingStepBoundary);
   const streamingStepCount = useJarvisStore((s) => s.streamingStepCount);
   const messages = useJarvisStore((s) => s.messages);
   const sensors = useJarvisStore((s) => s.sensors);
   const activeModel = useJarvisStore((s) => s.activeModel);
+  const activeProvider = useJarvisStore((s) => s.activeProvider);
   const thinkingMode = useJarvisStore((s) => s.thinkingMode);
   const lastInterruptedAt = useJarvisStore((s) => s.lastInterruptedAt);
   const sessionStartedAt = useJarvisStore((s) => s.sessionStartedAt);
@@ -102,61 +115,45 @@ export function HomePage({
   const toggleTerminalMode = useJarvisStore((s) => s.toggleTerminalMode);
   const voiceMode = useJarvisStore((s) => s.voiceMode);
   const wakeWordEnabled = useJarvisStore((s) => s.wakeWordEnabled);
+  const workspace = useJarvisStore((s) => s.workspace);
+  const liveSubagents = useJarvisStore((s) => s.liveSubagents);
+  const pendingTools = useJarvisStore((s) => s.pendingTools);
 
-  const activeGoal = Object.values(goalsMap)
-    .filter((g) =>
-      ["planning", "running", "verifying", "waiting_user", "waiting_approval", "paused_budget"].includes(
-        g.status
-      )
-    )
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+  const hasPendingDelegation = Object.values(pendingTools).some(
+    (t) => t.name === "delegate_subagent" || t.name === "delegate_subagents"
+  );
+  const hasActiveSubagent =
+    Object.values(liveSubagents).some(
+      (w) => w.status === "running" || w.status === "retrying"
+    ) || hasPendingDelegation;
+  const delegatedInBackground =
+    hasActiveSubagent && (streamingStepBoundary || !streamingText || hasPendingDelegation);
+  const homeSphereState =
+    (delegatedInBackground && (sphereState === "thinking" || sphereState === "speaking")) ||
+    (sphereState === "thinking" && hasActiveSubagent)
+      ? "idle"
+      : sphereState;
+  const effectiveStreamingText = delegatedInBackground ? "" : streamingText;
+
+  const activeGoal = useMemo(
+    () =>
+      Object.values(goalsMap)
+        .filter((g) =>
+          ["planning", "running", "verifying", "waiting_user", "waiting_approval", "paused_budget"].includes(
+            g.status
+          )
+        )
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0],
+    [goalsMap]
+  );
 
   const [input, setInput] = useState("");
   const [expandedPreview, setExpandedPreview] = useState(false);
-  // Aperçu caméra : double buffer (2 frames max) pour un crossfade doux à 1 Hz.
-  // La frame la plus récente apparaît en fondu par-dessus la précédente, qui
-  // reste affichée jusqu'à la fin de la transition (aucun flash blanc).
-  const [cameraFrames, setCameraFrames] = useState<CameraFrame[]>([]);
-  // Séquences des frames déjà décodées par le navigateur : une frame ne devient
-  // visible qu'une fois chargée, ce qui garantit un fondu sans flash blanc.
-  const [cameraLoadedSeqs, setCameraLoadedSeqs] = useState<number[]>([]);
-  const cameraFramesRef = useRef<CameraFrame[]>([]);
-  const cameraLoadedSeqsRef = useRef<number[]>([]);
-  const cameraSeqRef = useRef(0);
-
-  const pushCameraFrame = useCallback((url: string) => {
-    const seq = cameraSeqRef.current + 1;
-    cameraSeqRef.current = seq;
-    const prev = cameraFramesRef.current;
-    const loaded = cameraLoadedSeqsRef.current;
-    const all = [...prev, { url, seq }];
-    // On conserve au plus 2 frames : la plus récente, plus la dernière frame
-    // réellement décodée (qui sert de fond pendant le fondu). Si la nouvelle
-    // frame n'est pas encore décodée, l'ancienne reste affichée : jamais d'écran
-    // vide, et le tampon ne peut pas croître indéfiniment.
-    const newestLoaded = [...all].reverse().find((frame) => loaded.includes(frame.seq));
-    const keep = new Set<number>([seq]);
-    if (newestLoaded) keep.add(newestLoaded.seq);
-    const next = all.filter((frame) => keep.has(frame.seq));
-    for (const frame of all) {
-      if (!keep.has(frame.seq)) URL.revokeObjectURL(frame.url);
-    }
-    const keptSeqs = new Set(next.map((frame) => frame.seq));
-    cameraFramesRef.current = next;
-    cameraLoadedSeqsRef.current = loaded.filter((s) => keptSeqs.has(s));
-    setCameraFrames(next);
-    setCameraLoadedSeqs(cameraLoadedSeqsRef.current);
-  }, []);
-
-  const clearCameraFrames = useCallback(() => {
-    const prev = cameraFramesRef.current;
-    if (prev.length === 0) return;
-    for (const frame of prev) URL.revokeObjectURL(frame.url);
-    cameraFramesRef.current = [];
-    cameraLoadedSeqsRef.current = [];
-    setCameraFrames([]);
-    setCameraLoadedSeqs([]);
-  }, []);
+  // Aperçu caméra : flux MJPEG temps réel à la fréquence native de la caméra
+  // dessiné sur un <canvas> (zéro re-render React par image ; l'analyse reste à 1 Hz).
+  const [cameraLive, setCameraLive] = useState(false);
+  const [cameraFps, setCameraFps] = useState<number | null>(null);
+  const cameraCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [goalExpanded, setGoalExpanded] = useState(false);
   const [composerMenuOpen, setComposerMenuOpen] = useState(false);
@@ -288,80 +285,172 @@ export function HomePage({
 
   useEffect(() => {
     if (!cameraActive) {
-      clearCameraFrames();
+      setCameraLive(false);
+      setCameraFps(null);
       return;
     }
+
     let cancelled = false;
-    let inFlight = false;
-    let timer: number | null = null;
+    let streamController: AbortController | null = null;
+    let retryTimer: number | null = null;
     let consecutiveFailures = 0;
-    const controller = new AbortController();
+    let pendingJpeg: Uint8Array<ArrayBuffer> | null = null;
+    let decoding = false;
+    const headerDecoder = new TextDecoder("ascii");
 
-    const CAMERA_POLL_NOMINAL_MS = 1000;
-    const CAMERA_POLL_MAX_MS = 5000;
-
-    function scheduleNext(delay: number) {
-      if (cancelled) return;
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = null;
-        void pollFrame();
-      }, delay);
-    }
-
-    async function pollFrame() {
-      if (cancelled) return;
-      if (inFlight || document.hidden) {
-        scheduleNext(CAMERA_POLL_NOMINAL_MS);
-        return;
-      }
-      inFlight = true;
-      let nextDelay = CAMERA_POLL_NOMINAL_MS;
+    const drawLatestFrame = async () => {
+      if (decoding) return;
+      decoding = true;
       try {
-        const blob = await apiClient.fetchCameraFrameBlob(controller.signal);
-        if (cancelled) return;
-        // Double buffer : la frame précédente reste affichée le temps du fondu,
-        // puis son object URL est révoqué (voir pushCameraFrame).
-        pushCameraFrame(URL.createObjectURL(blob));
-        // Succès : retour au rythme nominal
-        consecutiveFailures = 0;
-      } catch {
-        if (cancelled) return;
-        // Échec : backoff progressif 1s -> 2s -> 4s -> 5s (plafond)
-        consecutiveFailures += 1;
-        nextDelay = Math.min(
-          CAMERA_POLL_NOMINAL_MS * 2 ** (consecutiveFailures - 1),
-          CAMERA_POLL_MAX_MS
-        );
+        while (!cancelled && pendingJpeg !== null) {
+          const bytes = pendingJpeg;
+          pendingJpeg = null;
+          const canvas = cameraCanvasRef.current;
+          if (!canvas) continue;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) continue;
+          try {
+            const blob = new Blob([bytes], { type: "image/jpeg" });
+            if (typeof createImageBitmap === "function") {
+              const bitmap = await createImageBitmap(blob);
+              try {
+                if (cancelled) return;
+                if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+                  canvas.width = bitmap.width;
+                  canvas.height = bitmap.height;
+                }
+                ctx.drawImage(bitmap, 0, 0);
+              } finally {
+                bitmap.close();
+              }
+            }
+            setCameraLive((prev) => (prev ? prev : true));
+          } catch {
+            // Image corrompue isolée : on passe directement à la suivante.
+          }
+        }
       } finally {
-        inFlight = false;
+        decoding = false;
       }
-      scheduleNext(nextDelay);
-    }
-
-    // Reprise immédiate du polling quand l'onglet redevient visible
-    const onVisibilityChange = () => {
-      if (cancelled || document.hidden) return;
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
-      if (!inFlight) void pollFrame();
     };
-    document.addEventListener("visibilitychange", onVisibilityChange);
 
-    void pollFrame();
+    const enqueueJpeg = (jpeg: Uint8Array<ArrayBuffer>) => {
+      pendingJpeg = jpeg;
+      void drawLatestFrame();
+    };
+
+    const scheduleReconnect = () => {
+      if (cancelled || document.hidden) return;
+      const delay = Math.min(500 * 2 ** Math.max(0, consecutiveFailures - 1), 5000);
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        void startStream();
+      }, delay);
+    };
+
+    const startStream = async () => {
+      if (cancelled || document.hidden) return;
+      streamController?.abort();
+      const controller = new AbortController();
+      streamController = controller;
+
+      try {
+        const resp = await apiClient.openCameraStream(controller.signal);
+        if (cancelled) return;
+        const rawFps = Number(resp.headers.get("X-Camera-Fps"));
+        if (Number.isFinite(rawFps) && rawFps > 0) {
+          setCameraFps(Math.round(rawFps));
+        }
+        const reader = resp.body?.getReader();
+        if (!reader) {
+          throw new Error("Flux MJPEG indisponible");
+        }
+        consecutiveFailures = 0;
+
+        let buffer = new Uint8Array(0);
+        while (!cancelled) {
+          const { done, value } = await reader.read();
+          if (done || cancelled) break;
+          if (!value || value.byteLength === 0) continue;
+
+          const merged = new Uint8Array(buffer.byteLength + value.byteLength);
+          merged.set(buffer, 0);
+          merged.set(value, buffer.byteLength);
+          buffer = merged;
+
+          // Extraction des trames MJPEG délimitées par Content-Length.
+          while (true) {
+            const headerEnd = findHeaderEnd(buffer);
+            if (headerEnd === -1) {
+              // Garde-fou mémoire si aucun en-tête valide n'arrive
+              if (buffer.byteLength > 2 * 1024 * 1024) {
+                buffer = new Uint8Array(0);
+              }
+              break;
+            }
+            const headerText = headerDecoder.decode(buffer.subarray(0, headerEnd));
+            const lenMatch = /content-length:\s*(\d+)/i.exec(headerText);
+            if (!lenMatch) {
+              buffer = buffer.slice(headerEnd + 4);
+              continue;
+            }
+            const contentLength = Number(lenMatch[1]);
+            if (!Number.isFinite(contentLength) || contentLength <= 0 || contentLength > 10 * 1024 * 1024) {
+              buffer = buffer.slice(headerEnd + 4);
+              continue;
+            }
+            const bodyStart = headerEnd + 4;
+            const bodyEnd = bodyStart + contentLength;
+            if (buffer.byteLength < bodyEnd) break;
+
+            const jpeg = buffer.slice(bodyStart, bodyEnd);
+            buffer = buffer.slice(bodyEnd);
+            enqueueJpeg(jpeg);
+          }
+        }
+      } catch {
+        if (cancelled || controller.signal.aborted) return;
+        consecutiveFailures += 1;
+      }
+
+      if (!cancelled && !document.hidden) {
+        if (consecutiveFailures === 0) consecutiveFailures = 1;
+        scheduleReconnect();
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (cancelled) return;
+      if (document.hidden) {
+        streamController?.abort();
+        streamController = null;
+        if (retryTimer !== null) {
+          window.clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+      } else {
+        consecutiveFailures = 0;
+        void startStream();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    void startStream();
+
     return () => {
       cancelled = true;
-      controller.abort();
+      streamController?.abort();
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
       }
-      clearCameraFrames();
+      pendingJpeg = null;
+      setCameraLive(false);
+      setCameraFps(null);
     };
-  }, [cameraActive, clearCameraFrames, pushCameraFrame]);
+  }, [cameraActive]);
 
   // Synchronise en direct la transcription vocale dans le champ de saisie
   useEffect(() => {
@@ -382,9 +471,10 @@ export function HomePage({
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, [input]);
 
-  const modelOptions = QUICK_MODELS.includes(activeModel)
-    ? QUICK_MODELS
-    : [activeModel, ...QUICK_MODELS];
+  const providerModels = MODELS_BY_PROVIDER[activeProvider] ?? QUICK_MODELS;
+  const modelOptions = providerModels.includes(activeModel)
+    ? providerModels
+    : [activeModel, ...providerModels];
 
   const lastAssistant = [...messages]
     .reverse()
@@ -426,22 +516,39 @@ export function HomePage({
 
   let who: string | null = null;
   let liveLine = "";
-  if (streamingText) {
+  if (effectiveStreamingText) {
     who = "Jarvis";
-    liveLine = streamingText;
-  } else if (sphereState === "thinking") {
+    liveLine = effectiveStreamingText;
+  } else if (homeSphereState === "thinking") {
     who = "Jarvis";
     liveLine = "Jarvis réfléchit…";
   } else if (lastAssistant?.content) {
     who = "Jarvis";
     liveLine = lastAssistant.content;
   }
+  const onboardingQuery = useQuery({
+    queryKey: ["onboarding-status"],
+    queryFn: apiClient.getOnboardingStatus,
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const preferredName = useMemo(() => {
+    for (const mod of onboardingQuery.data?.modules ?? []) {
+      const q = mod.questions.find((item) => item.field_key === "preferred_name");
+      if (q?.known_value?.trim()) return q.known_value.trim();
+    }
+    return null;
+  }, [onboardingQuery.data]);
+
+  const greetingText = buildTimeGreeting(preferredName);
+
   const isPlaceholder = !liveLine;
   if (isPlaceholder) {
     liveLine =
       sphereState === "offline"
         ? "Le service jarvis-core ne répond pas. Les messages passeront par l'API dès son retour."
-        : "Posez une question, ou activez le micro ci-dessous pour parler.";
+        : greetingText;
   }
 
   const TRUNCATE_LIMIT = 240;
@@ -460,8 +567,10 @@ export function HomePage({
       ? `${cleanLine.slice(0, TRUNCATE_LIMIT).trimEnd()}…`
       : cleanLine;
   const isBusy =
-    sphereState === "thinking" || sphereState === "speaking" || Boolean(streamingText);
-  const isWaveActive = Boolean(streamingText);
+    homeSphereState === "thinking" ||
+    homeSphereState === "speaking" ||
+    Boolean(effectiveStreamingText);
+  const isWaveActive = Boolean(effectiveStreamingText);
   const showSuiteBtn = isTruncatable || (hasSuiteMarker && !isBusy);
 
   useEffect(() => {
@@ -513,30 +622,90 @@ export function HomePage({
     THINKING_OPTIONS.find((t) => t.value === thinkingMode)?.label ?? thinkingMode;
   // Le badge doit refleter le travail reel : un objectif ou une tache autonome
   // tourne sans evenement "state", donc sphereState reste "idle" pendant ce temps.
-  const workingInBackground = activity?.working ?? false;
+  const workingInBackground = (activity?.working ?? false) || hasActiveSubagent;
   const queuedTurns = useJarvisStore((s) => s.queuedTurns);
-  const basePillLabel = spherePillLabel(sphereState, voiceMode, activity);
+  const basePillLabel = spherePillLabel(homeSphereState, voiceMode, activity, hasActiveSubagent);
+  const hasGoal = Boolean(activeGoal) || goalMode;
+  const pillBaseWithGoal = hasGoal ? `${basePillLabel} - objectif en cours` : basePillLabel;
   const pillLabel =
-    queuedTurns > 0 ? `${basePillLabel} · ${queuedTurns} en attente` : basePillLabel;
+    queuedTurns > 0 ? `${pillBaseWithGoal} · ${queuedTurns} en attente` : pillBaseWithGoal;
   const pillDetail = sphereState === "idle" && workingInBackground ? activity?.label ?? "" : "";
 
   return (
-    <section className="home" data-sphere-state={sphereState} aria-label="Accueil vocal">
+    <section className="home" data-sphere-state={homeSphereState} aria-label="Accueil vocal">
       <div className="home__top">
-        <span
-          className="state-pill"
-          data-state={sphereState}
-          data-voice-mode={voiceMode}
-          data-working={workingInBackground ? "true" : undefined}
-          title={pillDetail || undefined}
-          data-testid="sphere-state-badge"
-        >
-          <span className="dot" aria-hidden="true" />
-          {pillLabel}
-        </span>
+        <div className="state-pill-wrap" ref={goalWidgetRef}>
+          <button
+            type="button"
+            className="state-pill"
+            data-state={homeSphereState}
+            data-voice-mode={voiceMode}
+            data-working={workingInBackground ? "true" : undefined}
+            data-has-goal={hasGoal ? "true" : undefined}
+            title={pillDetail || (hasGoal ? "Cliquer pour afficher l'objectif en cours" : undefined)}
+            aria-expanded={goalExpanded}
+            aria-controls="home-goal-popover"
+            data-testid="sphere-state-badge"
+            onClick={() => setGoalExpanded((v) => !v)}
+          >
+            <span className="dot" aria-hidden="true" />
+            {pillLabel}
+          </button>
+
+          {goalExpanded && (
+            <div
+              id="home-goal-popover"
+              className="goal-popover"
+              role="dialog"
+              aria-label="Mode Objectif"
+            >
+              <div className="goal-popover__head">
+                <span className="goal-popover__title">Mode Objectif autonome</span>
+                <button
+                  type="button"
+                  className="goal-popover__toggle"
+                  aria-pressed={goalMode}
+                  onClick={() => setGoalMode(!goalMode)}
+                >
+                  {goalMode ? "Activé" : "Désactivé"}
+                </button>
+              </div>
+              <p className="goal-popover__hint">
+                Chaque message lance un objectif supervisé avec sous-agents et vérification finale.
+              </p>
+              {activeGoal && (
+                <GoalTrackerCard
+                  goal={activeGoal}
+                  compact
+                  onOpenGoals={
+                    onOpenGoals
+                      ? () => {
+                          setGoalExpanded(false);
+                          onOpenGoals();
+                        }
+                      : undefined
+                  }
+                />
+              )}
+              {!activeGoal && onOpenGoals && (
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  onClick={() => {
+                    setGoalExpanded(false);
+                    onOpenGoals();
+                  }}
+                >
+                  <Icon name="target" size={14} />
+                  Ouvrir la page Agents
+                </button>
+              )}
+            </div>
+          )}
+        </div>
 
         <div className="home__controls">
-          <div style={{ position: "relative" }} ref={popoverRef}>
+          <div className="home__model-wrap" ref={popoverRef}>
             <button
               ref={modelTriggerRef}
               type="button"
@@ -551,6 +720,9 @@ export function HomePage({
               <span className="model-trigger__think">{currentThinkingLabel}</span>
               <Icon name="chevron" size={13} className="model-trigger__chev" />
             </button>
+            <span className="home__workspace-hint" title={workspace || "Aucun workspace actif"}>
+              Workspace : {workspace || "aucun"}
+            </span>
 
             {modelPopoverOpen && (
               <div
@@ -563,12 +735,38 @@ export function HomePage({
                 tabIndex={-1}
               >
                 <label className="model-popover__field">
+                  <span>Fournisseur</span>
+                  <select
+                    aria-label="Fournisseur agent actif"
+                    className="select select--sm"
+                    value={activeProvider}
+                    onChange={(e) => {
+                      const nextProvider = e.target.value;
+                      const list = MODELS_BY_PROVIDER[nextProvider] ?? QUICK_MODELS;
+                      const nextModel = list.includes(activeModel)
+                        ? activeModel
+                        : (list[0] ?? activeModel);
+                      onSelectModel(nextModel, nextProvider);
+                    }}
+                  >
+                    {LLM_PROVIDER_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                    {!LLM_PROVIDER_OPTIONS.some((opt) => opt.value === activeProvider) && (
+                      <option value={activeProvider}>{activeProvider}</option>
+                    )}
+                  </select>
+                </label>
+
+                <label className="model-popover__field">
                   <span>Modèle actif</span>
                   <select
                     aria-label="Modèle agent actif"
                     className="select select--sm"
                     value={activeModel}
-                    onChange={(e) => onSelectModel(e.target.value)}
+                    onChange={(e) => onSelectModel(e.target.value, activeProvider)}
                   >
                     {modelOptions.map((m) => (
                       <option key={m} value={m}>
@@ -598,175 +796,55 @@ export function HomePage({
               </div>
             )}
           </div>
-
-          <div
-            className="goal-widget"
-            ref={goalWidgetRef}
-            data-active={goalMode || Boolean(activeGoal) ? "true" : "false"}
-            data-testid="home-goal-widget"
-          >
-            <span className="goal-widget__status">
-              <span className="dot" aria-hidden="true" />
-              {activeGoal
-                ? `Objectif · ${activeGoal.progress_pct}%`
-                : goalMode
-                  ? "Objectif · Actif"
-                  : "Objectif"}
-            </span>
-            {activeGoal && activeGoal.subtasks.length > 0 && (
-              <span className="goal-widget__pips" aria-hidden="true">
-                {activeGoal.subtasks.slice(0, 6).map((sub) => (
-                  <span
-                    key={sub.id}
-                    className="goal-widget__pip"
-                    data-status={sub.status}
-                  />
-                ))}
-              </span>
-            )}
-            <button
-              type="button"
-              className="goal-widget__toggle"
-              aria-expanded={goalExpanded}
-              aria-controls="home-goal-popover"
-              onClick={() => setGoalExpanded((v) => !v)}
-            >
-              {goalExpanded ? "Réduire" : "Développer"}
-            </button>
-
-            {goalExpanded && (
-              <div
-                id="home-goal-popover"
-                className="goal-popover"
-                role="dialog"
-                aria-label="Mode Objectif"
-              >
-                <div className="goal-popover__head">
-                  <span className="goal-popover__title">Mode Objectif autonome</span>
-                  <button
-                    type="button"
-                    className="goal-popover__toggle"
-                    aria-pressed={goalMode}
-                    onClick={() => setGoalMode(!goalMode)}
-                  >
-                    {goalMode ? "Activé" : "Désactivé"}
-                  </button>
-                </div>
-                <p className="goal-popover__hint">
-                  Chaque message lance un objectif supervisé avec sous-agents et vérification finale.
-                </p>
-                {activeGoal && (
-                  <GoalTrackerCard
-                    goal={activeGoal}
-                    compact
-                    onOpenGoals={
-                      onOpenGoals
-                        ? () => {
-                            setGoalExpanded(false);
-                            onOpenGoals();
-                          }
-                        : undefined
-                    }
-                  />
-                )}
-                {!activeGoal && onOpenGoals && (
-                  <button
-                    type="button"
-                    className="btn btn--sm"
-                    onClick={() => {
-                      setGoalExpanded(false);
-                      onOpenGoals();
-                    }}
-                  >
-                    <Icon name="target" size={14} />
-                    Ouvrir la page Objectifs
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
         </div>
       </div>
 
       {cameraActive && (
         <figure
           className="camera-preview"
-          data-loading={cameraLoadedSeqs.length === 0 ? "true" : "false"}
+          data-loading={cameraLive ? "false" : "true"}
         >
           <div className="camera-preview__viewport">
-            {cameraLoadedSeqs.length === 0 && (
+            {!cameraLive && (
               <div className="camera-preview__shimmer" aria-hidden="true">
                 <span className="camera-preview__shimmer-bar" />
                 <span className="camera-preview__shimmer-bar" />
                 <span className="camera-preview__shimmer-bar" />
               </div>
             )}
-            {cameraFrames.map((frame) => (
-              <img
-                key={frame.seq}
-                className="camera-preview__img"
-                data-active={cameraLoadedSeqs.includes(frame.seq) ? "true" : "false"}
-                src={frame.url}
-                alt="Flux caméra en direct"
-                width={208}
-                height={156}
-                decoding="async"
-                draggable={false}
-                onLoad={() => {
-                  // Le fondu ne démarre qu'après décodage : la frame sortante
-                  // reste pleinement opaque pendant le chargement de la suivante.
-                  requestAnimationFrame(() => {
-                    if (cameraLoadedSeqsRef.current.includes(frame.seq)) return;
-                    cameraLoadedSeqsRef.current = [
-                      ...cameraLoadedSeqsRef.current,
-                      frame.seq,
-                    ];
-                    setCameraLoadedSeqs(cameraLoadedSeqsRef.current);
-                  });
-                }}
-                onError={() => {
-                  // Frame illisible : on la retire pour ne pas bloquer le fondu
-                  // sur une image morte (le shimmer reprend si plus rien n'est décodé).
-                  const remaining = cameraFramesRef.current.filter(
-                    (f) => f.seq !== frame.seq
-                  );
-                  cameraFramesRef.current = remaining;
-                  cameraLoadedSeqsRef.current = cameraLoadedSeqsRef.current.filter(
-                    (s) => s !== frame.seq
-                  );
-                  URL.revokeObjectURL(frame.url);
-                  setCameraFrames(remaining);
-                  setCameraLoadedSeqs(cameraLoadedSeqsRef.current);
-                }}
-              />
-            ))}
+            <canvas
+              ref={cameraCanvasRef}
+              className="camera-preview__img"
+              data-active={cameraLive ? "true" : "false"}
+              aria-label="Flux caméra en direct"
+            />
             <span
               className="camera-preview__badge"
-              data-live={cameraLoadedSeqs.length > 0 ? "true" : "false"}
+              data-live={cameraLive ? "true" : "false"}
             >
               <span className="camera-preview__badge-dot" aria-hidden="true" />
-              {cameraLoadedSeqs.length > 0 ? "Live 1Hz" : "Connexion…"}
+              {cameraLive ? (cameraFps ? `Live ${cameraFps}fps` : "Live") : "Connexion…"}
             </span>
           </div>
           <figcaption className="sr-only">
-            Aperçu caméra rafraîchi une fois par seconde
+            Aperçu caméra en direct à fréquence native (analyse à 1 Hz)
           </figcaption>
         </figure>
       )}
 
       <div className="home__stage">
-        <div className="sphere-stage" data-state={sphereState}>
+        <div className="sphere-stage" data-state={homeSphereState}>
           <div className="sphere-orbit" aria-hidden="true" />
           <Suspense
             fallback={
               <div
                 className="sphere-wrapper"
                 data-testid="jarvis-sphere"
-                data-sphere-state={sphereState}
+                data-sphere-state={homeSphereState}
                 data-renderer="canvas2d"
               >
                 <SphereFallback2D
-                  sphereState={sphereState}
+                  sphereState={homeSphereState}
                   theme={theme}
                   amplitude={0.12}
                   reducedMotion={false}
@@ -774,7 +852,7 @@ export function HomePage({
               </div>
             }
           >
-            <VoiceSphere audioEngine={audioEngine} />
+            <VoiceSphere audioEngine={audioEngine} sphereStateOverride={homeSphereState} />
           </Suspense>
         </div>
 
@@ -815,20 +893,6 @@ export function HomePage({
               ) : (
                 <RichText content={displayLine} />
               )}
-            </div>
-          )}
-          {isPlaceholder && sphereState !== "offline" && (
-            <div className="quick-prompts" aria-label="Suggestions rapides">
-              {QUICK_PROMPTS.map((q) => (
-                <button
-                  key={q}
-                  type="button"
-                  className="quick-prompt"
-                  onClick={() => onSendText(q)}
-                >
-                  {q}
-                </button>
-              ))}
             </div>
           )}
           {showSuiteBtn && (

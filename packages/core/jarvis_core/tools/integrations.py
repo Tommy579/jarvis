@@ -13,6 +13,7 @@ from ..integrations.apple_calendar import AppleCalendarIntegration
 from ..integrations.gmail import GmailIntegration
 from ..integrations.google_calendar import GoogleCalendarIntegration
 from ..integrations.outlook import OutlookCalendarIntegration, OutlookMailIntegration
+from ..integrations.tiktok import TikTokIntegration
 from ..integrations.trading_bot import read_trading_status
 from .registry import ToolSpec
 
@@ -61,6 +62,56 @@ class TradingStatusArgs(BaseModel):
     )
 
 
+class TikTokCreatorInfoArgs(BaseModel):
+    pass
+
+
+class TikTokUploadDraftArgs(BaseModel):
+    video_path: str | None = Field(
+        default=None,
+        description="Chemin du fichier video local (.mp4, .mov ou .webm).",
+    )
+    video_url: str | None = Field(
+        default=None,
+        description="URL HTTPS publique de la video (si pas de fichier local).",
+    )
+
+
+class TikTokPublishVideoArgs(BaseModel):
+    title: str = Field(..., min_length=1, max_length=2200, description="Legende / description avec hashtags.")
+    privacy_level: Literal[
+        "SELF_ONLY",
+        "MUTUAL_FOLLOW_FRIENDS",
+        "FOLLOWER_OF_CREATOR",
+        "PUBLIC_TO_EVERYONE",
+    ] = Field(
+        default="SELF_ONLY",
+        description="Visibilite (SELF_ONLY recommande tant que l'app TikTok n'est pas auditee).",
+    )
+    video_path: str | None = Field(
+        default=None,
+        description="Chemin du fichier video local (.mp4, .mov ou .webm).",
+    )
+    video_url: str | None = Field(
+        default=None,
+        description="URL HTTPS publique de la video (si pas de fichier local).",
+    )
+    disable_duet: bool = Field(default=False, description="Desactiver les Duos.")
+    disable_comment: bool = Field(default=False, description="Desactiver les commentaires.")
+    disable_stitch: bool = Field(default=False, description="Desactiver les Collages (Stitch).")
+    video_cover_timestamp_ms: int = Field(
+        default=1000, ge=0, description="Instant (en ms) de la miniature video."
+    )
+    is_aigc: bool = Field(
+        default=False,
+        description="Indique si la video contient du contenu genere par IA.",
+    )
+
+
+class TikTokPublishStatusArgs(BaseModel):
+    publish_id: str = Field(..., min_length=1, description="Identifiant publish_id retourne par TikTok.")
+
+
 class IntegrationToolkit:
     """Expose les outils Mail et Agenda connectes dans ToolRegistry."""
 
@@ -75,6 +126,10 @@ class IntegrationToolkit:
     @staticmethod
     def _apple_ics_url() -> str:
         return os.environ.get("APPLE_CALENDAR_ICS_URL", "").strip()
+
+    @staticmethod
+    def _tiktok_token() -> str:
+        return os.environ.get("TIKTOK_ACCESS_TOKEN", "").strip()
 
     def _pick_mail_connector(
         self, provider: str
@@ -200,6 +255,61 @@ class IntegrationToolkit:
             audit_limit=args.audit_limit,
         )
 
+    def _get_tiktok_connector(self) -> TikTokIntegration | None:
+        token = self._tiktok_token()
+        if not token:
+            return None
+        return TikTokIntegration(access_token=token, enabled=True)
+
+    async def tiktok_creator_info(self, _args: TikTokCreatorInfoArgs) -> dict[str, Any]:
+        connector = self._get_tiktok_connector()
+        if connector is None:
+            return {"ok": False, "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations)."}
+        try:
+            return await connector.get_creator_info()
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    async def tiktok_upload_draft(self, args: TikTokUploadDraftArgs) -> dict[str, Any]:
+        connector = self._get_tiktok_connector()
+        if connector is None:
+            return {"ok": False, "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations)."}
+        try:
+            return await connector.upload_video_draft(
+                video_path=args.video_path,
+                video_url=args.video_url,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    async def tiktok_publish_video(self, args: TikTokPublishVideoArgs) -> dict[str, Any]:
+        connector = self._get_tiktok_connector()
+        if connector is None:
+            return {"ok": False, "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations)."}
+        try:
+            return await connector.publish_video(
+                title=args.title,
+                privacy_level=args.privacy_level,
+                video_path=args.video_path,
+                video_url=args.video_url,
+                disable_duet=args.disable_duet,
+                disable_comment=args.disable_comment,
+                disable_stitch=args.disable_stitch,
+                video_cover_timestamp_ms=args.video_cover_timestamp_ms,
+                is_aigc=args.is_aigc,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    async def tiktok_publish_status(self, args: TikTokPublishStatusArgs) -> dict[str, Any]:
+        connector = self._get_tiktok_connector()
+        if connector is None:
+            return {"ok": False, "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations)."}
+        try:
+            return await connector.fetch_publish_status(args.publish_id)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     def register_all(self, registry: Any) -> None:
         """Enregistre les outils Mail et Agenda dans ToolRegistry."""
         specs: list[tuple[str, str, type[BaseModel], Any, RiskLevel, bool, str | None]] = [
@@ -256,6 +366,42 @@ class IntegrationToolkit:
                 RiskLevel.READ_ONLY,
                 False,
                 None,
+            ),
+            (
+                "tiktok_creator_info",
+                "Consulte les parametres et niveaux de visibilite autorises pour le compte TikTok connecte.",
+                TikTokCreatorInfoArgs,
+                self.tiktok_creator_info,
+                RiskLevel.READ_ONLY,
+                True,
+                "tiktok",
+            ),
+            (
+                "tiktok_upload_draft",
+                "Envoie une video (.mp4/.mov/.webm ou URL HTTPS) dans les brouillons (inbox) du compte TikTok.",
+                TikTokUploadDraftArgs,
+                self.tiktok_upload_draft,
+                RiskLevel.REVERSIBLE_WRITE,
+                False,
+                None,
+            ),
+            (
+                "tiktok_publish_video",
+                "Publie directement une video sur TikTok (action sensible soumise a confirmation humaine).",
+                TikTokPublishVideoArgs,
+                self.tiktok_publish_video,
+                RiskLevel.SENSITIVE,
+                False,
+                None,
+            ),
+            (
+                "tiktok_publish_status",
+                "Verifie l'etat du traitement ou de la publication d'une video TikTok via son publish_id.",
+                TikTokPublishStatusArgs,
+                self.tiktok_publish_status,
+                RiskLevel.READ_ONLY,
+                True,
+                "tiktok",
             ),
         ]
         for name, desc, args_model, handler, risk, returns_untrusted, untrusted_source in specs:

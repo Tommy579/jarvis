@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -64,12 +65,48 @@ def free_port(preferred: int = 8765) -> int:
         return int(sock.getsockname()[1])
 
 
-def ensure_env_file(root: Path) -> Path:
-    """Cree .env a partir du modele et garantit un JARVIS_API_TOKEN."""
-    env_path = root / ".env"
+def resolve_state_dir(root: Path) -> Path:
+    """Retourne un dossier inscriptible pour .env, journaux et jarvis-data (AppData si Program Files)."""
+    data_override = os.environ.get("JARVIS_DATA_DIR", "").strip()
+    if data_override:
+        cand = Path(data_override).expanduser().resolve().parent
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            probe = cand / ".write-test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            return cand
+        except OSError:
+            pass
+
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        probe = root / ".write-test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return root
+    except OSError:
+        pass
+
+    if os.name == "nt":
+        base = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+        state_dir = base / "JARVIS"
+    else:
+        state_dir = Path.home() / ".local" / "share" / "jarvis"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    return state_dir
+
+
+def ensure_env_file(root: Path, state_dir: Path | None = None) -> Path:
+    """Cree .env a partir du modele (ou du .env installe) et garantit un JARVIS_API_TOKEN."""
+    env_dir = state_dir or root
+    env_path = env_dir / ".env"
+    root_env = root / ".env"
     example = root / ".env.example"
     if not env_path.exists():
-        if example.is_file():
+        if env_dir != root and root_env.is_file():
+            env_path.write_text(root_env.read_text(encoding="utf-8"), encoding="utf-8")
+        elif example.is_file():
             env_path.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
         else:
             env_path.write_text(
@@ -115,7 +152,9 @@ def wait_health(url: str, timeout_s: float = 90.0) -> bool:
     return False
 
 
-def open_window(url: str) -> None:
+def open_window(url: str, state_dir: Path | None = None) -> None:
+    profile_dir = (state_dir or app_root()) / "browser-profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
     candidates = [
         Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
         / "Google/Chrome/Application/chrome.exe",
@@ -128,8 +167,14 @@ def open_window(url: str) -> None:
     ]
     for browser in candidates:
         if browser.is_file():
-            os.spawnl(
-                os.P_NOWAIT, str(browser), str(browser), f"--app={url}", "--window-size=1307,824"
+            subprocess.Popen(
+                [
+                    str(browser),
+                    f"--user-data-dir={profile_dir}",
+                    "--disable-popup-blocking",
+                    f"--app={url}",
+                    "--window-size=1307,824",
+                ]
             )
             return
     webbrowser.open(url)
@@ -150,17 +195,18 @@ def setup_logging(root: Path) -> Path:
 def main() -> int:
     root = app_root()
     resources = resource_root()
-    root.mkdir(parents=True, exist_ok=True)
-    log_path = setup_logging(root)
+    state_dir = resolve_state_dir(root)
+    log_path = setup_logging(state_dir)
     print(f"\n=== Demarrage JARVIS 2.0 ({time.strftime('%Y-%m-%d %H:%M:%S')}) ===")
 
-    env_path = ensure_env_file(root)
+    env_path = ensure_env_file(root, state_dir)
     token = read_token(env_path)
     port = int(os.environ.get("JARVIS_PORT") or free_port())
     base_url = f"http://127.0.0.1:{port}"
 
     os.environ.setdefault("JARVIS_APP_ROOT", str(root))
-    os.environ.setdefault("JARVIS_DATA_DIR", str(root / "jarvis-data"))
+    os.environ.setdefault("JARVIS_DATA_DIR", str(state_dir / "jarvis-data"))
+    os.environ.setdefault("JARVIS_ENV_PATH", str(env_path))
     os.environ.setdefault("JARVIS_API_TOKEN", token)
     os.environ.setdefault("JARVIS_HOST", "127.0.0.1")
     os.environ.setdefault("JARVIS_PORT", str(port))
@@ -192,7 +238,7 @@ def main() -> int:
         return 1
 
     print(f"JARVIS 2.0 pret : {base_url}")
-    open_window(f"{base_url}/?token={token}")
+    open_window(f"{base_url}/?token={token}", state_dir)
 
     try:
         while thread.is_alive():

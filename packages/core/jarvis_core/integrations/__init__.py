@@ -10,6 +10,7 @@ from .home_assistant import HomeAssistantIntegration
 from .lifestyle import FinanceIntegration, HealthIntegration, SpotifyIntegration
 from .notion import NotionIntegration
 from .outlook import OutlookCalendarIntegration, OutlookMailIntegration
+from .tiktok import TikTokIntegration
 from .weather_transport import WeatherTransportIntegration
 
 __all__ = [
@@ -27,5 +28,6 @@ __all__ = [
     "OutlookCalendarIntegration",
     "OutlookMailIntegration",
     "SpotifyIntegration",
+    "TikTokIntegration",
     "WeatherTransportIntegration",
 ]

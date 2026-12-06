@@ -1,5 +1,5 @@
 import { render } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { RichText } from "../components/RichText";
 import {
   sanitizeHexColor,
@@ -7,8 +7,10 @@ import {
   VisualArtifactWindow,
 } from "../components/VisualArtifactWindow";
 import { clearAuthToken, getAuthToken } from "../lib/authToken";
+import { isSafeHttpUrl, sanitizeUrlParamText } from "../lib/safeUrl";
 import type { AudioEngine } from "../sphere/AudioEngine";
 import { useJarvisStore } from "../store/useJarvisStore";
+import { JarvisWsClient } from "../ws/client";
 
 describe("securite du rendu Markdown et des artefacts SVG", () => {
   it("neutralise les balises HTML, liens javascript:/data: et images distantes dans RichText", () => {
@@ -125,5 +127,67 @@ describe("securite du rendu Markdown et des artefacts SVG", () => {
     expect(window.sessionStorage.getItem("jarvis_api_token")).toBe("legacy-secret-token");
     expect(window.localStorage.getItem("jarvis_api_token")).toBeNull();
     clearAuthToken();
+  });
+
+  it("valide strictement les URLs HTTP/HTTPS et nettoie les parametres URL", () => {
+    expect(isSafeHttpUrl("https://example.com/ok")).toBe(true);
+    expect(isSafeHttpUrl("http://localhost:8765/oauth")).toBe(true);
+    expect(isSafeHttpUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeHttpUrl("data:text/html,<script>alert(1)</script>")).toBe(false);
+    expect(isSafeHttpUrl("http://evil.com/\nfoo")).toBe(false);
+    expect(isSafeHttpUrl("//evil.com/path")).toBe(false);
+
+    expect(sanitizeUrlParamText("  OpenRouter\n\x00 ", "OAuth")).toBe("OpenRouter");
+    expect(sanitizeUrlParamText("\u0007\n", "fallback")).toBe("fallback");
+    expect(sanitizeUrlParamText("a".repeat(200), "fallback", 10)).toBe("a".repeat(10));
+
+    const { container } = render(
+      <RichText content={"[lien](http://evil.com/\u0007bad) et [ok](https://example.com)"} />
+    );
+    const links = container.querySelectorAll("a");
+    expect(links.length).toBe(1);
+    expect(links[0]?.getAttribute("href")).toBe("https://example.com");
+  });
+
+  it("ignore les trames WebSocket malformees et stabilise setActivity", () => {
+    const onEvent = vi.fn();
+    class FakeWs {
+      static OPEN = 1;
+      static CONNECTING = 0;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onclose: ((ev: CloseEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(_url: string) {
+        capturedSocket = this;
+      }
+      send() {}
+      close() {}
+    }
+    let capturedSocket: FakeWs | null = null;
+
+    const client = new JarvisWsClient({
+      url: "ws://localhost:8765/ws",
+      onEvent,
+      WebSocketImpl: FakeWs as unknown as typeof WebSocket,
+    });
+    client.connect();
+    expect(capturedSocket).not.toBeNull();
+
+    for (const bad of ["null", "123", "[]", "{}", '{"type":"state"}', '{"payload":{}}']) {
+      capturedSocket!.onmessage?.({ data: bad });
+    }
+    expect(onEvent).not.toHaveBeenCalled();
+
+    capturedSocket!.onmessage?.({ data: JSON.stringify({ type: "state", payload: { value: "idle" } }) });
+    expect(onEvent).toHaveBeenCalledTimes(1);
+    client.disconnect();
+
+    const snap1 = { working: false, goals: 0, tasks: 0, label: "au repos" };
+    useJarvisStore.getState().setActivity(snap1);
+    const ref1 = useJarvisStore.getState().activity;
+    useJarvisStore.getState().setActivity({ ...snap1 });
+    expect(useJarvisStore.getState().activity).toBe(ref1);
   });
 });

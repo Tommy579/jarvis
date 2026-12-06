@@ -721,11 +721,20 @@ function Scene3DInteractive({
 }) {
   const [orbit, setOrbit] = useState({ theta: 0.35, phi: 0.92, distance: 10.5 });
   const [interacted, setInteracted] = useState(false);
+  const [tabVisible, setTabVisible] = useState(() =>
+    typeof document !== "undefined" ? !document.hidden : true
+  );
   const dragRef = useRef<{ active: boolean; x: number; y: number }>({
     active: false,
     x: 0,
     y: 0,
   });
+
+  useEffect(() => {
+    const onVis = () => setTabVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
 
   const byId = useMemo(
     () => new Map(artifact.elements.map((el) => [el.id, el])),
@@ -783,7 +792,11 @@ function Scene3DInteractive({
         }));
       }}
     >
-      <Canvas dpr={[1, 2]} camera={{ position: [3, 5.5, 8.5], fov: 42 }}>
+      <Canvas
+        dpr={[1, 2]}
+        frameloop={tabVisible ? "always" : "never"}
+        camera={{ position: [3, 5.5, 8.5], fov: 42 }}
+      >
         <color attach="background" args={["#060a10"]} />
         <ambientLight intensity={0.7} />
         <directionalLight position={[6, 10, 5]} intensity={1.3} color="#e0f2fe" />

@@ -110,8 +110,8 @@ async def test_subagent_tool_execution(tmp_path: Path) -> None:
     assert spec is not None
     assert spec.name == "delegate_subagent"
 
-    # Execution directe du handler de l'outil
-    res = await spec.handler(task="Verifier la charge du serveur", role="deep")
+    # Execution directe du handler de l'outil (mode synchrone explicite wait=True)
+    res = await spec.handler(task="Verifier la charge du serveur", role="deep", wait=True)
     assert res["ok"] is True
     assert "Sous-tache analysee" in res["result"]
 

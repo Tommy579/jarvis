@@ -1,18 +1,16 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { apiClient } from "../api/client";
-import { GoalTopologyGraph } from "../components/GoalTopologyGraph";
+import { GraphCanvas, type GraphCanvasHandle } from "../components/agent-map/GraphCanvas";
+import { SidePanel, type SidePanelTab } from "../components/agent-map/SidePanel";
 import { Icon } from "../components/Icon";
 import { QueryErrorBanner } from "../components/QueryErrorBanner";
 import { ConfirmButton, Skeleton } from "../components/ui";
-import { EVENT_KIND_LABELS, computeGoalTopology } from "../lib/goalTopology";
-import { formatModelLabel } from "../lib/modelLabels";
+import { computeAgentScene, layoutAgentScene } from "../lib/agentScene";
 import { useJarvisStore } from "../store/useJarvisStore";
 import { toast } from "../store/useToastStore";
-import type { GoalRecord, SubagentStatusPayload } from "../types/generated";
-
-type GoalModelItem = Awaited<ReturnType<typeof apiClient.getGoalModels>>[number];
+import type { GoalRecord } from "../types/generated";
 
 const GOAL_STATUS_META: Record<GoalRecord["status"], { label: string; cls: string }> = {
   planning: { label: "Planification", cls: "badge badge--info" },
@@ -37,6 +35,34 @@ const ACTIVE_STATUSES = new Set<GoalRecord["status"]>([
   "paused_budget",
 ]);
 
+const RECENT_FINISH_GRACE_MS = 5 * 60_000;
+
+function getGoalFinishTimestamp(goal: GoalRecord): number | null {
+  if (ACTIVE_STATUSES.has(goal.status)) return null;
+  const raw = goal.finished_at || goal.updated_at;
+  if (!raw) return null;
+  const ts = Date.parse(raw);
+  return Number.isFinite(ts) ? ts : null;
+}
+
+function isRecentlyFinished(goal: GoalRecord, nowMs: number): boolean {
+  const ts = getGoalFinishTimestamp(goal);
+  if (ts === null) return false;
+  return nowMs - ts < RECENT_FINISH_GRACE_MS;
+}
+
+const PANEL_STORAGE_KEY = "jarvis_goals_panel_open";
+
+function readInitialPanelOpen(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const raw = window.localStorage.getItem(PANEL_STORAGE_KEY);
+    return raw === null ? true : raw === "1";
+  } catch {
+    return true;
+  }
+}
+
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.min(1, Math.max(0, value));
@@ -59,32 +85,69 @@ function formatHistoryDate(iso: string | null | undefined): string {
 export function GoalsPage() {
   const goalsMap = useJarvisStore((s) => s.goals);
   const liveSubagents = useJarvisStore((s) => s.liveSubagents);
+  const sensors = useJarvisStore((s) => s.sensors);
+  const sphereState = useJarvisStore((s) => s.sphereState);
+  const wsConnected = useJarvisStore((s) => s.wsConnected);
+  const voiceMode = useJarvisStore((s) => s.voiceMode);
+  const thinkingMode = useJarvisStore((s) => s.thinkingMode);
+  const pendingTools = useJarvisStore((s) => s.pendingTools);
+  const alerts = useJarvisStore((s) => s.alerts);
   const setGoals = useJarvisStore((s) => s.setGoals);
   const upsertGoal = useJarvisStore((s) => s.upsertGoal);
 
-  const [goalPrompt, setGoalPrompt] = useState("");
-  const [maxCostUsd, setMaxCostUsd] = useState("1.50");
-  const [orchestratorModel, setOrchestratorModel] = useState("gemini-4-argon");
-  const [submitting, setSubmitting] = useState(false);
-
+  const canvasRef = useRef<GraphCanvasHandle | null>(null);
   const [selectedActiveId, setSelectedActiveId] = useState<string | null>(null);
-  const [composerOpen, setComposerOpen] = useState(false);
+  const [archivedGoalId, setArchivedGoalId] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [panelOpen, setPanelOpen] = useState<boolean>(readInitialPanelOpen);
+  const [panelTab, setPanelTab] = useState<SidePanelTab>("details");
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [openHistoryGraphs, setOpenHistoryGraphs] = useState<Record<string, boolean>>({});
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const [steerText, setSteerText] = useState("");
   const [extraBudget, setExtraBudget] = useState("0.50");
   const [actionBusy, setActionBusy] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const goalsQuery = useQuery({
     queryKey: ["goals"],
-    queryFn: () => apiClient.getGoals(30),
+    queryFn: () => apiClient.getGoals(100),
     refetchInterval: 4000,
   });
 
-  const modelsQuery = useQuery({
-    queryKey: ["goal-models"],
-    queryFn: apiClient.getGoalModels,
+  const roleModelsQuery = useQuery({
+    queryKey: ["models"],
+    queryFn: apiClient.getModels,
+    retry: false,
+    staleTime: 15_000,
+  });
+
+  const mcpQuery = useQuery({
+    queryKey: ["mcp-servers"],
+    queryFn: apiClient.getMcpServers,
+    retry: false,
+    staleTime: 15_000,
+  });
+
+  const policyQuery = useQuery({
+    queryKey: ["autonomy-policy"],
+    queryFn: apiClient.getAutonomyPolicy,
+    retry: false,
+    staleTime: 15_000,
+  });
+
+  const heartbeatStatusQuery = useQuery({
+    queryKey: ["heartbeat-status"],
+    queryFn: apiClient.getHeartbeatStatus,
+    retry: false,
+    staleTime: 15_000,
+  });
+
+  const tradingStatusQuery = useQuery({
+    queryKey: ["trading-status"],
+    queryFn: apiClient.getTradingStatus,
+    retry: false,
+    staleTime: 15_000,
   });
 
   useEffect(() => {
@@ -93,33 +156,67 @@ export function GoalsPage() {
     }
   }, [goalsQuery.data, setGoals]);
 
+  const togglePanel = () => {
+    setPanelOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(PANEL_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
   useEffect(() => {
-    if (!historyOpen && !composerOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+        e.preventDefault();
+        togglePanel();
+        return;
+      }
       if (e.key === "Escape") {
         if (historyOpen) setHistoryOpen(false);
-        else if (composerOpen) setComposerOpen(false);
+        else if (menuOpen) setMenuOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [historyOpen, composerOpen]);
+  }, [historyOpen, menuOpen]);
 
   const goals = useMemo(
     () => Object.values(goalsMap).sort((a, b) => b.created_at.localeCompare(a.created_at)),
     [goalsMap]
   );
 
+  useEffect(() => {
+    const now = Date.now();
+    let nextExpiryMs: number | null = null;
+    for (const g of goals) {
+      const ts = getGoalFinishTimestamp(g);
+      if (ts === null) continue;
+      const remaining = RECENT_FINISH_GRACE_MS - (now - ts);
+      if (remaining > 0 && (nextExpiryMs === null || remaining < nextExpiryMs)) {
+        nextExpiryMs = remaining;
+      }
+    }
+    if (nextExpiryMs === null) return;
+    const timer = window.setTimeout(() => setNowMs(Date.now()), nextExpiryMs + 50);
+    return () => window.clearTimeout(timer);
+  }, [goals, nowMs]);
+
   const activeGoals = useMemo(
-    () => goals.filter((g) => ACTIVE_STATUSES.has(g.status)),
-    [goals]
+    () => goals.filter((g) => ACTIVE_STATUSES.has(g.status) || isRecentlyFinished(g, nowMs)),
+    [goals, nowMs]
   );
   const finishedGoals = useMemo(
     () =>
       goals.filter(
-        (g) => g.status === "completed" || g.status === "failed" || g.status === "cancelled"
+        (g) =>
+          (g.status === "completed" || g.status === "failed" || g.status === "cancelled") &&
+          !isRecentlyFinished(g, nowMs)
       ),
-    [goals]
+    [goals, nowMs]
   );
 
   const currentGoal: GoalRecord | null = useMemo(() => {
@@ -131,39 +228,86 @@ export function GoalsPage() {
     return activeGoals[0];
   }, [activeGoals, selectedActiveId]);
 
-  const currentTopology = useMemo(
-    () => (currentGoal ? computeGoalTopology(currentGoal, liveSubagents) : null),
-    [currentGoal, liveSubagents]
+  const archivedGoal: GoalRecord | null = useMemo(() => {
+    if (!archivedGoalId) return null;
+    return finishedGoals.find((g) => g.id === archivedGoalId) ?? null;
+  }, [archivedGoalId, finishedGoals]);
+
+  const focusGoal = archivedGoal ?? currentGoal;
+  const isArchivedReadOnly = Boolean(archivedGoal);
+
+  const scene = useMemo(
+    () =>
+      computeAgentScene({
+        models: roleModelsQuery.data ?? [],
+        sensors,
+        sphereState,
+        wsConnected,
+        voiceMode,
+        thinkingMode,
+        pendingTools,
+        alerts,
+        focusGoal,
+        activeGoals: isArchivedReadOnly ? undefined : activeGoals,
+        liveSubagents: isArchivedReadOnly ? {} : liveSubagents,
+        mcpServers: mcpQuery.data ?? [],
+        autonomyPolicy: policyQuery.data ?? null,
+        heartbeatStatus: heartbeatStatusQuery.data ?? null,
+        tradingStatus: tradingStatusQuery.data ?? null,
+      }),
+    [
+      roleModelsQuery.data,
+      sensors,
+      sphereState,
+      wsConnected,
+      voiceMode,
+      thinkingMode,
+      pendingTools,
+      alerts,
+      focusGoal,
+      activeGoals,
+      isArchivedReadOnly,
+      liveSubagents,
+      mcpQuery.data,
+      policyQuery.data,
+      heartbeatStatusQuery.data,
+      tradingStatusQuery.data,
+    ]
   );
 
-  async function handleLaunch(e: FormEvent) {
-    e.preventDefault();
-    const cleaned = goalPrompt.trim();
-    if (!cleaned) return;
-    setSubmitting(true);
-    try {
-      const budget = Number.parseFloat(maxCostUsd) || 1.5;
-      const created = await apiClient.createGoal({
-        goal: cleaned,
-        max_cost_usd: budget,
-        orchestrator_model: orchestratorModel || null,
-        allowed_models: null,
-        notify_on_finish: true,
-      });
-      upsertGoal(created);
-      setSelectedActiveId(created.id);
-      setGoalPrompt("");
-      setComposerOpen(false);
-      void goalsQuery.refetch();
-      toast.ok(`Objectif ${created.id} lancé en supervision autonome.`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Impossible de lancer l'objectif.");
-    } finally {
-      setSubmitting(false);
+  const laidOut = useMemo(() => layoutAgentScene(scene), [scene]);
+
+  useEffect(() => {
+    if (selectedNodeId && !scene.nodesById[selectedNodeId]) {
+      setSelectedNodeId(null);
     }
-  }
+  }, [selectedNodeId, scene.nodesById]);
+
+  const selectedNode = selectedNodeId ? scene.nodesById[selectedNodeId] ?? null : null;
+
+  const handleSelectNode = (nodeId: string | null) => {
+    setSelectedNodeId(nodeId);
+    if (nodeId) {
+      const nodeGoalId = scene.nodesById[nodeId]?.goalId;
+      if (nodeGoalId && !isArchivedReadOnly) {
+        setSelectedActiveId(nodeGoalId);
+      }
+      setPanelTab("details");
+      if (!panelOpen) {
+        setPanelOpen(true);
+      }
+    }
+  };
+
+  const handleSelectAndFocus = (nodeId: string | null) => {
+    handleSelectNode(nodeId);
+    if (nodeId) {
+      canvasRef.current?.focusNode(nodeId);
+    }
+  };
 
   async function handleEmergencyStop() {
+    setMenuOpen(false);
     try {
       await apiClient.triggerEmergencyStop();
       await goalsQuery.refetch();
@@ -203,6 +347,7 @@ export function GoalsPage() {
 
   async function handleCancelCurrent() {
     if (!currentGoal) return;
+    setMenuOpen(false);
     setActionBusy(true);
     try {
       const updated = await apiClient.cancelGoal(currentGoal.id);
@@ -217,9 +362,10 @@ export function GoalsPage() {
   }
 
   async function handleRefreshCurrent() {
-    if (!currentGoal) return;
+    setMenuOpen(false);
+    if (!focusGoal) return;
     try {
-      const full = await apiClient.getGoal(currentGoal.id);
+      const full = await apiClient.getGoal(focusGoal.id);
       upsertGoal(full);
     } catch {
       // ignore
@@ -228,13 +374,14 @@ export function GoalsPage() {
 
   async function handleSteerSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!currentGoal) return;
-    if (!steerText.trim() && currentGoal.status !== "paused_budget") return;
+    const targetGoal = steerableGoal;
+    if (!targetGoal || isArchivedReadOnly) return;
+    if (!steerText.trim() && targetGoal.status !== "paused_budget") return;
     setActionBusy(true);
     try {
       const parsedBudget =
-        currentGoal.status === "paused_budget" ? Number.parseFloat(extraBudget) || 0.5 : null;
-      const updated = await apiClient.steerGoal(currentGoal.id, {
+        targetGoal.status === "paused_budget" ? Number.parseFloat(extraBudget) || 0.5 : null;
+      const updated = await apiClient.steerGoal(targetGoal.id, {
         message: steerText.trim() || "Continue avec la rallonge budgétaire.",
         resume: true,
         extra_budget_usd: parsedBudget,
@@ -249,15 +396,21 @@ export function GoalsPage() {
     }
   }
 
-  const toggleHistoryGraph = (goalId: string) => {
-    setOpenHistoryGraphs((prev) => ({
-      ...prev,
-      [goalId]: !prev[goalId],
-    }));
-  };
+  const steerableGoals = useMemo(
+    () => activeGoals.filter((g) => ACTIVE_STATUSES.has(g.status)),
+    [activeGoals]
+  );
+  const steerableGoal: GoalRecord | null = useMemo(() => {
+    if (steerableGoals.length === 0) return null;
+    if (selectedActiveId) {
+      const match = steerableGoals.find((g) => g.id === selectedActiveId);
+      if (match) return match;
+    }
+    return steerableGoals[0];
+  }, [steerableGoals, selectedActiveId]);
 
-  const currentMeta = currentGoal
-    ? GOAL_STATUS_META[currentGoal.status] ?? { label: currentGoal.status, cls: "badge" }
+  const focusMeta = focusGoal
+    ? GOAL_STATUS_META[focusGoal.status] ?? { label: focusGoal.status, cls: "badge" }
     : null;
   const isCurrentRunning =
     currentGoal !== null &&
@@ -270,25 +423,24 @@ export function GoalsPage() {
     (currentGoal.status === "paused" ||
       currentGoal.status === "paused_budget" ||
       currentGoal.status === "waiting_user");
-  const progressRatio = currentGoal ? clamp01(currentGoal.progress_pct / 100) : 0;
-  const latestEvent = currentGoal?.events[0] ?? null;
+  const progressRatio = focusGoal ? clamp01(focusGoal.progress_pct / 100) : 0;
 
   return (
     <section className="page goals-page">
-      {/* Barre HUD compacte en tête de l'espace graphe plein écran */}
+      {/* Bandeau compact */}
       <header className="goal-hud">
         <div className="goal-hud__left">
-          <h1 className="goal-hud__heading">Objectifs autonomes</h1>
+          <h1 className="goal-hud__heading">Agents</h1>
 
-          {currentGoal && currentTopology && currentMeta && (
+          {focusGoal && focusMeta && (
             <div className="goal-hud__active" data-testid="active-goal-hud">
-              <span className={currentMeta.cls}>{currentMeta.label}</span>
+              <span className={focusMeta.cls}>{focusMeta.label}</span>
 
-              {activeGoals.length > 1 ? (
+              {!isArchivedReadOnly && activeGoals.length > 1 ? (
                 <select
                   className="select goal-hud__switcher"
                   aria-label="Objectif en cours affiché"
-                  value={currentGoal.id}
+                  value={focusGoal.id}
                   onChange={(e) => setSelectedActiveId(e.target.value)}
                 >
                   {activeGoals.map((g) => (
@@ -298,8 +450,8 @@ export function GoalsPage() {
                   ))}
                 </select>
               ) : (
-                <span className="goal-hud__goal-title" title={currentGoal.title}>
-                  {currentGoal.title}
+                <span className="goal-hud__goal-title" title={focusGoal.title}>
+                  {focusGoal.title}
                 </span>
               )}
 
@@ -308,7 +460,7 @@ export function GoalsPage() {
                   className="goal-hud__progress"
                   role="progressbar"
                   aria-label="Avancement de l'objectif"
-                  aria-valuenow={currentGoal.progress_pct}
+                  aria-valuenow={focusGoal.progress_pct}
                   aria-valuemin={0}
                   aria-valuemax={100}
                 >
@@ -317,24 +469,17 @@ export function GoalsPage() {
                     style={{ transform: `scaleX(${progressRatio})` }}
                   />
                 </div>
-                <span className="goal-hud__pct mono">{currentGoal.progress_pct}%</span>
+                <span className="goal-hud__pct mono">{focusGoal.progress_pct}%</span>
                 <span className="goal-hud__metric mono" title="Coût consommé / Plafond">
-                  ${currentGoal.cost_usd.toFixed(4)} / ${currentGoal.max_cost_usd.toFixed(2)}
+                  ${focusGoal.cost_usd.toFixed(2)} / ${focusGoal.max_cost_usd.toFixed(2)}
                 </span>
-                {currentTopology.activeWorkersCount > 0 && (
-                  <span className="goal-hud__workers">
-                    <span className="dot" aria-hidden="true" />
-                    {currentTopology.activeWorkersCount} actif
-                    {currentTopology.activeWorkersCount > 1 ? "s" : ""}
-                  </span>
-                )}
               </div>
             </div>
           )}
         </div>
 
         <div className="goal-hud__right">
-          {currentGoal && (
+          {currentGoal && !isArchivedReadOnly && (
             <>
               {isCurrentRunning && (
                 <button
@@ -358,44 +503,57 @@ export function GoalsPage() {
                   Reprendre
                 </button>
               )}
-              <button
-                type="button"
-                className="btn btn--danger btn--sm"
-                onClick={handleCancelCurrent}
-                disabled={actionBusy}
-              >
-                Arrêter
-              </button>
-              <button
-                type="button"
-                className="icon-btn icon-btn--sm"
-                onClick={handleRefreshCurrent}
-                title="Actualiser le graphe"
-                aria-label="Actualiser le graphe"
-              >
-                <Icon name="refresh" size={14} />
-              </button>
 
-              {activeGoals.length > 1 && (
-                <ConfirmButton
-                  onConfirm={handleEmergencyStop}
-                  label="Arrêt d'urgence"
-                  confirmLabel="Confirmer"
-                  className="btn btn--danger btn--sm"
-                />
-              )}
-
-              <button
-                type="button"
-                className="btn btn--sm"
-                aria-expanded={composerOpen}
-                onClick={() => setComposerOpen((v) => !v)}
-              >
-                <Icon name="plus" size={14} />
-                Nouvel objectif
-              </button>
+              <div className="goal-hud__more">
+                <button
+                  type="button"
+                  className="icon-btn icon-btn--sm"
+                  aria-expanded={menuOpen}
+                  aria-label="Plus d'actions"
+                  onClick={() => setMenuOpen((v) => !v)}
+                >
+                  <Icon name="sliders" size={14} />
+                </button>
+                {menuOpen && (
+                  <div className="goal-hud__menu" role="menu">
+                    <button type="button" role="menuitem" onClick={handleRefreshCurrent}>
+                      <Icon name="refresh" size={13} />
+                      Actualiser
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="is-danger"
+                      onClick={handleCancelCurrent}
+                      disabled={actionBusy}
+                    >
+                      <Icon name="stop" size={13} />
+                      Arrêter l'objectif
+                    </button>
+                    {activeGoals.length > 1 && (
+                      <ConfirmButton
+                        onConfirm={handleEmergencyStop}
+                        label="Arrêt d'urgence"
+                        confirmLabel="Confirmer"
+                        className="btn btn--danger btn--sm"
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
             </>
           )}
+
+          <button
+            type="button"
+            className="btn btn--sm"
+            aria-pressed={panelOpen}
+            onClick={togglePanel}
+            title="Afficher ou masquer le panneau (⌘\)"
+          >
+            <Icon name="panelLeft" size={14} />
+            <span>Panneau</span>
+          </button>
 
           <button
             type="button"
@@ -410,35 +568,6 @@ export function GoalsPage() {
             <span className="goal-hud__count">{finishedGoals.length}</span>
           </button>
         </div>
-
-        {/* Popover léger de lancement lorsqu'un graphe est déjà affiché en plein écran */}
-        <AnimatePresence initial={false}>
-          {currentGoal && composerOpen && (
-            <motion.div
-              className="goal-launch-popover"
-              role="dialog"
-              aria-label="Nouvel objectif autonome"
-              initial={{ opacity: 0, y: -6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <GoalLaunchForm
-                idPrefix="popover-goal"
-                goalPrompt={goalPrompt}
-                setGoalPrompt={setGoalPrompt}
-                orchestratorModel={orchestratorModel}
-                setOrchestratorModel={setOrchestratorModel}
-                maxCostUsd={maxCostUsd}
-                setMaxCostUsd={setMaxCostUsd}
-                models={modelsQuery.data}
-                submitting={submitting}
-                onSubmit={handleLaunch}
-                onCancel={() => setComposerOpen(false)}
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>
       </header>
 
       <QueryErrorBanner
@@ -446,156 +575,160 @@ export function GoalsPage() {
         fallback="Impossible de charger les objectifs autonomes."
         testId="goals-error-banner"
       />
-      <QueryErrorBanner
-        query={modelsQuery}
-        fallback="Impossible de charger la liste des modèles disponibles."
-        testId="goal-models-error-banner"
-      />
 
-      {/* Scène principale plein écran : uniquement le graphe de l'objectif en cours */}
       <div className="goal-workspace">
-        {goalsQuery.isLoading && goals.length === 0 && (
+        {goalsQuery.isLoading && goals.length === 0 ? (
           <div className="goal-empty-stage">
             <div className="goal-empty-stage__skeleton">
               <Skeleton lines={4} />
             </div>
           </div>
-        )}
-
-        {currentGoal && currentTopology && (
-          <div className="goal-stage" data-testid="active-goal-stage">
-            {currentGoal.pause_reason && (
-              <div className="goal-stage__alert" role="status">
-                <Icon name="alert" size={15} />
-                <span>{currentGoal.pause_reason}</span>
+        ) : !goalsQuery.isError ? (
+          <div
+            className="goal-stage"
+            data-testid={focusGoal ? "active-goal-stage" : "empty-goal-stage"}
+          >
+            {isArchivedReadOnly && archivedGoal && (
+              <div className="goal-stage__archive-banner" data-testid="archive-readonly-banner">
+                <span>
+                  Objectif terminé ·{" "}
+                  {formatHistoryDate(
+                    archivedGoal.finished_at || archivedGoal.updated_at || archivedGoal.created_at
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  onClick={() => setArchivedGoalId(null)}
+                >
+                  Revenir au direct
+                </button>
               </div>
             )}
 
-            <GoalTopologyGraph goal={currentGoal} topology={currentTopology} fullScreen />
+            {focusGoal?.pause_reason && !isArchivedReadOnly && (
+              <div className="goal-stage__alert" role="status">
+                <Icon name="alert" size={15} />
+                <span>{focusGoal.pause_reason}</span>
+              </div>
+            )}
 
-            {/* Barre de commande et journal léger en pied de canevas */}
-            <div className="goal-stage-dock">
-              {latestEvent && (
-                <div className="goal-stage-dock__ticker">
-                  <span className="badge">
-                    {EVENT_KIND_LABELS[latestEvent.kind] ?? latestEvent.kind}
-                  </span>
-                  <span className="goal-stage-dock__msg">{latestEvent.message}</span>
-                  {currentGoal.events.length > 1 && (
-                    <details className="goal-stage-dock__log">
-                      <summary>Journal ({currentGoal.events.length})</summary>
-                      <ul className="goal-stage-dock__log-list">
-                        {currentGoal.events.slice(0, 16).map((ev) => (
-                          <li key={ev.id}>
-                            <span className="badge">
-                              {EVENT_KIND_LABELS[ev.kind] ?? ev.kind}
-                            </span>
-                            <span>{ev.message}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  )}
-                </div>
-              )}
-
-              <form className="goal-stage-dock__steer" onSubmit={handleSteerSubmit}>
-                <input
-                  type="text"
-                  className="input goal-stage-dock__input"
-                  placeholder={
-                    currentGoal.status === "waiting_user"
-                      ? "Répondre à Jarvis pour débloquer l'objectif…"
-                      : "Envoyer une consigne directe à l'orchestrateur…"
+            <div className="goal-stage__split">
+              <div className="goal-stage__canvas">
+                <GraphCanvas
+                  ref={canvasRef}
+                  laidOut={laidOut}
+                  selectedId={selectedNodeId}
+                  onSelect={handleSelectNode}
+                  readOnly={isArchivedReadOnly}
+                  ariaLabel={
+                    focusGoal
+                      ? `Carte d'agents de l'objectif ${focusGoal.title}`
+                      : "Carte de l'écosystème d'agents Jarvis"
                   }
-                  value={steerText}
-                  onChange={(e) => setSteerText(e.target.value)}
-                  disabled={actionBusy}
                 />
-                {currentGoal.status === "paused_budget" && (
-                  <label className="goal-steer__budget">
-                    <span>+$</span>
-                    <input
-                      type="number"
-                      step="0.05"
-                      min="0.10"
-                      max="20"
-                      value={extraBudget}
-                      onChange={(e) => setExtraBudget(e.target.value)}
-                      disabled={actionBusy}
-                    />
-                  </label>
+
+                {!focusGoal && (
+                  <div className="goal-stage__hint">
+                    Lance un objectif depuis la conversation avec <code>/goal</code>
+                  </div>
                 )}
-                <button
-                  type="submit"
-                  className="btn btn--primary btn--sm"
-                  disabled={actionBusy || (!steerText.trim() && currentGoal.status !== "paused_budget")}
-                >
-                  Envoyer
-                </button>
-              </form>
-            </div>
-          </div>
-        )}
 
-        {!goalsQuery.isLoading && !goalsQuery.isError && !currentGoal && (
-          <div className="goal-empty-stage" data-testid="empty-goal-stage">
-            <div className="goal-empty-stage__schematic" aria-hidden="true">
-              <span className="goal-empty-stage__orb">
-                <Icon name="cpu" size={16} />
-                Orchestrateur
-              </span>
-              <span className="goal-empty-stage__edge" />
-              <span className="goal-empty-stage__orb">
-                <Icon name="gitBranch" size={16} />
-                Sous-agents
-              </span>
-              <span className="goal-empty-stage__edge" />
-              <span className="goal-empty-stage__orb">
-                <Icon name="shield" size={16} />
-                Validation
-              </span>
-            </div>
-
-            <div className="goal-empty-stage__copy">
-              <h2 className="goal-empty-stage__title">Aucun objectif en cours</h2>
-              <p className="goal-empty-stage__desc">
-                Décris un objectif ci-dessous pour déployer son graphe d'agents en plein écran.
-                {finishedGoals.length > 0 && (
-                  <>
-                    {" "}
-                    <button
-                      type="button"
-                      className="goal-empty-stage__history-link"
-                      onClick={() => setHistoryOpen(true)}
-                    >
-                      Consulter les {finishedGoals.length} objectif
-                      {finishedGoals.length > 1 ? "s" : ""} dans l'historique
-                    </button>
-                  </>
+                {steerableGoal && !isArchivedReadOnly && (
+                  <div className="goal-stage-dock">
+                    <form className="goal-stage-dock__steer" onSubmit={handleSteerSubmit}>
+                      <select
+                        className="goal-stage-dock__select"
+                        aria-label="Choisir l'orchestrateur"
+                        title={steerableGoal.title}
+                        value={steerableGoal.id}
+                        onChange={(e) => setSelectedActiveId(e.target.value)}
+                        disabled={actionBusy}
+                      >
+                        {steerableGoals.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.title}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        className="goal-stage-dock__input"
+                        placeholder={
+                          steerableGoal.status === "waiting_user"
+                            ? "Répondre à Jarvis pour débloquer l'objectif…"
+                            : "Envoyer une consigne directe à l'orchestrateur…"
+                        }
+                        value={steerText}
+                        onChange={(e) => setSteerText(e.target.value)}
+                        disabled={actionBusy}
+                      />
+                      {steerableGoal.status === "paused_budget" && (
+                        <label className="goal-steer__budget">
+                          <span>+$</span>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min="0.10"
+                            max="20"
+                            value={extraBudget}
+                            onChange={(e) => setExtraBudget(e.target.value)}
+                            disabled={actionBusy}
+                          />
+                        </label>
+                      )}
+                      <button
+                        type="submit"
+                        className="btn btn--primary btn--sm"
+                        disabled={
+                          actionBusy || (!steerText.trim() && steerableGoal.status !== "paused_budget")
+                        }
+                      >
+                        Envoyer
+                      </button>
+                    </form>
+                  </div>
                 )}
-              </p>
-            </div>
+              </div>
 
-            <div className="goal-empty-stage__launcher">
-              <GoalLaunchForm
-                idPrefix="empty-goal"
-                goalPrompt={goalPrompt}
-                setGoalPrompt={setGoalPrompt}
-                orchestratorModel={orchestratorModel}
-                setOrchestratorModel={setOrchestratorModel}
-                maxCostUsd={maxCostUsd}
-                setMaxCostUsd={setMaxCostUsd}
-                models={modelsQuery.data}
-                submitting={submitting}
-                onSubmit={handleLaunch}
+              <SidePanel
+                open={panelOpen}
+                tab={panelTab}
+                onTabChange={setPanelTab}
+                onToggleOpen={togglePanel}
+                scene={scene}
+                selectedNode={selectedNode}
+                focusGoal={focusGoal}
+                allGoals={goals}
+                liveSubagents={liveSubagents}
+                onSelectAndFocus={handleSelectAndFocus}
+                heartbeatStatus={heartbeatStatusQuery.data ?? null}
+                onLaunchHeartbeat={async (payload) => {
+                  setActionBusy(true);
+                  try {
+                    const created = await apiClient.launchHeartbeatOrchestrator(payload);
+                    upsertGoal(created);
+                    setArchivedGoalId(null);
+                    setSelectedActiveId(created.id);
+                    toast.ok("Orchestrateur Heartbeat lancé.");
+                  } catch (err) {
+                    toast.error(
+                      err instanceof Error
+                        ? err.message
+                        : "Impossible de lancer l'orchestrateur Heartbeat."
+                    );
+                  } finally {
+                    setActionBusy(false);
+                  }
+                }}
+                actionBusy={actionBusy}
               />
             </div>
           </div>
-        )}
+        ) : null}
       </div>
 
-      {/* Tiroir Historique : chaque graphe d'ancien objectif est caché derrière un menu déroulant */}
+      {/* Tiroir Historique : liste simple ouvrant l'objectif dans la carte principale en lecture seule */}
       <AnimatePresence initial={false}>
         {historyOpen && (
           <>
@@ -624,7 +757,8 @@ export function GoalsPage() {
                 <div>
                   <h2 className="goal-history-drawer__title">Historique des objectifs</h2>
                   <p className="goal-history-drawer__sub">
-                    Déplie le menu déroulant d'un objectif terminé pour consulter son graphe.
+                    Ouvre un objectif terminé pour consulter sa carte et son journal en lecture
+                    seule.
                   </p>
                 </div>
                 <button
@@ -644,15 +778,61 @@ export function GoalsPage() {
                   </p>
                 ) : (
                   <div className="goal-history-list" data-testid="goal-history-list">
-                    {finishedGoals.map((g) => (
-                      <GoalHistoryDropdownItem
-                        key={g.id}
-                        goal={g}
-                        liveSubagents={liveSubagents}
-                        isGraphOpen={Boolean(openHistoryGraphs[g.id])}
-                        onToggleGraph={() => toggleHistoryGraph(g.id)}
-                      />
-                    ))}
+                    {finishedGoals.map((g) => {
+                      const statusMeta = GOAL_STATUS_META[g.status] ?? {
+                        label: g.status,
+                        cls: "badge",
+                      };
+                      const totalSubtasks = g.subtasks?.length ?? 0;
+                      const completedSubtasks =
+                        g.subtasks?.filter((s) => s.status === "completed").length ?? 0;
+                      const isOpened = archivedGoalId === g.id;
+                      return (
+                        <article
+                          key={g.id}
+                          className="goal-history-item"
+                          data-open={isOpened ? "true" : "false"}
+                          data-testid={`history-item-${g.id}`}
+                        >
+                          <div className="goal-history-item__bar">
+                            <div className="goal-history-item__info">
+                              <div className="goal-history-item__title-row">
+                                <span className={statusMeta.cls}>{statusMeta.label}</span>
+                                <h3 className="goal-history-item__title">{g.title}</h3>
+                              </div>
+                              <div className="goal-history-item__meta">
+                                <span>
+                                  {formatHistoryDate(g.finished_at || g.updated_at || g.created_at)}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  {completedSubtasks}/{totalSubtasks} sous-agents
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span className="mono">${g.cost_usd.toFixed(4)}</span>
+                              </div>
+                              {g.final_summary && (
+                                <p className="goal-history-item__summary">{g.final_summary}</p>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              className="goal-history-item__dropdown"
+                              data-testid={`history-open-${g.id}`}
+                              onClick={() => {
+                                setArchivedGoalId(g.id);
+                                setSelectedNodeId(null);
+                                setHistoryOpen(false);
+                              }}
+                            >
+                              <Icon name="maximize" size={13} />
+                              <span>Ouvrir</span>
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -661,198 +841,5 @@ export function GoalsPage() {
         )}
       </AnimatePresence>
     </section>
-  );
-}
-
-interface GoalLaunchFormProps {
-  idPrefix: string;
-  goalPrompt: string;
-  setGoalPrompt: (v: string) => void;
-  orchestratorModel: string;
-  setOrchestratorModel: (v: string) => void;
-  maxCostUsd: string;
-  setMaxCostUsd: (v: string) => void;
-  models: GoalModelItem[] | undefined;
-  submitting: boolean;
-  onSubmit: (e: FormEvent) => void;
-  onCancel?: () => void;
-}
-
-function GoalLaunchForm({
-  idPrefix,
-  goalPrompt,
-  setGoalPrompt,
-  orchestratorModel,
-  setOrchestratorModel,
-  maxCostUsd,
-  setMaxCostUsd,
-  models,
-  submitting,
-  onSubmit,
-  onCancel,
-}: GoalLaunchFormProps) {
-  const inputId = `${idPrefix}-input`;
-  return (
-    <form className="goal-launch-form" onSubmit={onSubmit}>
-      <div className="goal-launch-form__top">
-        <label htmlFor={inputId} className="goal-launch-form__label">
-          Nouvel objectif autonome
-        </label>
-        {onCancel && (
-          <button
-            type="button"
-            className="icon-btn icon-btn--sm"
-            aria-label="Fermer"
-            onClick={onCancel}
-          >
-            <Icon name="x" size={14} />
-          </button>
-        )}
-      </div>
-
-      <textarea
-        id={inputId}
-        rows={2}
-        className="input goal-launch-form__textarea"
-        placeholder="Décris l'objectif à déléguer et les critères de réussite…"
-        value={goalPrompt}
-        onChange={(e) => setGoalPrompt(e.target.value)}
-        disabled={submitting}
-      />
-
-      <div className="goal-launch-form__controls">
-        <label className="goal-launch-form__field">
-          <span>Orchestrateur</span>
-          <select
-            className="select"
-            value={orchestratorModel}
-            onChange={(e) => setOrchestratorModel(e.target.value)}
-            disabled={submitting}
-          >
-            {(models ?? []).map((m) => (
-              <option key={m.id} value={m.id}>
-                {formatModelLabel(m.id)} (${m.in_cost_per_m}/${m.out_cost_per_m} /1M)
-              </option>
-            ))}
-            {(!models || models.length === 0) && (
-              <>
-                <option value="gemini-4-argon">Gemini 4 Argon</option>
-                <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
-                <option value="gemini-4-carbon">Gemini 4 Carbon</option>
-                <option value="deepseek/deepseek-v4.1-flash-1017">DeepSeek V4.1 Flash</option>
-                <option value="z-ai/glm-5.3">GLM 5.3</option>
-                <option value="minimax/minimax-m3">MiniMax M3</option>
-                <option value="moonshotai/kimi-k3">Kimi K3</option>
-              </>
-            )}
-          </select>
-        </label>
-
-        <label className="goal-launch-form__field goal-launch-form__field--budget">
-          <span>Plafond (USD)</span>
-          <input
-            type="number"
-            className="input"
-            step="0.05"
-            min="0.10"
-            max="25"
-            value={maxCostUsd}
-            onChange={(e) => setMaxCostUsd(e.target.value)}
-            disabled={submitting}
-          />
-        </label>
-
-        <button
-          type="submit"
-          className="btn btn--primary"
-          disabled={submitting || !goalPrompt.trim()}
-        >
-          <Icon name="target" size={15} />
-          Lancer l'objectif
-        </button>
-      </div>
-    </form>
-  );
-}
-
-function GoalHistoryDropdownItem({
-  goal,
-  liveSubagents,
-  isGraphOpen,
-  onToggleGraph,
-}: {
-  goal: GoalRecord;
-  liveSubagents: Record<string, SubagentStatusPayload>;
-  isGraphOpen: boolean;
-  onToggleGraph: () => void;
-}) {
-  const statusMeta = GOAL_STATUS_META[goal.status] ?? { label: goal.status, cls: "badge" };
-  const totalSubtasks = goal.subtasks?.length ?? 0;
-  const completedSubtasks =
-    goal.subtasks?.filter((s) => s.status === "completed").length ?? 0;
-
-  const topology = useMemo(
-    () => (isGraphOpen ? computeGoalTopology(goal, liveSubagents) : null),
-    [isGraphOpen, goal, liveSubagents]
-  );
-
-  const panelId = `history-graph-panel-${goal.id}`;
-
-  return (
-    <article
-      className="goal-history-item"
-      data-open={isGraphOpen ? "true" : "false"}
-      data-testid={`history-item-${goal.id}`}
-    >
-      <div className="goal-history-item__bar">
-        <div className="goal-history-item__info">
-          <div className="goal-history-item__title-row">
-            <span className={statusMeta.cls}>{statusMeta.label}</span>
-            <h3 className="goal-history-item__title">{goal.title}</h3>
-          </div>
-          <div className="goal-history-item__meta">
-            <span>{formatHistoryDate(goal.finished_at || goal.updated_at || goal.created_at)}</span>
-            <span aria-hidden="true">·</span>
-            <span>
-              {completedSubtasks}/{totalSubtasks} sous-agents
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="mono">${goal.cost_usd.toFixed(4)}</span>
-          </div>
-          {goal.final_summary && (
-            <p className="goal-history-item__summary">{goal.final_summary}</p>
-          )}
-        </div>
-
-        <button
-          type="button"
-          className="goal-history-item__dropdown"
-          data-testid={`history-dropdown-${goal.id}`}
-          aria-expanded={isGraphOpen}
-          aria-controls={panelId}
-          onClick={onToggleGraph}
-        >
-          <Icon name="gitBranch" size={13} />
-          <span>{isGraphOpen ? "Masquer le graphe" : "Afficher le graphe"}</span>
-          <Icon name="chevron" size={14} className="goal-history-item__chevron" />
-        </button>
-      </div>
-
-      <AnimatePresence initial={false}>
-        {isGraphOpen && topology && (
-          <motion.div
-            id={panelId}
-            className="goal-history-item__graph"
-            data-testid={`history-graph-${goal.id}`}
-            initial={{ opacity: 0, y: -6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <GoalTopologyGraph goal={goal} topology={topology} />
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </article>
   );
 }

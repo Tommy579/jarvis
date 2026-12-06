@@ -49,6 +49,7 @@ export interface AlertAckEvent {
 export interface SettingsModelPayload {
   role: string;
   model: string;
+  provider?: string | null;
   thinking_mode: "auto" | "off" | "low" | "medium" | "high" | null;
 }
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -272,22 +272,98 @@ class ModelSelectionCatalog:
             # Ajouter aussi tout modele explicitement autorise par l'utilisateur meme absent du preset
             known_ids = {p.model_id for p in filtered}
             for raw_id in norm_allowed - known_ids:
-                prov = "openrouter" if "/" in raw_id else "gemini"
-                filtered.append(
-                    ModelProfile(
-                        model_id=raw_id,
-                        provider=prov,
-                        tier="cheap",
-                        input_cost_per_1m=0.30,
-                        output_cost_per_1m=1.20,
-                        supports_vision=("gemini" in raw_id or "minimax" in raw_id),
-                        strengths="Modele autorise par configuration utilisateur.",
-                    )
-                )
+                filtered.append(self._build_custom_profile(raw_id))
             base = filtered or base
 
         self._profiles: dict[str, ModelProfile] = {p.model_id: p for p in base}
         self._order: list[str] = [p.model_id for p in base]
+
+    @staticmethod
+    def _build_custom_profile(raw_id: str) -> ModelProfile:
+        prov = "openrouter" if "/" in raw_id else ("ollama" if ":" in raw_id else "gemini")
+        return ModelProfile(
+            model_id=raw_id,
+            provider=prov,
+            tier="cheap",
+            input_cost_per_1m=0.30,
+            output_cost_per_1m=1.20,
+            supports_vision=("gemini" in raw_id or "minimax" in raw_id),
+            strengths="Modele autorise par configuration utilisateur.",
+        )
+
+    def apply_user_selection(self, ordered_allowed_ids: list[str]) -> None:
+        """Met a jour en place les modeles autorises et leur ordre de priorite (1 = premier)."""
+        defaults_by_id = {p.model_id: p for p in DEFAULT_AUTONOMOUS_MODELS}
+        seen: set[str] = set()
+        next_profiles: dict[str, ModelProfile] = {}
+        next_order: list[str] = []
+
+        for raw in ordered_allowed_ids:
+            norm = self.normalize_id(str(raw))
+            if not norm or norm in seen:
+                continue
+            seen.add(norm)
+            base_prof = (
+                defaults_by_id.get(norm)
+                or self._profiles.get(norm)
+                or self._build_custom_profile(norm)
+            )
+            prio = len(next_order) + 1
+            next_profiles[norm] = replace(base_prof, priority=prio)
+            next_order.append(norm)
+
+        if not next_order:
+            return
+        self._profiles = next_profiles
+        self._order = next_order
+
+    def reset_to_defaults(self) -> None:
+        """Retablit la liste et les priorites par defaut."""
+        self._profiles = {p.model_id: p for p in DEFAULT_AUTONOMOUS_MODELS}
+        self._order = [p.model_id for p in DEFAULT_AUTONOMOUS_MODELS]
+
+    def describe_catalog_for_ui(self, router: Any | None = None) -> list[dict[str, Any]]:
+        """Liste tous les modeles connus (actifs en tete par priorite, puis desactives)."""
+        defaults_by_id = {p.model_id: p for p in DEFAULT_AUTONOMOUS_MODELS}
+
+        def _serialize(p: ModelProfile, *, enabled: bool) -> dict[str, Any]:
+            return {
+                "id": p.model_id,
+                "provider": p.provider,
+                "tier": p.tier,
+                "enabled": enabled,
+                "priority": p.priority if enabled else 99,
+                "available": self._is_provider_ready(p, router),
+                "supports_vision": p.supports_vision,
+                "strengths": p.strengths,
+                "best_for": list(p.best_for),
+                "domain_scores": dict(p.domain_scores),
+                "in_cost_per_m": p.input_cost_per_1m,
+                "out_cost_per_m": p.output_cost_per_1m,
+            }
+
+        enabled_items = [
+            _serialize(self._profiles[mid], enabled=True)
+            for mid in sorted(self._order, key=lambda m: self._profiles[m].priority)
+        ]
+        disabled_items = [
+            _serialize(p, enabled=False)
+            for p in DEFAULT_AUTONOMOUS_MODELS
+            if p.model_id not in self._profiles
+        ]
+        # Inclure aussi les modeles par defaut non-presents dans self._profiles
+        _ = defaults_by_id
+        return enabled_items + disabled_items
+
+    @staticmethod
+    def _is_provider_ready(prof: ModelProfile, router: Any | None) -> bool:
+        if router is None:
+            return True
+        prov = router.providers.get(prof.provider)
+        is_exhausted = getattr(router, "_is_provider_exhausted", None)
+        if callable(is_exhausted) and is_exhausted(prof.provider):
+            return False
+        return prov is not None and router._is_provider_configured(prov)
 
     @classmethod
     def from_yaml(cls, config_dir: Path | None) -> ModelSelectionCatalog:
@@ -326,12 +402,11 @@ class ModelSelectionCatalog:
         """Filtre eventuellement selon les providers effectivement configures dans le router."""
         if router is None:
             return [self._profiles[m] for m in self._order]
-        out: list[ModelProfile] = []
-        for mid in self._order:
-            prof = self._profiles[mid]
-            prov = router.providers.get(prof.provider)
-            if prov is not None and router._is_provider_configured(prov):
-                out.append(prof)
+        out: list[ModelProfile] = [
+            self._profiles[mid]
+            for mid in self._order
+            if self._is_provider_ready(self._profiles[mid], router)
+        ]
         return out or [self._profiles[m] for m in self._order]
 
     def resolve_model(
@@ -354,6 +429,14 @@ class ModelSelectionCatalog:
             for p in candidates:
                 if p.model_id == norm:
                     return p.model_id
+
+        if role_profile == "browser" and router is not None:
+            roles_map = getattr(router, "roles", None)
+            if isinstance(roles_map, dict) and "browser" in roles_map:
+                configured_browser = self.normalize_id(getattr(roles_map["browser"], "model", ""))
+                for p in candidates:
+                    if p.model_id == configured_browser:
+                        return p.model_id
 
         # Ordre de priorite utilisateur (1 = premier choix), mais uniquement parmi les
         # modeles competents pour la tache : un modele a plus de 2 points sous le

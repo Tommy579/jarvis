@@ -22,15 +22,18 @@ from jarvis_core.api.server import (
     _minutes_until,
     create_app,
 )
-from jarvis_core.attention.engine import AttentionDecision
+from jarvis_core.attention.engine import AttentionDecision, AttentionEngine
+from jarvis_core.attention.presence import PresenceDetector
 from jarvis_core.memory.schema import MemoryDatabase
 from jarvis_core.runtime import build_notification_dispatcher
 from jarvis_core.scheduler.briefings import (
     agenda_from_events,
     build_evening_review,
     build_morning_briefing,
+    select_important_week_events,
+    split_agenda_today_and_week,
 )
-from jarvis_shared.models import NotificationRecord, UrgencyLevel
+from jarvis_shared.models import NotificationRecord, SystemEvent, UrgencyLevel
 from jarvis_shared.rest_models import AlertRecord
 
 EXPECTED_JOBS = {
@@ -220,3 +223,98 @@ def test_ingestion_agenda_filtre_la_fenetre(tmp_path, monkeypatch) -> None:
         },
     ]
     assert asyncio.run(_ingest_calendar_events(state, events)) == 1
+
+
+def test_briefing_quotidien_toujours_envoye_sur_telegram_meme_au_pc(tmp_path) -> None:
+    """Les briefings quotidiens doivent partir sur Telegram meme si l'utilisateur est au PC."""
+    db = MemoryDatabase(tmp_path / "briefing_tg.db")
+    queue: asyncio.Queue = asyncio.Queue(maxsize=8)
+    sent: list[tuple[str, str, int]] = []
+
+    class _Sender:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+    def _schedule(sender, text, urgency, inline_keyboard=None) -> None:
+        sent.append((sender.name, text, urgency))
+
+    tg = _Sender("telegram")
+    dispatch = build_notification_dispatcher(
+        {"telegram": tg, "telegram_silent": tg}, queue, _schedule
+    )
+    presence = PresenceDetector()  # is_at_pc=True par defaut
+    assert presence.snapshot(current_hour=8).is_at_pc is True
+
+    engine = AttentionEngine(presence=presence, storage=db, on_dispatch=dispatch)
+    decision = asyncio.run(
+        engine.ingest_event(
+            SystemEvent(
+                source="routine",
+                event_type="routine.morning_briefing",
+                payload={"message": "Bonjour, briefing du 03/12."},
+                dedup_key="routine:morning:2026-12-03",
+            ),
+            current_hour=8,
+        )
+    )
+    assert decision is not None
+    assert "telegram_silent" in decision.channels
+    assert queue.qsize() == 1
+    assert sent == [("telegram", "Bonjour, briefing du 03/12.", int(UrgencyLevel.NORMAL))]
+
+
+def test_briefing_filtre_aujourdhui_et_importants_de_la_semaine(tmp_path) -> None:
+    """Le briefing ne montre que les evenements du jour et ceux importants sur 7 jours."""
+    db = MemoryDatabase(tmp_path / "briefing_filter.db")
+    ref = datetime(2026, 12, 3, 8, 5, tzinfo=timezone.utc)
+    agenda = [
+        {"summary": "Cafe equipe", "start": "2026-12-03T10:00:00+00:00"},
+        {"summary": "Courses", "start": "2026-12-05T15:00:00+00:00"},
+        {"summary": "Rendez-vous dentiste", "start": "2026-12-06T11:00:00+00:00"},
+        {"summary": "Evenement sans titre", "start": "2026-12-07T14:00:00+00:00"},
+        {"summary": "Saint Valentin", "start": "2027-02-14"},
+        {"summary": "Fete de la musique", "start": "2027-06-21"},
+    ]
+
+    text = build_morning_briefing(db, agenda=agenda, now=ref)
+
+    assert "Aujourd'hui :" in text
+    assert "Cafe equipe" in text
+    assert "Important cette semaine :" in text
+    assert "Rendez-vous dentiste" in text
+    assert "Courses" not in text
+    assert "Evenement sans titre" not in text
+    assert "Saint Valentin" not in text
+    assert "Fete de la musique" not in text
+
+
+def test_select_important_week_events_utilise_llm_puis_repli() -> None:
+    """Le filtrage LLM selectionne les indices choisis et retombe sur l'heuristique en cas d'erreur."""
+    ref = datetime(2026, 12, 3, 8, 5, tzinfo=timezone.utc)
+    agenda = [
+        {"summary": "Soutenance projet", "start": "2026-12-05T09:00:00+00:00"},
+        {"summary": "Arroser les plantes", "start": "2026-12-06T18:00:00+00:00"},
+        {"summary": "Diner important avec Paul", "start": "2026-12-07T20:00:00+00:00"},
+    ]
+    _, week_events = split_agenda_today_and_week(agenda, now=ref)
+
+    class _FakeRouter:
+        async def complete(self, role: str, messages: list) -> object:
+            assert role == "triage"
+            return type("Res", (), {"text": "[0, 2]"})()
+
+    selected = asyncio.run(select_important_week_events(week_events, router=_FakeRouter()))
+    assert [ev["summary"] for ev in selected] == [
+        "Soutenance projet",
+        "Diner important avec Paul",
+    ]
+
+    class _BrokenRouter:
+        async def complete(self, role: str, messages: list) -> object:
+            raise RuntimeError("offline")
+
+    fallback = asyncio.run(select_important_week_events(week_events, router=_BrokenRouter()))
+    assert [ev["summary"] for ev in fallback] == [
+        "Soutenance projet",
+        "Diner important avec Paul",
+    ]

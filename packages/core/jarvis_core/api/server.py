@@ -88,6 +88,11 @@ from jarvis_shared.version import app_version
 from jarvis_shared.ws_protocol import ClientWsEvent, SensorName
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
+
+class UpdateSubagentModelsRequest(BaseModel):
+    models: list[str]
+
+from ..agent.heartbeat_orchestrator import HeartbeatDomain, HeartbeatOrchestrator
 from ..audio_ducking import SystemAudioDucker
 from ..autostart import get_autostart_status, set_autostart_enabled
 from ..backup import (
@@ -113,6 +118,7 @@ from ..integrations import (
     OutlookCalendarIntegration,
     OutlookMailIntegration,
     SpotifyIntegration,
+    TikTokIntegration,
     WeatherTransportIntegration,
 )
 from ..integrations.base import (
@@ -121,10 +127,26 @@ from ..integrations.base import (
     build_google_oauth_authorize_url,
     build_microsoft_oauth_authorize_url,
     build_spotify_oauth_authorize_url,
+    build_tiktok_oauth_authorize_url,
     default_oauth_redirect_uri,
     write_secret_env_0600,
 )
-from ..integrations.trading_bot import format_trading_webhook_event
+from ..integrations.heartbeat import (
+    HeartbeatConnector,
+    HeartbeatEnv,
+    default_heartbeat_env,
+    format_heartbeat_webhook_event,
+    resolve_heartbeat_env,
+    verify_heartbeat_signature,
+)
+from ..integrations.heartbeat import (
+    format_daily_digest as format_heartbeat_daily_digest,
+)
+from ..integrations.trading_bot import (
+    format_trading_webhook_event,
+    read_trading_status,
+    resolve_trader_state_dir,
+)
 from ..llm.gemini import GeminiProvider
 from ..llm.router import normalize_thinking_mode
 from ..memory.import_legacy import import_legacy_profile
@@ -142,7 +164,14 @@ from ..resources import (
     resolve_web_dist as _resolve_web_dist,
 )
 from ..runtime import JarvisRuntime, build_runtime
-from ..scheduler.briefings import agenda_from_events, build_evening_review, build_morning_briefing
+from ..skills import get_default_skills_dir, load_skills
+from ..scheduler.briefings import (
+    agenda_from_events,
+    build_evening_review,
+    build_morning_briefing,
+    select_important_week_events,
+    split_agenda_today_and_week,
+)
 from ..scheduler.routines import RoutineScheduler
 from ..security import (
     SecretStore,
@@ -339,20 +368,43 @@ class VoiceDuckingRequest(BaseModel):
 
 
 class CameraController:
-    """Controleur materiel de la webcam (/dev/video0) via OpenCV."""
+    """Controleur materiel de la webcam (/dev/video0) via OpenCV.
 
-    def __init__(self, device_index: int = 0) -> None:
+    Capture a la frequence maximale de la camera pour l'affichage live (MJPEG),
+    tout en conservant un instantane d'analyse mis a jour a 1 Hz maximum.
+    """
+
+    def __init__(self, device_index: int = 0, analysis_interval_seconds: float = 1.0) -> None:
         self.device_index = device_index
+        self.analysis_interval_seconds = max(0.1, float(analysis_interval_seconds))
         self._lock = threading.Lock()
+        self._frame_cond = threading.Condition()
+        self._frame_seq = 0
         self._cap: Any = None
         self._running = False
         self._thread: threading.Thread | None = None
         self.latest_jpeg: bytes | None = None
+        self.analysis_jpeg: bytes | None = None
+        self._last_analysis_ts: float = 0.0
+        self.fps: float = 0.0
         self.last_error: str | None = None
 
     @property
     def is_active(self) -> bool:
         return self._running and self._cap is not None
+
+    def _store_frame(self, jpeg_bytes: bytes, now_mono: float | None = None) -> None:
+        now = time.monotonic() if now_mono is None else now_mono
+        self.latest_jpeg = jpeg_bytes
+        if (
+            self.analysis_jpeg is None
+            or (now - self._last_analysis_ts) >= self.analysis_interval_seconds
+        ):
+            self.analysis_jpeg = jpeg_bytes
+            self._last_analysis_ts = now
+        with self._frame_cond:
+            self._frame_seq += 1
+            self._frame_cond.notify_all()
 
     def start(self) -> tuple[bool, str]:
         with self._lock:
@@ -367,11 +419,20 @@ class CameraController:
                         cap.release()
                     self.last_error = "Camera introuvable ou occupee (/dev/video0)."
                     return False, self.last_error
+                try:
+                    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                except Exception:
+                    pass
+                try:
+                    raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+                    self.fps = raw_fps if 1.0 <= raw_fps <= 240.0 else 0.0
+                except Exception:
+                    self.fps = 0.0
                 ret, frame = cap.read()
                 if ret and frame is not None:
                     ok_enc, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
                     if ok_enc:
-                        self.latest_jpeg = buf.tobytes()
+                        self._store_frame(buf.tobytes())
                 self._cap = cap
                 self._running = True
                 self.last_error = None
@@ -394,10 +455,12 @@ class CameraController:
                 if ret and frame is not None:
                     ok_enc, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
                     if ok_enc:
-                        self.latest_jpeg = buf.tobytes()
+                        self._store_frame(buf.tobytes())
+                else:
+                    time.sleep(0.02)
             except Exception as exc:
                 self.last_error = str(exc)
-            time.sleep(0.04)
+                time.sleep(0.02)
 
     def stop(self) -> None:
         with self._lock:
@@ -407,6 +470,11 @@ class CameraController:
             cap = self._cap
             self._cap = None
             self.latest_jpeg = None
+            self.analysis_jpeg = None
+            self._last_analysis_ts = 0.0
+            self.fps = 0.0
+        with self._frame_cond:
+            self._frame_cond.notify_all()
         if thread is not None and thread.is_alive():
             thread.join(timeout=1.0)
         if cap is not None:
@@ -415,11 +483,20 @@ class CameraController:
             except Exception:
                 pass
 
+    def wait_next_frame(self, last_seq: int, timeout: float = 0.5) -> tuple[bytes | None, int]:
+        with self._frame_cond:
+            if self._frame_seq == last_seq and self._running:
+                self._frame_cond.wait(timeout=timeout)
+            return self.latest_jpeg, self._frame_seq
+
     def get_jpeg(self) -> bytes | None:
         return self.latest_jpeg
 
+    def get_analysis_jpeg(self) -> bytes | None:
+        return self.analysis_jpeg or self.latest_jpeg
+
     def get_base64(self) -> str | None:
-        raw = self.latest_jpeg
+        raw = self.get_analysis_jpeg()
         if not raw:
             return None
         return base64.b64encode(raw).decode("ascii")
@@ -504,6 +581,7 @@ class JarvisCoreState:
                 NotionIntegration(),
                 WeatherTransportIntegration(enabled=True),
                 SpotifyIntegration(),
+                TikTokIntegration(),
                 HealthIntegration(),
                 FinanceIntegration(),
             ]
@@ -521,9 +599,9 @@ class JarvisCoreState:
                 ]
                 for item in saved_roles:
                     if (
-                        "/" in item.model
+                        not item.provider
+                        and "/" in item.model
                         and not item.model.startswith("models/")
-                        and item.provider != "openrouter"
                     ):
                         item.provider = "openrouter"
                 by_role = {m.role: m for m in saved_roles}
@@ -583,6 +661,21 @@ class JarvisCoreState:
                 self.blacklist = default_blacklist
         else:
             self.blacklist = default_blacklist
+
+        if not self._is_isolated_test and not self.blacklist.global_paused:
+            cam_sensor = next(
+                (s for s in self.blacklist.sensors if s.sensor == "camera"), None
+            )
+            if cam_sensor is not None and not cam_sensor.paused:
+                ok, cam_detail = self.camera.start()
+                if ok:
+                    cam_sensor.active = True
+                    cam_sensor.detail = cam_detail
+                else:
+                    cam_sensor.paused = True
+                    cam_sensor.active = False
+                    cam_sensor.detail = cam_detail
+                    self.db.set_setting("blacklist", self.blacklist.model_dump_json())
 
     def _terminate_visual_window(self) -> None:
         proc = self._visual_window_proc
@@ -701,6 +794,14 @@ class JarvisCoreState:
                     cfg.provider,
                     thinking_mode=cfg.thinking_mode,
                 )
+            raw_subagents = self.db.get_setting("subagent_models")
+            if raw_subagents and self.runtime.goal_catalog is not None:
+                try:
+                    saved_ids = json.loads(raw_subagents)
+                    if isinstance(saved_ids, list) and saved_ids:
+                        self.runtime.goal_catalog.apply_user_selection([str(x) for x in saved_ids])
+                except (ValueError, TypeError):
+                    pass
             vips: set[str] = set()
             for vip in getattr(self.rules, "vip_contacts", []) or []:
                 if vip.name:
@@ -722,11 +823,21 @@ class JarvisCoreState:
         fallback: list[str] | None = None,
     ) -> RoleModelConfig:
         """Met a jour le modele (et optionnellement le raisonnement) d'un role et le persiste."""
+        norm_provider: str | None = None
+        if provider is not None:
+            cand = provider.strip().lower()
+            if cand:
+                if cand not in {"gemini", "openrouter", "ollama"}:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Fournisseur invalide (attendu : gemini, openrouter ou ollama).",
+                    )
+                norm_provider = cand
         runtime = self.ensure_runtime()
         route = runtime.router.set_role_model(
             role,
             model,
-            provider=provider,
+            provider=norm_provider,
             thinking_mode=thinking_mode,
         )
         if role == "agent" and thinking_mode is not None:
@@ -1404,7 +1515,7 @@ class JarvisCoreState:
             model_id = str(cfg.get("model", ""))
             provider = str(cfg.get("provider", default_provider))
             fallback = [str(f) for f in cfg.get("fallback", [])]
-            supports_vision = role_name == "vision" or "gemini" in model_id.lower()
+            supports_vision = role_name in ("vision", "browser") or "gemini" in model_id.lower()
             items.append(
                 RoleModelConfig(
                     role=str(role_name),
@@ -1534,7 +1645,10 @@ def _build_routine_scheduler(state: "JarvisCoreState") -> "RoutineScheduler":
         runtime = state.ensure_runtime()
         events = await _sync_and_collect_events(state)
         await _ingest_calendar_events(state, events)
-        text = build_morning_briefing(state.db, agenda_from_events(events))
+        agenda = agenda_from_events(events)
+        _, week_events = split_agenda_today_and_week(agenda)
+        important_week = await select_important_week_events(week_events, router=runtime.router)
+        text = build_morning_briefing(state.db, agenda, important_week_events=important_week)
         today = datetime.now().strftime("%Y-%m-%d")
         await runtime.attention.ingest_event(
             SystemEvent(
@@ -1580,6 +1694,90 @@ def _build_routine_scheduler(state: "JarvisCoreState") -> "RoutineScheduler":
         except Exception:
             logger.exception("Echec de la sauvegarde quotidienne")
 
+    heartbeat_watch_enabled = os.environ.get("HEARTBEAT_WATCH_ENABLED", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    heartbeat_cfg = resolve_heartbeat_env()
+
+    async def _heartbeat_health_watch() -> None:
+        runtime = state.ensure_runtime()
+        connector = HeartbeatConnector()
+        health = await connector.check_health()
+        if not health.get("configured"):
+            return
+        env_name = health.get("env", "prod")
+        bucket = datetime.now().strftime("%Y-%m-%d-%H")
+        web = health.get("web") or {}
+        worker = health.get("worker") or {}
+
+        if web.get("checked") and not web.get("ok"):
+            await runtime.attention.ingest_event(
+                SystemEvent(
+                    source="heartbeat",
+                    event_type="heartbeat.service_unhealthy",
+                    payload={
+                        "message": f"Heartbeat ({env_name}) : endpoint /api/health KO ({web.get('error') or web.get('status_code')})",
+                        "env": env_name,
+                        "web": web,
+                    },
+                    dedup_key=f"heartbeat:web_ko:{env_name}:{bucket}",
+                ),
+                current_hour=datetime.now().hour,
+            )
+        if worker.get("checked") and worker.get("stalled"):
+            await runtime.attention.ingest_event(
+                SystemEvent(
+                    source="heartbeat",
+                    event_type="heartbeat.worker_stalled",
+                    payload={
+                        "message": f"Heartbeat ({env_name}) : worker bloque ({worker.get('stuck_sending_count', 0)} notifications sending > 10 min)",
+                        "env": env_name,
+                        "worker": worker,
+                    },
+                    dedup_key=f"heartbeat:worker_stalled:{env_name}:{bucket}",
+                ),
+                current_hour=datetime.now().hour,
+            )
+        if worker.get("checked") and int(worker.get("failed_notifications_count", 0)) >= 5:
+            await runtime.attention.ingest_event(
+                SystemEvent(
+                    source="heartbeat",
+                    event_type="heartbeat.outbox_failed",
+                    payload={
+                        "message": f"Heartbeat ({env_name}) : {worker.get('failed_notifications_count')} notifications en echec dans l'outbox",
+                        "env": env_name,
+                        "worker": worker,
+                    },
+                    dedup_key=f"heartbeat:outbox_failed:{env_name}:{bucket}",
+                ),
+                current_hour=datetime.now().hour,
+            )
+
+    async def _heartbeat_daily_digest() -> None:
+        runtime = state.ensure_runtime()
+        connector = HeartbeatConnector()
+        health, ops, kpis = await asyncio.gather(
+            connector.check_health(),
+            connector.get_ops_snapshot(hours=24),
+            connector.get_business_kpis(days=7),
+        )
+        if not health.get("configured"):
+            return
+        summary = format_heartbeat_daily_digest(health, ops, kpis)
+        today = datetime.now().strftime("%Y-%m-%d")
+        await runtime.attention.ingest_event(
+            SystemEvent(
+                source="heartbeat",
+                event_type="heartbeat.daily_briefing",
+                payload={"message": summary, "env": health.get("env", "prod")},
+                dedup_key=f"heartbeat:daily:{today}",
+            ),
+            current_hour=datetime.now().hour,
+        )
+
     scheduler.configure_defaults(
         morning_briefing=_morning_briefing,
         pre_meeting_check=_pre_meeting_check,
@@ -1587,6 +1785,16 @@ def _build_routine_scheduler(state: "JarvisCoreState") -> "RoutineScheduler":
         evening_review=_evening_review,
         nightly_consolidation=_nightly_consolidation,
         daily_backup=_daily_backup,
+        heartbeat_health_watch=(
+            _heartbeat_health_watch
+            if (heartbeat_watch_enabled and heartbeat_cfg.is_configured)
+            else None
+        ),
+        heartbeat_daily_digest=(
+            _heartbeat_daily_digest
+            if (heartbeat_watch_enabled and heartbeat_cfg.is_configured)
+            else None
+        ),
     )
     return scheduler
 
@@ -1689,6 +1897,10 @@ def resolve_workspace_directory(raw: str, base_root: Path | None = None) -> tupl
     candidates: list[Path] = [
         home / expanded,
         home / "Documents" / expanded,
+        home / "Documents" / "projets" / expanded,
+        home / "Documents" / "Projets" / expanded,
+        home / "Documents" / "projects" / expanded,
+        home / "Documents" / "Projects" / expanded,
         home / "Desktop" / expanded,
         home / "Bureau" / expanded,
         home / "Projects" / expanded,
@@ -1705,16 +1917,73 @@ def resolve_workspace_directory(raw: str, base_root: Path | None = None) -> tupl
 
     if "/" not in cleaned and "\\" not in cleaned:
         needle = cleaned.lower()
-        for parent in (home / "Documents", home):
-            if not parent.is_dir():
+        skip_dirs = {
+            "node_modules",
+            ".git",
+            ".venv",
+            "venv",
+            "__pycache__",
+            "dist",
+            "build",
+            "target",
+            ".cache",
+            "jarvis-data",
+        }
+        search_roots = [
+            home / "Documents" / "projets",
+            home / "Documents" / "Projets",
+            home / "Documents" / "projects",
+            home / "Documents" / "Projects",
+            home / "Documents",
+            home / "Projects",
+            home / "Projets",
+            home / "Desktop",
+            home / "Bureau",
+            home,
+        ]
+        if base_root is not None:
+            search_roots.insert(0, base_root)
+
+        visited: set[Path] = set()
+        partial_match: Path | None = None
+        queue: list[tuple[Path, int]] = []
+        for root in search_roots:
+            if root.is_dir():
+                try:
+                    rr = root.resolve()
+                except OSError:
+                    continue
+                if rr not in visited:
+                    visited.add(rr)
+                    queue.append((rr, 0))
+
+        while queue:
+            current, depth = queue.pop(0)
+            if depth >= 3:
                 continue
             try:
-                for child in parent.iterdir():
-                    if child.is_dir() and child.name.lower() == needle:
-                        resolved = child.resolve()
-                        return resolved, format_workspace_display(resolved)
+                entries = sorted(current.iterdir(), key=lambda p: p.name.lower())
             except OSError:
                 continue
+            for child in entries:
+                if not child.is_dir() or child.name.startswith(".") or child.name in skip_dirs:
+                    continue
+                cname = child.name.lower()
+                if cname == needle:
+                    resolved = child.resolve()
+                    return resolved, format_workspace_display(resolved)
+                if partial_match is None and needle in cname:
+                    partial_match = child.resolve()
+                try:
+                    cr = child.resolve()
+                except OSError:
+                    continue
+                if cr not in visited:
+                    visited.add(cr)
+                    queue.append((cr, depth + 1))
+
+        if partial_match is not None:
+            return partial_match, format_workspace_display(partial_match)
 
     return None, cleaned
 
@@ -1829,6 +2098,11 @@ def _current_activity(core_state: JarvisCoreState) -> dict[str, Any]:
             ]
         except Exception:  # noqa: BLE001
             tasks = []
+    bg_subagents = [
+        t
+        for t in (getattr(getattr(rt, "agent", None), "_background_subagent_tasks", {}) or {}).values()
+        if not t.done()
+    ]
     parts: list[str] = []
     for g in goals[:2]:
         parts.append(f"🎯 {g.title[:60]} — {g.status} {g.progress_pct}% ({g.current_phase})")
@@ -1837,8 +2111,10 @@ def _current_activity(core_state: JarvisCoreState) -> dict[str, Any]:
         if t.max_iterations > 0:
             step += f"/{t.max_iterations}"
         parts.append(f"🤖 {t.goal[:60]} — {t.status}{step}")
+    if bg_subagents:
+        parts.append(f"⚡ {len(bg_subagents)} sous-agent(s) actif(s)")
     return {
-        "working": bool(goals or tasks),
+        "working": bool(goals or tasks or bg_subagents),
         "goals": len(goals),
         "tasks": len(tasks),
         "label": " · ".join(parts) if parts else "au repos (aucune tâche en cours)",
@@ -1905,8 +2181,37 @@ def _tg_format_usage(core_state: JarvisCoreState) -> str:
     return header + "\n" + "\n".join(lines)
 
 
-def _tg_format_skills(core_state: JarvisCoreState) -> str:
+def _tg_format_skills(core_state: JarvisCoreState, query: str = "") -> str:
     rt = core_state.ensure_runtime()
+    loaded_skills = getattr(rt, "skills", None)
+    if loaded_skills is None:
+        try:
+            loaded_skills = load_skills()
+        except Exception:
+            loaded_skills = []
+    skills_list = list(loaded_skills)
+
+    q = (query or "").strip().lower()
+    if q:
+        matches = [
+            s
+            for s in skills_list
+            if q in s.name.lower() or q in s.description.lower()
+        ]
+        if not matches:
+            return f"🧩 Skills & Outils — aucun skill ne correspond à « {query.strip()} » ({len(skills_list)} skill(s) chargé(s))."
+        shown = matches[:15]
+        lines = [
+            f"- {s.name} : {s.description.splitlines()[0][:90]}"
+            for s in shown
+        ]
+        extra = f"\n(+{len(matches) - len(shown)} autre(s))" if len(matches) > len(shown) else ""
+        return (
+            f"🧩 Skills & Outils — {len(matches)} résultat(s) pour « {query.strip()} » :\n"
+            + "\n".join(lines)
+            + extra
+        )
+
     mcps = rt.mcp_manager.status_summary() if getattr(rt, "mcp_manager", None) else []
     mcp_lines = (
         [f"- {m['name']} ({'connecté' if m.get('connected') else 'hors ligne'})" for m in mcps]
@@ -1918,8 +2223,15 @@ def _tg_format_skills(core_state: JarvisCoreState) -> str:
         for i in core_state.integrations.list_info()
     ]
     tools_count = len(rt.tool_registry.list_schemas())
+    if skills_list:
+        preview = ", ".join(s.name for s in skills_list[:10])
+        suffix = f" (+{len(skills_list) - 10} autres)" if len(skills_list) > 10 else ""
+        skills_summary = f"{len(skills_list)} chargé(s) : {preview}{suffix}"
+    else:
+        skills_summary = "aucun skill local chargé"
     return (
-        f"🧩 Skills & Outils ({tools_count} outil(s) actif(s))\n"
+        f"🧩 Skills & Outils ({len(skills_list)} skill(s), {tools_count} outil(s) actif(s))\n"
+        f"Skills : {skills_summary}\n"
         f"Serveurs MCP :\n" + "\n".join(mcp_lines) + "\n"
         f"Intégrations : {', '.join(integrations) if integrations else 'aucune'}"
     )
@@ -1962,7 +2274,28 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
         return _tg_format_status(core_state)
     if cmd in ("clear", "new"):
         cleared = core_state.db.clear_messages()
-        return f"🧹 Nouvelle conversation démarrée ({cleared} message(s) effacé(s))."
+        if rt is not None and getattr(rt, "agent", None) is not None:
+            rt.agent.clear_history()
+        return f"🧹 Nouvelle conversation démarrée ({cleared} message(s) effacé(s) et contexte vidé)."
+    if cmd in ("context", "ctx"):
+        runtime = core_state.ensure_runtime()
+        info = await asyncio.to_thread(runtime.agent.inspect_context, "telegram")
+        lines = [
+            f"🧠 Contexte actuel ({info['model']} · thinking={info['thinking_mode']})",
+            f"Total estimé : {info['total_tokens']:,} / {info['context_window']:,} jetons ({info['usage_pct']}%) · {info['history_count']} msg en RAM",
+        ]
+        if info.get("last_prompt_tokens"):
+            lines.append(f"Dernier appel LLM : {info['last_prompt_tokens']:,} tokens_in")
+        for sec in info["sections"]:
+            lines.append(f"- {sec['label']} : {sec['tokens']:,} jetons ({sec['items']} élém.)")
+        return "\n".join(lines)
+    if cmd == "compact":
+        runtime = core_state.ensure_runtime()
+        res = await runtime.agent.compact_history()
+        return (
+            f"🗜️ Contexte compacté : {res['messages_before']} → {res['messages_after']} messages "
+            f"({res['tokens_before']:,} → {res['tokens_after']:,} jetons, -{res['tokens_saved']:,} jetons)."
+        )
     if cmd == "workspace":
         if not arg:
             ws = (core_state.db.get_setting("telegram_workspace") or "").strip()
@@ -2073,7 +2406,7 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
     if cmd in ("usage", "tokens"):
         return _tg_format_usage(core_state)
     if cmd in ("skills", "skill"):
-        return _tg_format_skills(core_state)
+        return _tg_format_skills(core_state, query=arg)
     if cmd in ("settings", "config"):
         return _tg_format_settings(core_state)
     if cmd in ("tint", "theme"):
@@ -2492,6 +2825,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         is_public_health = path == "/api/health" and request.method in ("GET", "HEAD")
         is_oauth_callback = request.method == "GET" and bool(_OAUTH_CALLBACK_PATH_RE.match(path))
         is_trading_webhook = path == "/api/webhooks/trading"
+        is_heartbeat_webhook = path == "/api/webhooks/heartbeat"
         used_query_token = False
         bootstrap_session_cookie = False
 
@@ -2500,6 +2834,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             and not is_public_health
             and not is_oauth_callback
             and not is_trading_webhook
+            and not is_heartbeat_webhook
         ):
             if expected_api_tok and core_state._auth_fail_limiter.is_limited(f"auth:{peer}"):
                 return Response(
@@ -2676,7 +3011,20 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     @application.post("/api/messages/clear")
     def clear_messages() -> dict[str, int]:
         core_state.close_visual_artifact(reason="conversation_cleared")
-        return {"cleared": core_state.db.clear_messages()}
+        context_cleared = 0
+        if core_state.runtime is not None and getattr(core_state.runtime, "agent", None) is not None:
+            context_cleared = core_state.runtime.agent.clear_history()
+        return {"cleared": core_state.db.clear_messages(), "context_cleared": context_cleared}
+
+    @application.get("/api/context")
+    async def get_context_breakdown() -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        return await asyncio.to_thread(runtime.agent.inspect_context, "web")
+
+    @application.post("/api/messages/compact")
+    async def compact_messages_context() -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        return await runtime.agent.compact_history()
 
     # === Fenetre visuelle dediee ===
 
@@ -3014,9 +3362,160 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             fallback=payload.fallback,
         )
 
+    @application.get("/api/models/subagents")
+    def get_subagent_models() -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        assert runtime.goal_catalog is not None
+        return {"models": runtime.goal_catalog.describe_catalog_for_ui(runtime.router)}
+
+    @application.put("/api/models/subagents")
+    def update_subagent_models(payload: UpdateSubagentModelsRequest) -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        assert runtime.goal_catalog is not None
+        cleaned = [str(m).strip() for m in payload.models if str(m).strip()]
+        if not cleaned:
+            raise HTTPException(
+                status_code=422,
+                detail="Au moins un modèle doit rester autorisé pour les sous-agents.",
+            )
+        runtime.goal_catalog.apply_user_selection(cleaned)
+        core_state.db.set_setting(
+            "subagent_models",
+            json.dumps(runtime.goal_catalog.allowed_models),
+        )
+        return {"models": runtime.goal_catalog.describe_catalog_for_ui(runtime.router)}
+
+    @application.delete("/api/models/subagents")
+    def reset_subagent_models() -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        assert runtime.goal_catalog is not None
+        runtime.goal_catalog.reset_to_defaults()
+        core_state.db.set_setting("subagent_models", "")
+        return {"models": runtime.goal_catalog.describe_catalog_for_ui(runtime.router)}
+
+    @application.get("/api/models/providers")
+    def get_model_providers() -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        return {"providers": runtime.router.describe_providers()}
+
+    @application.post("/api/models/providers/refresh")
+    async def refresh_model_providers() -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        if not core_state._is_isolated_test:
+            if core_state.env_file.is_file():
+                load_dotenv(core_state.env_file, override=True)
+            from ..llm.ollama import OllamaProvider
+            from ..llm.openrouter import OpenRouterProvider
+
+            or_key = core_state.secrets.get_secret("OPENROUTER_API_KEY")
+            if or_key:
+                existing_or = runtime.router.providers.get("openrouter")
+                if isinstance(existing_or, OpenRouterProvider):
+                    existing_or.api_key = or_key
+                elif existing_or is None:
+                    runtime.router.providers["openrouter"] = OpenRouterProvider(api_key=or_key)
+
+            gem_key = core_state.secrets.get_secret("GEMINI_API_KEY")
+            use_vertex = os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "false").lower() in (
+                "true",
+                "1",
+                "yes",
+            )
+            if use_vertex and not core_state.secrets.get_secret("GOOGLE_CLOUD_PROJECT"):
+                use_vertex = False
+            if gem_key or use_vertex:
+                existing_gem = runtime.router.providers.get("gemini")
+                if isinstance(existing_gem, GeminiProvider):
+                    if gem_key:
+                        existing_gem.api_key = gem_key
+                elif existing_gem is None:
+                    runtime.router.providers["gemini"] = GeminiProvider(api_key=gem_key or "")
+
+            ollama_url = core_state.secrets.get_secret("OLLAMA_BASE_URL")
+            if ollama_url:
+                existing_ol = runtime.router.providers.get("ollama")
+                if isinstance(existing_ol, OllamaProvider):
+                    existing_ol.base_url = ollama_url.rstrip("/")
+                elif existing_ol is None:
+                    runtime.router.providers["ollama"] = OllamaProvider(base_url=ollama_url)
+
+        cleared = runtime.router.reset_provider_health()
+        providers_list = runtime.router.describe_providers()
+        by_id = {p["id"]: p for p in providers_list}
+
+        or_prov = runtime.router.providers.get("openrouter")
+        if or_prov is not None and runtime.router._is_provider_configured(or_prov):
+            fetch_credits = getattr(or_prov, "fetch_credits", None)
+            if callable(fetch_credits):
+                try:
+                    credit_info = await asyncio.wait_for(fetch_credits(), timeout=5.0)
+                    if isinstance(credit_info, dict) and credit_info.get("remaining_usd") is not None:
+                        rem = float(credit_info["remaining_usd"])
+                        by_id["openrouter"]["credits_remaining_usd"] = rem
+                        by_id["openrouter"]["detail"] = (
+                            "Crédits OpenRouter à $0.00"
+                            if rem <= 0.0
+                            else f"Crédits restants : ${rem:.2f}"
+                        )
+                except Exception:
+                    pass
+            try:
+                caps = await asyncio.wait_for(or_prov.fetch_available_models(), timeout=5.0)
+                if isinstance(caps, dict) and caps:
+                    runtime.router.capabilities.update(caps)
+                    by_id["openrouter"]["models_count"] = sum(
+                        1 for c in runtime.router.capabilities.values() if c.provider == "openrouter"
+                    )
+            except Exception:
+                pass
+
+        gem_prov = runtime.router.providers.get("gemini")
+        if gem_prov is not None and runtime.router._is_provider_configured(gem_prov):
+            try:
+                caps = await asyncio.wait_for(gem_prov.fetch_available_models(), timeout=5.0)
+                if isinstance(caps, dict) and caps:
+                    runtime.router.capabilities.update(caps)
+                    by_id["gemini"]["models_count"] = sum(
+                        1 for c in runtime.router.capabilities.values() if c.provider == "gemini"
+                    )
+            except Exception:
+                pass
+
+        ol_prov = runtime.router.providers.get("ollama")
+        if ol_prov is not None and runtime.router._is_provider_configured(ol_prov):
+            try:
+                caps = await asyncio.wait_for(ol_prov.fetch_available_models(), timeout=3.0)
+                if isinstance(caps, dict):
+                    runtime.router.capabilities.update(caps)
+                    by_id["ollama"]["models_count"] = len(caps)
+                    by_id["ollama"]["detail"] = f"{len(caps)} modèle(s) détecté(s)"
+            except Exception:
+                by_id["ollama"]["available"] = False
+                by_id["ollama"]["detail"] = "Ollama hors ligne"
+
+        return {
+            "refreshed_at": datetime.now(timezone.utc).isoformat(),
+            "cleared_exhausted": cleared,
+            "providers": providers_list,
+        }
+
     @application.get("/api/usage/daily", response_model=list[DailyUsageItem])
     def get_daily_usage(days: int = Query(default=14, ge=1, le=90)) -> list[DailyUsageItem]:
         return core_state.db.daily_usage(days=days)
+
+    @application.get("/api/usage/summary")
+    def get_usage_summary(
+        period: str = Query(default="week"),
+        start_date: str | None = Query(default=None),
+        end_date: str | None = Query(default=None),
+        provider: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        return core_state.db.usage_summary(
+            period=period,
+            start_date=start_date,
+            end_date=end_date,
+            provider_filter=provider,
+        )
 
     @application.get("/api/usage/budget")
     def get_daily_budget() -> dict[str, float]:
@@ -3412,6 +3911,81 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             "dispatched": decision is not None,
         }
 
+    @application.post("/api/webhooks/heartbeat")
+    async def receive_heartbeat_webhook(request: Request) -> dict[str, Any]:
+        peer = request.client.host if request.client else "unknown"
+        if not core_state._webhook_rate_limiter.allow(f"webhook:{peer}"):
+            raise HTTPException(
+                status_code=429, detail="Trop de requetes sur le webhook Heartbeat."
+            )
+
+        raw_bytes = await request.body()
+        if len(raw_bytes) > _MAX_WEBHOOK_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Corps du webhook trop volumineux.")
+
+        webhook_secret = os.environ.get("HEARTBEAT_WEBHOOK_SECRET", "").strip()
+        webhook_token = os.environ.get("HEARTBEAT_WEBHOOK_TOKEN", "").strip()
+        allow_insecure = os.environ.get("JARVIS_ALLOW_INSECURE", "").strip() == "1"
+
+        sig_header = request.headers.get("x-heartbeat-signature", "").strip()
+        auth_header = request.headers.get("authorization", "")
+        bearer_token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+
+        if webhook_secret:
+            sig_ok, reason = verify_heartbeat_signature(webhook_secret, sig_header, raw_bytes)
+            if not sig_ok:
+                core_state._auth_fail_limiter.allow(f"auth:{peer}")
+                raise HTTPException(
+                    status_code=401,
+                    detail=f"Signature webhook Heartbeat invalide ({reason}).",
+                )
+        elif webhook_token:
+            if not bearer_token or not hmac.compare_digest(bearer_token, webhook_token):
+                core_state._auth_fail_limiter.allow(f"auth:{peer}")
+                raise HTTPException(status_code=401, detail="Jeton webhook Heartbeat invalide.")
+        elif allow_insecure:
+            if peer not in _LOOPBACK_PEERS:
+                raise HTTPException(
+                    status_code=403,
+                    detail="HEARTBEAT_WEBHOOK_SECRET requis hors boucle locale.",
+                )
+        else:
+            raise HTTPException(
+                status_code=503,
+                detail="Webhook Heartbeat desactive : configurez HEARTBEAT_WEBHOOK_SECRET.",
+            )
+
+        try:
+            body = json.loads(raw_bytes.decode("utf-8"))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Corps JSON invalide.") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Un objet JSON est attendu.")
+
+        event_kind = (
+            request.headers.get("x-heartbeat-event", "").strip()
+            or str(body.get("event") or "down")
+        )
+        delivery_id = request.headers.get("x-heartbeat-delivery", "").strip() or None
+        event_type, summary, dedup_key = format_heartbeat_webhook_event(
+            event_kind, body, delivery_id=delivery_id
+        )
+
+        rt = core_state.ensure_runtime()
+        sys_event = SystemEvent(
+            source="heartbeat",
+            event_type=event_type,
+            payload={"message": summary, **body},
+            dedup_key=dedup_key,
+        )
+        decision = await rt.attention.ingest_event(sys_event, current_hour=datetime.now().hour)
+        return {
+            "ok": True,
+            "event_type": event_type,
+            "message": summary,
+            "dispatched": decision is not None,
+        }
+
     # === Integrations & Capteurs ===
 
     def _persist_env(key: str, value: str) -> None:
@@ -3658,6 +4232,28 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 return connector.info()
             else:
                 raise HTTPException(status_code=400, detail="Identifiant ou jeton Spotify requis.")
+        elif isinstance(connector, TikTokIntegration):
+            if client_id:
+                _persist_env("TIKTOK_CLIENT_KEY", client_id)
+            if client_secret:
+                _persist_env("TIKTOK_CLIENT_SECRET", client_secret)
+            if url:
+                if not url.startswith(("http://", "https://")):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Redirect URI TikTok invalide (http:// ou https:// attendu).",
+                    )
+                _persist_env("TIKTOK_REDIRECT_URI", url)
+            if token:
+                connector.access_token = token
+                connector.connected = True
+                _persist_env("TIKTOK_ACCESS_TOKEN", token)
+            elif client_id or client_secret or url:
+                return connector.info()
+            else:
+                raise HTTPException(
+                    status_code=400, detail="Client Key/Secret ou jeton TikTok requis."
+                )
         elif isinstance(connector, HealthIntegration):
             if url:
                 _persist_env("HOME_ASSISTANT_URL", url.rstrip("/"))
@@ -3715,6 +4311,39 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 build_spotify_oauth_authorize_url,
             ),
         ]
+        if isinstance(connector, TikTokIntegration):
+            client_key = os.environ.get("TIKTOK_CLIENT_KEY", "").strip()
+            if client_key:
+                state_tok = secrets.token_urlsafe(24)
+                code_verifier = secrets.token_urlsafe(48)
+                code_challenge = (
+                    base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
+                    .rstrip(b"=")
+                    .decode("ascii")
+                )
+                redirect_uri = os.environ.get("TIKTOK_REDIRECT_URI", "").strip()
+                if not redirect_uri.startswith(("http://", "https://")):
+                    redirect_uri = _build_oauth_redirect_uri(request, "tiktok")
+                core_state.oauth_states[state_tok] = {
+                    "provider": "tiktok",
+                    "integration_id": integration_id,
+                    "redirect_uri": redirect_uri,
+                    "code_verifier": code_verifier,
+                    "created_at": time.time(),
+                }
+                _cleanup_expired_oauth_states()
+                return {
+                    "url": build_tiktok_oauth_authorize_url(
+                        client_key,
+                        redirect_uri,
+                        state=state_tok,
+                        code_challenge=code_challenge,
+                    ),
+                    "mode": "redirect",
+                    "redirect_uri": redirect_uri,
+                }
+            ext_url = connector.get_authorize_url() or ""
+            return {"url": ext_url, "mode": "external" if ext_url else "unconfigured"}
         for cls, provider, client_id_env, url_builder in oauth_configs:
             if isinstance(connector, cls):
                 client_id = os.environ.get(client_id_env, "").strip()
@@ -3771,6 +4400,11 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 "SPOTIFY_CLIENT_ID",
                 "SPOTIFY_CLIENT_SECRET",
             ),
+            "tiktok": (
+                "https://open.tiktokapis.com/v2/oauth/token/",
+                "TIKTOK_CLIENT_KEY",
+                "TIKTOK_CLIENT_SECRET",
+            ),
         }
         if provider not in oauth_endpoints:
             raise HTTPException(status_code=404, detail="Fournisseur OAuth inconnu.")
@@ -3806,16 +4440,32 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 detail="Identifiants OAuth client non configures pour ce fournisseur.",
             )
 
-        form_data = {
-            "code": clean_code,
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "redirect_uri": str(state_entry["redirect_uri"]),
-            "grant_type": "authorization_code",
-        }
+        if provider == "tiktok":
+            form_data = {
+                "code": clean_code,
+                "client_key": client_id,
+                "client_secret": client_secret,
+                "redirect_uri": str(state_entry["redirect_uri"]),
+                "grant_type": "authorization_code",
+            }
+            if state_entry.get("code_verifier"):
+                form_data["code_verifier"] = str(state_entry["code_verifier"])
+            token_headers: dict[str, str] | None = {
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cache-Control": "no-cache",
+            }
+        else:
+            form_data = {
+                "code": clean_code,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "redirect_uri": str(state_entry["redirect_uri"]),
+                "grant_type": "authorization_code",
+            }
+            token_headers = None
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(token_url, data=form_data)
+                resp = await client.post(token_url, data=form_data, headers=token_headers)
         except Exception as exc:
             logger.warning(
                 "Erreur reseau echange OAuth %s: %s", provider, redact_sensitive_text(str(exc))
@@ -3860,6 +4510,16 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 spot.connected = True
                 spot.toggle(True)
                 core_state.save_integrations_state()
+        elif provider == "tiktok":
+            _persist_env("TIKTOK_ACCESS_TOKEN", access_token)
+            if refresh_token:
+                _persist_env("TIKTOK_REFRESH_TOKEN", refresh_token)
+            tt = core_state.integrations.get("tiktok")
+            if isinstance(tt, TikTokIntegration):
+                tt.access_token = access_token
+                tt.connected = True
+                tt.toggle(True)
+                core_state.save_integrations_state()
 
         return RedirectResponse(
             f"/config?oauth=success&provider={provider}",
@@ -3902,11 +4562,13 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             )
 
         async def _mjpeg_generator() -> AsyncIterator[bytes]:
-            last_frame: bytes | None = None
+            last_seq = -1
             while core_state.camera.is_active:
-                frame = core_state.camera.get_jpeg()
-                if frame and frame is not last_frame:
-                    last_frame = frame
+                frame, seq = await asyncio.to_thread(
+                    core_state.camera.wait_next_frame, last_seq, 0.5
+                )
+                if frame and seq != last_seq:
+                    last_seq = seq
                     yield (
                         b"--frame\r\n"
                         b"Content-Type: image/jpeg\r\n"
@@ -3916,12 +4578,14 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                         + frame
                         + b"\r\n"
                     )
-                await asyncio.sleep(0.04)
 
+        headers = {"Cache-Control": "no-store"}
+        if core_state.camera.fps > 0:
+            headers["X-Camera-Fps"] = str(round(core_state.camera.fps))
         return StreamingResponse(
             _mjpeg_generator(),
             media_type="multipart/x-mixed-replace; boundary=frame",
-            headers={"Cache-Control": "no-store"},
+            headers=headers,
         )
 
     @application.put("/api/sensors/blacklist", response_model=BlacklistConfig)
@@ -4142,6 +4806,84 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Objectif introuvable")
         return rec
 
+    class HeartbeatOrchestrateRequest(BaseModel):
+        mission: str = Field(min_length=1, max_length=4000)
+        domain: HeartbeatDomain = "ops"
+        env: HeartbeatEnv | None = None
+        max_cost_usd: float = Field(default=1.5, ge=0.0, le=50.0)
+        notify_on_finish: bool = True
+
+    @application.get("/api/trading/status")
+    def trading_status_endpoint() -> dict[str, Any]:
+        raw = read_trading_status(history_limit=5, audit_limit=5)
+        webhook_ok = bool(os.environ.get("TRADER_WEBHOOK_TOKEN", "").strip())
+        return {
+            "ok": bool(raw.get("ok")),
+            "configured": bool(raw.get("ok")),
+            "webhook_configured": webhook_ok,
+            "state_dir": raw.get("state_dir") or str(resolve_trader_state_dir()),
+            "error": raw.get("error"),
+            "state": raw.get("state"),
+            "latest_cycle": raw.get("latest_cycle"),
+            "latest_active_cycle": raw.get("latest_active_cycle"),
+        }
+
+    @application.get("/api/heartbeat/status")
+    def heartbeat_status_endpoint() -> dict[str, Any]:
+        prod = resolve_heartbeat_env("prod")
+        local = resolve_heartbeat_env("local")
+        watch_enabled = os.environ.get("HEARTBEAT_WATCH_ENABLED", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        return {
+            "ok": True,
+            "default_env": default_heartbeat_env(),
+            "watch_enabled": watch_enabled,
+            "repo_path": str(prod.repo_path),
+            "domains": ["ops", "business", "engineering", "growth_support", "full_audit"],
+            "environments": {
+                "prod": {
+                    "configured": prod.is_configured,
+                    "has_web": prod.has_web,
+                    "has_supabase": prod.has_supabase,
+                    "has_railway": prod.has_railway,
+                    "has_polar": prod.has_polar,
+                    "url": prod.site_url or None,
+                },
+                "local": {
+                    "configured": local.is_configured,
+                    "has_web": local.has_web,
+                    "has_supabase": local.has_supabase,
+                    "url": local.site_url or None,
+                },
+            },
+        }
+
+    @application.post("/api/heartbeat/orchestrate", response_model=GoalRecord)
+    async def heartbeat_orchestrate_endpoint(
+        payload: HeartbeatOrchestrateRequest,
+    ) -> GoalRecord:
+        runtime = core_state.ensure_runtime()
+        assert runtime.goal_manager is not None
+        orch = HeartbeatOrchestrator(goal_manager=runtime.goal_manager)
+        try:
+            launched = orch.launch(
+                mission=payload.mission,
+                domain=payload.domain,
+                env=payload.env,
+                max_cost_usd=payload.max_cost_usd,
+                notify_on_finish=payload.notify_on_finish,
+            )
+            rec = runtime.goal_manager.get_goal(str(launched["goal_id"]))
+            if rec is None:
+                raise HTTPException(status_code=500, detail="Objectif Heartbeat introuvable.")
+            return rec
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     @application.get("/api/mcp/servers", response_model=list[MCPServerStatus])
     def get_mcp_servers() -> list[MCPServerStatus]:
         runtime = core_state.ensure_runtime()
@@ -4161,6 +4903,24 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         from ..tools.antigravity_status import get_antigravity_status
 
         return get_antigravity_status()
+
+    @application.get("/api/skills")
+    def get_skills_endpoint() -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        loaded = list(getattr(runtime, "skills", None) or [])
+        resolved_dir = getattr(runtime, "skills_dir", None) or get_default_skills_dir()
+        return {
+            "skills_dir": str(resolved_dir),
+            "count": len(loaded),
+            "skills": [
+                {
+                    "name": s.name,
+                    "description": s.description,
+                    "path": str(s.path),
+                }
+                for s in loaded
+            ],
+        }
 
     # === WebSocket ===
 
@@ -4335,6 +5095,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                         UpdateRoleModelRequest(
                             role=event.payload.role,
                             model=event.payload.model,
+                            provider=getattr(event.payload, "provider", None),
                             thinking_mode=event.payload.thinking_mode,
                         )
                     )

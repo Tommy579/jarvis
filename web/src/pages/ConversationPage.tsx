@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
 import { GoalTrackerCard } from "../components/GoalTrackerCard";
@@ -12,6 +12,106 @@ import { formatModelLabel } from "../lib/modelLabels";
 import { useSlashComposer } from "../lib/useSlashComposer";
 import { useJarvisStore } from "../store/useJarvisStore";
 import { errorMessage, toast } from "../store/useToastStore";
+import type { ChatMessage } from "../types/generated";
+
+const SUITE_RE = /\s*(?:\.\.\.|…)?\s*(?:\[suite\]|\(suite\)|suite\.\.\.)\s*$/i;
+
+interface ChatMessageItemProps {
+  msg: ChatMessage;
+  isQueued: boolean;
+  showSuiteBtn: boolean;
+  onSendSuite: () => void;
+  onCopy: (text: string) => void;
+}
+
+const ChatMessageItem = memo(function ChatMessageItem({
+  msg,
+  isQueued,
+  showSuiteBtn,
+  onSendSuite,
+  onCopy,
+}: ChatMessageItemProps) {
+  const isUser = msg.role === "user";
+  const cleanContent = isUser ? msg.content : msg.content.replace(SUITE_RE, "").trimEnd();
+
+  return (
+    <article
+      className={`msg ${isUser ? "msg--user" : "msg--assistant"}${isQueued ? " msg--queued" : ""}`}
+      data-testid={`msg-${msg.id}`}
+      aria-busy={isQueued || undefined}
+    >
+      <div className="msg__meta">
+        {!isUser && <JarvisLogo size={16} className="msg__avatar" />}
+        <span className="msg__author">{isUser ? "Vous" : "Jarvis"}</span>
+        <time dateTime={msg.created_at}>
+          {new Date(msg.created_at).toLocaleTimeString("fr-FR", {
+            hour: "2-digit",
+            minute: "2-digit",
+          })}
+        </time>
+        {isQueued && (
+          <span
+            className="msg__queued"
+            data-testid={`queued-${msg.id}`}
+            title="Message en file : il sera traité après le tour en cours."
+          >
+            En attente
+          </span>
+        )}
+        {!isUser && cleanContent && (
+          <button
+            type="button"
+            className="msg__copy"
+            aria-label="Copier la réponse"
+            title="Copier"
+            onClick={() => onCopy(cleanContent)}
+          >
+            Copier
+          </button>
+        )}
+      </div>
+
+      <div className="msg__content">
+        {isUser ? cleanContent : <RichText content={cleanContent} />}
+      </div>
+
+      {showSuiteBtn && (
+        <div>
+          <button type="button" className="btn btn--ghost btn--sm" onClick={onSendSuite}>
+            Suite
+          </button>
+        </div>
+      )}
+
+      {msg.tools && msg.tools.length > 0 && (
+        <div className="stack" style={{ width: "100%" }}>
+          {msg.tools.map((tool) => (
+            <details key={tool.id} className="tool">
+              <summary>
+                <Icon name="chevron" size={14} />
+                <span className="tool__name">{tool.name}</span>
+                <span className={`badge ${tool.ok ? "badge--ok" : "badge--danger"}`}>
+                  niveau {tool.risk} · {tool.ok ? "réussi" : "erreur"}
+                </span>
+              </summary>
+              <div className="tool__body">
+                <div>{tool.summary}</div>
+                <pre>{JSON.stringify(tool.args, null, 2)}</pre>
+              </div>
+            </details>
+          ))}
+        </div>
+      )}
+
+      {msg.usage && (
+        <div className="msg__usage" title={msg.usage.model}>
+          {formatModelLabel(msg.usage.model)} · {msg.usage.tokens_in} → {msg.usage.tokens_out} jetons · $
+          {msg.usage.cost.toFixed(4)}
+        </div>
+      )}
+    </article>
+  );
+});
 
 interface ConversationPageProps {
   onSendText?: (text: string) => Promise<void> | void;
@@ -31,13 +131,18 @@ export function ConversationPage({ onSendText, onOpenGoals }: ConversationPagePr
   const [sending, setSending] = useState(false);
   const [goalExpanded, setGoalExpanded] = useState(false);
 
-  const activeGoal = Object.values(goalsMap)
-    .filter((g) =>
-      ["planning", "running", "verifying", "waiting_user", "waiting_approval", "paused_budget"].includes(
-        g.status
-      )
-    )
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+  const activeGoal = useMemo(
+    () =>
+      Object.values(goalsMap)
+        .filter((g) =>
+          ["planning", "running", "verifying", "waiting_user", "waiting_approval", "paused_budget"].includes(
+            g.status
+          )
+        )
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0],
+    [goalsMap]
+  );
+  const queuedSet = useMemo(() => new Set(queuedMessageIds), [queuedMessageIds]);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -53,8 +158,29 @@ export function ConversationPage({ onSendText, onOpenGoals }: ConversationPagePr
   }, [query.data, setMessages]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const doc = document.documentElement;
+    const distFromBottom = doc.scrollHeight - (window.scrollY + window.innerHeight);
+    if (distFromBottom < 220 || !streamingText) {
+      bottomRef.current?.scrollIntoView({
+        behavior: streamingText ? "auto" : "smooth",
+        block: "end",
+      });
+    }
   }, [messages.length, streamingText]);
+
+  const handleCopyMessage = useCallback(async (text: string) => {
+    try {
+      if (!navigator.clipboard) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(text);
+      toast.ok("Message copié.");
+    } catch {
+      toast.error("Impossible de copier dans le presse-papiers.");
+    }
+  }, []);
+
+  const handleSendSuite = useCallback(() => {
+    onSendText?.("Donne la suite.");
+  }, [onSendText]);
 
   useEffect(() => {
     const el = inputRef.current;
@@ -154,96 +280,17 @@ export function ConversationPage({ onSendText, onOpenGoals }: ConversationPagePr
         <div className="chat">
           {messages.map((msg, idx) => {
             const isUser = msg.role === "user";
-            const isQueued = queuedMessageIds.includes(msg.id);
-            const suiteRe = /\s*(?:\.\.\.|…)?\s*(?:\[suite\]|\(suite\)|suite\.\.\.)\s*$/i;
-            const hasSuite = !isUser && suiteRe.test(msg.content);
-            const cleanContent = isUser ? msg.content : msg.content.replace(suiteRe, "").trimEnd();
+            const isQueued = queuedSet.has(msg.id);
+            const hasSuite = !isUser && SUITE_RE.test(msg.content);
             return (
-              <article
+              <ChatMessageItem
                 key={msg.id}
-                className={`msg ${isUser ? "msg--user" : "msg--assistant"}${isQueued ? " msg--queued" : ""}`}
-                data-testid={`msg-${msg.id}`}
-                aria-busy={isQueued || undefined}
-              >
-                <div className="msg__meta">
-                  {!isUser && <JarvisLogo size={16} className="msg__avatar" />}
-                  <span className="msg__author">{isUser ? "Vous" : "Jarvis"}</span>
-                  <time dateTime={msg.created_at}>
-                    {new Date(msg.created_at).toLocaleTimeString("fr-FR", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </time>
-                  {isQueued && (
-                    <span
-                      className="msg__queued"
-                      data-testid={`queued-${msg.id}`}
-                      title="Message en file : il sera traité après le tour en cours."
-                    >
-                      En attente
-                    </span>
-                  )}
-                  {!isUser && cleanContent && (
-                    <button
-                      type="button"
-                      className="msg__copy"
-                      aria-label="Copier la réponse"
-                      title="Copier"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(cleanContent);
-                        toast.ok("Message copié.");
-                      }}
-                    >
-                      Copier
-                    </button>
-                  )}
-                </div>
-
-                <div className="msg__content">
-                  {isUser ? cleanContent : <RichText content={cleanContent} />}
-                </div>
-
-                {hasSuite && idx === messages.length - 1 && !sending && onSendText && (
-                  <div>
-                    <button
-                      type="button"
-                      className="btn btn--ghost btn--sm"
-                      onClick={() => {
-                        onSendText("Donne la suite.");
-                      }}
-                    >
-                      Suite
-                    </button>
-                  </div>
-                )}
-
-                {msg.tools && msg.tools.length > 0 && (
-                  <div className="stack" style={{ width: "100%" }}>
-                    {msg.tools.map((tool) => (
-                      <details key={tool.id} className="tool">
-                        <summary>
-                          <Icon name="chevron" size={14} />
-                          <span className="tool__name">{tool.name}</span>
-                          <span className={`badge ${tool.ok ? "badge--ok" : "badge--danger"}`}>
-                            niveau {tool.risk} · {tool.ok ? "réussi" : "erreur"}
-                          </span>
-                        </summary>
-                        <div className="tool__body">
-                          <div>{tool.summary}</div>
-                          <pre>{JSON.stringify(tool.args, null, 2)}</pre>
-                        </div>
-                      </details>
-                    ))}
-                  </div>
-                )}
-
-                {msg.usage && (
-                  <div className="msg__usage" title={msg.usage.model}>
-                    {formatModelLabel(msg.usage.model)} · {msg.usage.tokens_in} → {msg.usage.tokens_out} jetons · $
-                    {msg.usage.cost.toFixed(4)}
-                  </div>
-                )}
-              </article>
+                msg={msg}
+                isQueued={isQueued}
+                showSuiteBtn={hasSuite && idx === messages.length - 1 && !sending && Boolean(onSendText)}
+                onSendSuite={handleSendSuite}
+                onCopy={(text) => void handleCopyMessage(text)}
+              />
             );
           })}
 

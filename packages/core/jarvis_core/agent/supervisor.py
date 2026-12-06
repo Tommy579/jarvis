@@ -36,6 +36,7 @@ _BROWSER_PROFILE_SYSTEM_APPEND = (
 ORCHESTRATOR_ONLY_TOOLS: frozenset[str] = frozenset(
     {
         "start_goal",
+        "start_goals",
         "list_goals",
         "get_goal_status",
         "steer_goal",
@@ -46,6 +47,7 @@ ORCHESTRATOR_ONLY_TOOLS: frozenset[str] = frozenset(
         "list_autonomous_tasks",
         "cancel_autonomous_task",
         "delegate_subagent",
+        "heartbeat_orchestrate",
     }
 )
 
@@ -110,6 +112,26 @@ TOOL_PROFILES: dict[str, set[str]] = {
         "memory_search",
         "get_system_stats",
         "list_processes",
+        "heartbeat_health",
+        "heartbeat_ops_snapshot",
+    },
+    "heartbeat_ops": {
+        "heartbeat_health",
+        "heartbeat_ops_snapshot",
+        "heartbeat_business_kpis",
+        "heartbeat_railway_status",
+        "heartbeat_polar_metrics",
+        "heartbeat_list_incidents",
+        "heartbeat_list_failed_notifications",
+        "heartbeat_retry_notifications",
+        "heartbeat_set_monitor_paused",
+        "heartbeat_restart_service",
+        "mail_search",
+        "mail_draft",
+        "read_file",
+        "list_directory",
+        "memory_search",
+        "send_notification",
     },
     "system": {
         "read_file",
@@ -174,8 +196,8 @@ class _WorkerHandle:
     guidance_queue: asyncio.Queue[str] = field(default_factory=asyncio.Queue)
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     last_heartbeat_mono: float = field(default_factory=time.monotonic)
-    stall_timeout_s: float = 45.0
-    step_timeout_s: float = 40.0
+    stall_timeout_s: float = 140.0
+    step_timeout_s: float = 120.0
     instructions: str = ""
     stall_reported: bool = False
 
@@ -192,8 +214,8 @@ class SubagentSupervisor:
         memory_engine: Any = None,
         *,
         watchdog_interval_s: float = 1.0,
-        default_stall_timeout_s: float = 90.0,
-        default_step_timeout_s: float = 45.0,
+        default_stall_timeout_s: float = 140.0,
+        default_step_timeout_s: float = 120.0,
         on_run_update: Callable[[SubagentRunRecord], Any] | None = None,
         on_cost_delta: Callable[[float, int], Any] | None = None,
         ask_terminal_approval: bool = False,
@@ -359,6 +381,24 @@ class SubagentSupervisor:
                 fallback_override = [m for m in hocs_route.fallback if m != model_id]
             effective_registry = HocsReadOnlyRegistry(self.tool_registry)
             loop_role_name = "hocs"
+        elif norm_profile == "browser":
+            browser_route = self.router.get_role_route("browser")
+            model_id = (
+                self.catalog.resolve_model(
+                    requested_model or browser_route.model,
+                    role_profile=role_profile,
+                    require_vision=True,
+                    router=self.router,
+                )
+            )
+            prof = self.catalog.get(model_id)
+            provider_name = (
+                prof.provider
+                if prof
+                else ("openrouter" if "/" in model_id else browser_route.provider)
+            )
+            fallback_override = [m for m in browser_route.fallback if m != model_id]
+            loop_role_name = "browser"
         else:
             require_vision = norm_profile in ("browser", "vision")
             model_id = self.catalog.resolve_model(

@@ -23,6 +23,8 @@ class RoutineScheduler:
         nightly_consolidation: Callable[[], Awaitable[None]],
         enable_midday: bool = False,
         daily_backup: Callable[[], Awaitable[None]] | None = None,
+        heartbeat_health_watch: Callable[[], Awaitable[None]] | None = None,
+        heartbeat_daily_digest: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.scheduler.add_job(
             morning_briefing,
@@ -61,6 +63,20 @@ class RoutineScheduler:
                 daily_backup,
                 CronTrigger(hour=3, minute=20, timezone=self.timezone),
                 id="daily_backup",
+                replace_existing=True,
+            )
+        if heartbeat_health_watch is not None:
+            self.scheduler.add_job(
+                heartbeat_health_watch,
+                CronTrigger(minute="*/5", timezone=self.timezone),
+                id="heartbeat_health_watch",
+                replace_existing=True,
+            )
+        if heartbeat_daily_digest is not None:
+            self.scheduler.add_job(
+                heartbeat_daily_digest,
+                CronTrigger(hour=8, minute=15, timezone=self.timezone),
+                id="heartbeat_daily_digest",
                 replace_existing=True,
             )
         self.registered_jobs = [job.id for job in self.scheduler.get_jobs()]

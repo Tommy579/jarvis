@@ -23,6 +23,7 @@ from jarvis_shared.models import (
 )
 
 from jarvis_core.agent.autonomous import AutonomousTaskManager
+from jarvis_core.agent.heartbeat_orchestrator import HeartbeatOrchestrator
 from jarvis_core.agent.loop import AgentLoop
 from jarvis_core.agent.orchestrator import GoalManager, GoalToolkit
 from jarvis_core.attention.engine import AttentionDecision, AttentionEngine
@@ -51,11 +52,13 @@ from jarvis_core.memory.wiki import MarkdownWiki
 from jarvis_core.notifications.dispatcher import ChannelDispatcher
 from jarvis_core.notifications.policy import PolicyStore
 from jarvis_core.security import SecretStore
+from jarvis_core.skills import Skill, get_default_skills_dir, load_skills
 from jarvis_core.tools.approvals import ApprovalManager
 from jarvis_core.tools.autonomy import AutonomyPolicy
 from jarvis_core.tools.browser import BrowserToolkit
 from jarvis_core.tools.cli_agents import CLIAgentToolkit
 from jarvis_core.tools.desktop_a11y import DesktopA11yToolkit
+from jarvis_core.tools.heartbeat import HeartbeatToolkit
 from jarvis_core.tools.integrations import IntegrationToolkit
 from jarvis_core.tools.notifications import NotificationToolkit
 from jarvis_core.tools.registry import ToolRegistry, detect_platform
@@ -195,6 +198,8 @@ class JarvisRuntime:
     visual_artifact_toolkit: VisualArtifactToolkit | None = None
     scheduler: Any = None
     action_token_secret: str = ""
+    skills: list[Skill] = field(default_factory=list)
+    skills_dir: Path | None = None
 
 
 # Canaux qui correspondent a une surface d'affichage locale (UI web, voix de la sphere,
@@ -336,6 +341,7 @@ def build_runtime(
     channels: dict[str, Any] | None = None,
     allow_offline: bool = False,
     on_ws_event: Callable[[str, dict[str, Any]], Any] | None = None,
+    skills_dir: Path | None = None,
 ) -> JarvisRuntime:
     from dotenv import load_dotenv
 
@@ -544,6 +550,8 @@ def build_runtime(
         on_ws_event=on_ws_event,
     )
     GoalToolkit(goal_manager).register_all(registry)
+    heartbeat_orchestrator = HeartbeatOrchestrator(goal_manager=goal_manager)
+    HeartbeatToolkit(orchestrator=heartbeat_orchestrator).register_all(registry)
 
     MAIN_AGENT_EXCLUDED_TOOLS = {"write_file", "run_command"}
     fast_chat_model, fast_chat_provider = _load_latency_config(config_dir)
@@ -557,7 +565,47 @@ def build_runtime(
         fast_chat_model=fast_chat_model,
         fast_chat_provider=fast_chat_provider,
         model_catalog=goal_catalog,
+        on_ws_event=on_ws_event,
+        alert_queue=alert_queue,
     )
+
+    async def _recover_failed_goal(failed_goal: Any, error_text: str) -> bool:
+        prompt = (
+            "[RÉCUPÉRATION AUTOMATIQUE D'OBJECTIF EN ÉCHEC]\n"
+            f"L'orchestrateur de l'objectif `{failed_goal.id}` (« {failed_goal.title} ») a échoué "
+            f"malgré {goal_manager.max_auto_restarts} relances automatiques.\n"
+            f"Erreur rencontrée : {error_text}\n\n"
+            "Analyse la cause de l'erreur (inspecte l'état avec `get_goal_status` si besoin) et essaie de la résoudre :\n"
+            "- Si c'est une erreur de modèle ou de contexte, relance l'objectif via `resume_goal` ou ajuste ce qui bloque.\n"
+            "- Si tu n'arrives vraiment pas à résoudre l'erreur, explique brièvement pourquoi."
+        )
+        try:
+            await agent.run_turn(
+                prompt,
+                channel="system",
+                autonomous_run=True,
+                task_id=failed_goal.id,
+                max_iterations_override=8,
+                skip_memory_write=True,
+            )
+        except Exception:
+            return False
+        latest = goal_manager.get_goal(failed_goal.id)
+        return bool(
+            latest is not None
+            and (latest.status != "failed" or failed_goal.id in goal_manager._bg_tasks)
+        )
+
+    goal_manager.on_goal_failure_recovery = _recover_failed_goal
+    resolved_skills_dir = skills_dir or get_default_skills_dir()
+    try:
+        loaded_skills = load_skills(resolved_skills_dir)
+    except Exception as exc:
+        logger.warning(
+            "Impossible de charger les skills depuis %s : %s", resolved_skills_dir, exc
+        )
+        loaded_skills = []
+
     return JarvisRuntime(
         database=db,
         router=router,
@@ -579,4 +627,6 @@ def build_runtime(
         browser_toolkit=browser_toolkit,
         visual_artifact_toolkit=visual_artifact_toolkit,
         action_token_secret=action_token_secret,
+        skills=loaded_skills,
+        skills_dir=resolved_skills_dir,
     )

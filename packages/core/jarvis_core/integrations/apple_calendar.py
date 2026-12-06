@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 import httpx
@@ -19,7 +19,9 @@ def _ics_sort_key(start_raw: str) -> str:
     return digits.ljust(14, "0") if digits else "99999999999999"
 
 
-def parse_ics_events(ics_text: str, max_results: int = 10) -> list[dict[str, str]]:
+def parse_ics_events(
+    ics_text: str, max_results: int = 10, days_ahead: int | None = None
+) -> list[dict[str, str]]:
     """Extrait, trie chronologiquement et conserve le TZID des VEVENT depuis un flux .ics."""
     unfolded = (
         ics_text.replace("\r\n ", "").replace("\r\n\t", "").replace("\n ", "").replace("\n\t", "")
@@ -54,7 +56,12 @@ def parse_ics_events(ics_text: str, max_results: int = 10) -> list[dict[str, str
                 if param.upper().startswith("TZID="):
                     current["tzid"] = param.split("=", 1)[1].strip()
     events.sort(key=lambda e: _ics_sort_key(e.get("start", "")))
-    now_key = datetime.now(timezone.utc).strftime("%Y%m%d000000")
+    now = datetime.now(timezone.utc)
+    now_key = now.strftime("%Y%m%d000000")
+    if days_ahead is not None:
+        max_key = (now + timedelta(days=days_ahead)).strftime("%Y%m%d235959")
+        upcoming = [e for e in events if now_key <= _ics_sort_key(e.get("start", "")) <= max_key]
+        return upcoming[:max_results]
     upcoming = [e for e in events if _ics_sort_key(e.get("start", "")) >= now_key]
     selected = upcoming if upcoming else events
     return selected[:max_results]
@@ -83,7 +90,9 @@ class AppleCalendarIntegration(BaseIntegration):
             return "https://" + self.ics_url[len("webcal://") :]
         return self.ics_url
 
-    async def list_upcoming_events(self, max_results: int = 10) -> list[dict[str, str]]:
+    async def list_upcoming_events(
+        self, max_results: int = 10, days_ahead: int | None = None
+    ) -> list[dict[str, str]]:
         url = self._normalized_url()
         if not url:
             return []
@@ -96,7 +105,7 @@ class AppleCalendarIntegration(BaseIntegration):
                 resp.raise_for_status()
             except httpx.HTTPError as exc:
                 raise RuntimeError(redact_sensitive_text(str(exc))) from None
-            return parse_ics_events(resp.text, max_results=max_results)
+            return parse_ics_events(resp.text, max_results=max_results, days_ahead=days_ahead)
 
     async def sync(self, db: MemoryDatabase) -> dict[str, Any]:
         if not self.enabled:
@@ -104,7 +113,7 @@ class AppleCalendarIntegration(BaseIntegration):
         if not self.ics_url:
             return {"ok": False, "error": "URL .ics Apple Calendar manquante."}
 
-        events = await self.list_upcoming_events(max_results=10)
+        events = await self.list_upcoming_events(max_results=25, days_ahead=7)
         for ev in events:
             summary = ev.get("summary", "Evenement sans titre")
             start = ev.get("start", "")

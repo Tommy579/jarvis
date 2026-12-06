@@ -342,6 +342,9 @@ TELEGRAM_SUPPORTED_COMMANDS: frozenset[str] = frozenset(
         "workspace",
         "clear",
         "new",
+        "context",
+        "ctx",
+        "compact",
         "usage",
         "tokens",
         "skills",
@@ -358,7 +361,9 @@ TELEGRAM_MENU_COMMANDS: tuple[tuple[str, str], ...] = (
     ("help", "Afficher toutes les commandes"),
     ("status", "État des services et modèles"),
     ("workspace", "Définir ou afficher le workspace actif"),
-    ("clear", "Nouvelle conversation (effacer l'historique)"),
+    ("clear", "Nouvelle conversation (effacer fil et contexte)"),
+    ("context", "Répartition détaillée du contexte actuel"),
+    ("compact", "Compacter l'historique pour accélérer les réponses"),
     ("usage", "Consommation de jetons et coût du jour"),
     ("model", "Afficher ou changer le modèle actif"),
     ("local", "Activer le modèle local (qwen3.5:2b)"),
@@ -384,7 +389,9 @@ TELEGRAM_HELP_TEXT = (
     "Vous pouvez m'écrire directement, m'envoyer des notes vocales ou des photos, "
     "ou utiliser les commandes suivantes :\n\n"
     "💬 Conversation & Mémoire\n"
-    "- /clear (ou /new) : démarrer une nouvelle conversation\n"
+    "- /clear (ou /new) : démarrer une nouvelle conversation et vider le contexte\n"
+    "- /context (ou /ctx) : afficher la répartition du contexte actuel\n"
+    "- /compact : compacter l'historique pour alléger le contexte\n"
     "- /brief : résumé des notifications et événements récents\n"
     "- /remember <fait> : mémoriser un fait\n"
     "- /forget <fait> : oublier un fait\n"

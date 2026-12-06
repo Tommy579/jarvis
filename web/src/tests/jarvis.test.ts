@@ -25,6 +25,7 @@ import {
   shouldUseClientFallbackTts,
   VOICE_INACTIVITY_TIMEOUT_MS,
 } from "../lib/voiceCommands";
+import { filterSlashCommands } from "../lib/slashCommands";
 import { spherePillLabel } from "../lib/stateLabel";
 import { useJarvisStore } from "../store/useJarvisStore";
 import type { GoalRecord, SphereState } from "../types/generated";
@@ -70,6 +71,8 @@ describe("useJarvisStore", () => {
     expect(spherePillLabel("idle", "standby", activity)).toBe("Travaille");
     expect(spherePillLabel("idle", "standby", null)).toBe("Attente « Jarvis »");
     expect(spherePillLabel("thinking", "off", activity)).toBe("Réflexion");
+    expect(spherePillLabel("thinking", "off", activity, true)).toBe("Sous-agent actif");
+    expect(spherePillLabel("idle", "off", null, true)).toBe("Sous-agent actif");
     expect(
       spherePillLabel("idle", "off", { working: false, goals: 0, tasks: 0, label: "au repos" })
     ).toBe("En veille");
@@ -969,5 +972,10 @@ describe("GoalTrackerCard compteur de sous-agents actifs", () => {
 
     rerender(createElement(GoalTrackerCard, { goal: makeGoal(1) }));
     expect(getByText("1 sous-agent actif")).toBeTruthy();
+  });
+
+  it("propose les commandes slash /context et /compact", () => {
+    expect(filterSlashCommands("/con").map((c) => c.cmd)).toContain("/context");
+    expect(filterSlashCommands("/com").map((c) => c.cmd)).toContain("/compact");
   });
 });

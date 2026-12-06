@@ -70,9 +70,22 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   {
     cmd: "/clear",
     arg: "",
-    desc: "Démarrer une nouvelle conversation et effacer le fil",
+    desc: "Démarrer une nouvelle conversation et vider le fil + le contexte",
     type: "immediate",
     aliases: ["/new"],
+  },
+  {
+    cmd: "/context",
+    arg: "",
+    desc: "Afficher la répartition détaillée du contexte actuel",
+    type: "immediate",
+    aliases: ["/ctx"],
+  },
+  {
+    cmd: "/compact",
+    arg: "",
+    desc: "Compacter l'historique pour alléger le contexte et accélérer les réponses",
+    type: "immediate",
   },
   {
     cmd: "/goal",

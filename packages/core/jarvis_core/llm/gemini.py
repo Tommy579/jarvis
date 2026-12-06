@@ -10,6 +10,7 @@ import math
 import mimetypes
 import os
 import re
+import threading
 import time
 import wave
 from collections import OrderedDict
@@ -158,11 +159,14 @@ class GeminiProvider(LLMProvider):
         self.location = (
             location
             if location is not None
-            else (os.getenv("GOOGLE_CLOUD_LOCATION") or ("us-central1" if self.vertexai else None))
+            else (os.getenv("GOOGLE_CLOUD_LOCATION") or ("global" if self.vertexai else None))
         )
         self.trusted_for_highly_private = trusted_for_highly_private
         self._client: Any = None
         self._thought_signatures: OrderedDict[str, bytes] = OrderedDict()
+
+    _FALLBACK_THOUGHT_SIGNATURE = b"skip_thought_signature_validator"
+    _MAX_THOUGHT_SIGNATURES = 2048
 
     def _get_client(self) -> Any:
         if self._client is None:
@@ -295,16 +299,41 @@ class GeminiProvider(LLMProvider):
             )
         return [{"function_declarations": decls}]
 
-    async def complete(
+    def _resolve_vertex_model(self, raw_model: str) -> str:
+        cleaned = raw_model.removeprefix("models/").removeprefix("google/")
+        if cleaned in ("gemini-2.5-flash", "gemini-live"):
+            return "gemini-3.5-flash-lite"
+        return cleaned
+
+    @staticmethod
+    def _is_thinking_config_error(exc: Exception, config: dict[str, Any]) -> bool:
+        err_msg = str(exc).lower()
+        return (
+            "thinking_config" in config
+            and "thinking" in err_msg
+            and any(k in err_msg for k in ("400", "invalid", "disable", "budget", "cannot"))
+        )
+
+    @staticmethod
+    def _is_model_not_found_error(
+        exc: Exception, effective_model: str, fallback_models: list[str] | None
+    ) -> bool:
+        err_msg = str(exc).lower()
+        return (
+            ("404" in err_msg or "not_found" in err_msg)
+            and not fallback_models
+            and effective_model != "gemini-3.5-flash-lite"
+            and not effective_model.removeprefix("models/").startswith("gemini-4-")
+        )
+
+    def _prepare_request(
         self,
         model: str,
         messages: list[Message],
-        tools: list[dict[str, Any]] | None = None,
-        fallback_models: list[str] | None = None,
-        temperature: float = 0.2,
-        thinking_mode: str | None = None,
-    ) -> StreamDelta:
-        t0 = time.perf_counter()
+        tools: list[dict[str, Any]] | None,
+        temperature: float,
+        thinking_mode: str | None,
+    ) -> tuple[str, list[Any], dict[str, Any]]:
         system_parts = [m.content for m in messages if m.role == Role.SYSTEM and m.content]
         system_instruction = "\n\n".join(system_parts) if system_parts else None
 
@@ -334,8 +363,7 @@ class GeminiProvider(LLMProvider):
                         }
                     }
                     sig = self._thought_signatures.get(tc.id)
-                    if sig is not None:
-                        fc_part["thought_signature"] = sig
+                    fc_part["thought_signature"] = sig if sig else self._FALLBACK_THOUGHT_SIGNATURE
                     parts.append(fc_part)
             if msg.role == Role.TOOL and msg.tool_results:
                 for tr in msg.tool_results:
@@ -358,33 +386,142 @@ class GeminiProvider(LLMProvider):
                 else:
                     contents.append({"role": role, "parts": parts})
 
-        def _resolve_vertex_model(raw_model: str) -> str:
-            cleaned = raw_model.removeprefix("models/").removeprefix("google/")
-            if cleaned in ("gemini-2.5-flash", "gemini-live"):
-                return "gemini-3.5-flash-lite"
-            return cleaned
+        # Gemini refuse toute requete vide ou se terminant par un tour 'model' (400 INVALID_ARGUMENT).
+        if not contents:
+            contents.append({"role": "user", "parts": [{"text": "Continue."}]})
+        elif contents[-1]["role"] == "model":
+            pending_calls = [
+                p["function_call"].get("name")
+                for p in contents[-1]["parts"]
+                if isinstance(p, dict) and "function_call" in p
+            ]
+            if pending_calls:
+                contents.append(
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "function_response": {
+                                    "name": name or "tool",
+                                    "response": {
+                                        "ok": False,
+                                        "error": "Résultat outil manquant, poursuis la tâche.",
+                                    },
+                                }
+                            }
+                            for name in pending_calls
+                        ],
+                    }
+                )
+            else:
+                contents.append(
+                    {
+                        "role": "user",
+                        "parts": [{"text": "[SYSTÈME] Poursuis la tâche en cours."}],
+                    }
+                )
+
+        config: dict[str, Any] = {"temperature": temperature}
+        if system_instruction:
+            config["system_instruction"] = system_instruction
+        if tools:
+            config["tools"] = self._to_gemini_function_declarations(tools)
+            # Desactiver l'appel automatique des outils par le SDK Gemini :
+            # c'est AgentLoop qui controle les permissions niveaux 0..3.
+            config["automatic_function_calling"] = {"disable": True}
+        effective_thinking = (
+            thinking_mode
+            if thinking_mode is not None
+            else getattr(self, "thinking_mode", "auto")
+        )
+        # Borner le mode "auto" a 1024 tokens pour eviter des reflexions illimitees (30-40s).
+        thinking_budgets = {
+            "off": 0,
+            "auto": 1024,
+            "low": 1024,
+            "medium": 4096,
+            "high": 16384,
+        }
+        if effective_thinking in thinking_budgets:
+            config["thinking_config"] = {
+                "thinking_budget": thinking_budgets[effective_thinking]
+            }
+        effective_model = self._resolve_vertex_model(model) if self.vertexai else model
+        return effective_model, contents, config
+
+    def _extract_parts_from_response(self, response: Any) -> tuple[list[str], list[ToolCall]]:
+        text_parts: list[str] = []
+        tool_calls: list[ToolCall] = []
+        for cand in getattr(response, "candidates", None) or []:
+            content = getattr(cand, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                if getattr(part, "text", None):
+                    text_parts.append(part.text)
+                fc = getattr(part, "function_call", None)
+                if fc and getattr(fc, "name", None):
+                    args = dict(getattr(fc, "args", None) or {})
+                    tc = ToolCall(name=fc.name, arguments=args)
+                    sig = getattr(part, "thought_signature", None)
+                    if isinstance(sig, bytearray):
+                        sig = bytes(sig)
+                    elif isinstance(sig, str) and sig:
+                        sig = sig.encode("utf-8")
+                    if isinstance(sig, bytes) and sig:
+                        self._thought_signatures[tc.id] = sig
+                        while len(self._thought_signatures) > self._MAX_THOUGHT_SIGNATURES:
+                            self._thought_signatures.popitem(last=False)
+                    tool_calls.append(tc)
+        return text_parts, tool_calls
+
+    def _build_usage(
+        self,
+        usage_meta: Any,
+        used_model: str,
+        latency_ms: float,
+    ) -> Usage:
+        tokens_in = int(getattr(usage_meta, "prompt_token_count", 0) or 0)
+        tokens_out = int(getattr(usage_meta, "candidates_token_count", 0) or 0)
+        cached = int(getattr(usage_meta, "cached_content_token_count", 0) or 0)
+        lookup_model = used_model.removeprefix("models/").removeprefix("google/")
+        cap = DEFAULT_KNOWN_GEMINI_MODELS.get(lookup_model) or DEFAULT_KNOWN_GEMINI_MODELS.get(
+            used_model
+        )
+        cost_usd = 0.0
+        if cap is not None:
+            cost_usd = (
+                tokens_in * cap.input_cost_per_1m / 1_000_000
+                + tokens_out * cap.output_cost_per_1m / 1_000_000
+            )
+        return Usage(
+            model=used_model,
+            provider=self.name,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            cached_tokens=cached,
+            cost_usd=cost_usd,
+            latency_ms=latency_ms,
+        )
+
+    async def complete(
+        self,
+        model: str,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+        fallback_models: list[str] | None = None,
+        temperature: float = 0.2,
+        thinking_mode: str | None = None,
+    ) -> StreamDelta:
+        t0 = time.perf_counter()
+        effective_model, contents, config = self._prepare_request(
+            model=model,
+            messages=messages,
+            tools=tools,
+            temperature=temperature,
+            thinking_mode=thinking_mode,
+        )
 
         def _invoke() -> tuple[Any, str]:
             client = self._get_client()
-            config: dict[str, Any] = {"temperature": temperature}
-            if system_instruction:
-                config["system_instruction"] = system_instruction
-            if tools:
-                config["tools"] = self._to_gemini_function_declarations(tools)
-                # Desactiver l'appel automatique des outils par le SDK Gemini :
-                # c'est AgentLoop qui controle les permissions niveaux 0..3.
-                config["automatic_function_calling"] = {"disable": True}
-            effective_thinking = (
-                thinking_mode
-                if thinking_mode is not None
-                else getattr(self, "thinking_mode", "auto")
-            )
-            thinking_budgets = {"off": 0, "low": 1024, "medium": 4096, "high": 16384}
-            if effective_thinking in thinking_budgets:
-                config["thinking_config"] = {
-                    "thinking_budget": thinking_budgets[effective_thinking]
-                }
-            effective_model = _resolve_vertex_model(model) if self.vertexai else model
             try:
                 return (
                     client.models.generate_content(
@@ -395,13 +532,17 @@ class GeminiProvider(LLMProvider):
                     effective_model,
                 )
             except Exception as exc:
-                err_msg = str(exc).lower()
-                if (
-                    ("404" in err_msg or "not_found" in err_msg)
-                    and not fallback_models
-                    and effective_model != "gemini-3.5-flash-lite"
-                    and not effective_model.removeprefix("models/").startswith("gemini-4-")
-                ):
+                if self._is_thinking_config_error(exc, config):
+                    retry_config = {k: v for k, v in config.items() if k != "thinking_config"}
+                    return (
+                        client.models.generate_content(
+                            model=effective_model,
+                            contents=contents,
+                            config=retry_config,
+                        ),
+                        effective_model,
+                    )
+                if self._is_model_not_found_error(exc, effective_model, fallback_models):
                     return (
                         client.models.generate_content(
                             model="gemini-3.5-flash-lite",
@@ -421,57 +562,21 @@ class GeminiProvider(LLMProvider):
             raise ProviderError(f"Erreur Gemini ({model}) : {e}") from e
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        text_parts: list[str] = []
-        tool_calls: list[ToolCall] = []
-
-        for cand in getattr(response, "candidates", None) or []:
-            content = getattr(cand, "content", None)
-            for part in getattr(content, "parts", None) or []:
-                if getattr(part, "text", None):
-                    text_parts.append(part.text)
-                fc = getattr(part, "function_call", None)
-                if fc and getattr(fc, "name", None):
-                    args = dict(getattr(fc, "args", None) or {})
-                    tc = ToolCall(name=fc.name, arguments=args)
-                    sig = getattr(part, "thought_signature", None)
-                    if isinstance(sig, bytes):
-                        self._thought_signatures[tc.id] = sig
-                        while len(self._thought_signatures) > 256:
-                            self._thought_signatures.popitem(last=False)
-                    tool_calls.append(tc)
-
+        text_parts, tool_calls = self._extract_parts_from_response(response)
         if not text_parts and not tool_calls and getattr(response, "text", None):
             text_parts.append(response.text)
 
-        usage_meta = getattr(response, "usage_metadata", None)
-        tokens_in = int(getattr(usage_meta, "prompt_token_count", 0) or 0)
-        tokens_out = int(getattr(usage_meta, "candidates_token_count", 0) or 0)
-        cached = int(getattr(usage_meta, "cached_content_token_count", 0) or 0)
-
-        lookup_model = used_model.removeprefix("models/").removeprefix("google/")
-        cap = DEFAULT_KNOWN_GEMINI_MODELS.get(lookup_model) or DEFAULT_KNOWN_GEMINI_MODELS.get(
-            used_model
+        usage = self._build_usage(
+            getattr(response, "usage_metadata", None),
+            used_model=used_model,
+            latency_ms=latency_ms,
         )
-        cost_usd = 0.0
-        if cap is not None:
-            cost_usd = (
-                tokens_in * cap.input_cost_per_1m / 1_000_000
-                + tokens_out * cap.output_cost_per_1m / 1_000_000
-            )
 
         return StreamDelta(
             text="".join(text_parts),
             tool_calls=tool_calls,
             finish_reason="stop",
-            usage=Usage(
-                model=used_model,
-                provider=self.name,
-                tokens_in=tokens_in,
-                tokens_out=tokens_out,
-                cached_tokens=cached,
-                cost_usd=cost_usd,
-                latency_ms=latency_ms,
-            ),
+            usage=usage,
         )
 
     async def stream(
@@ -483,15 +588,107 @@ class GeminiProvider(LLMProvider):
         temperature: float = 0.2,
         thinking_mode: str | None = None,
     ) -> AsyncIterator[StreamDelta]:
-        async for chunk in self._stream_via_complete(
+        client = self._get_client()
+        if not hasattr(client.models, "generate_content_stream"):
+            async for chunk in self._stream_via_complete(
+                model=model,
+                messages=messages,
+                tools=tools,
+                fallback_models=fallback_models,
+                temperature=temperature,
+                thinking_mode=thinking_mode,
+            ):
+                yield chunk
+            return
+
+        t0 = time.perf_counter()
+        effective_model, contents, config = self._prepare_request(
             model=model,
             messages=messages,
             tools=tools,
-            fallback_models=fallback_models,
             temperature=temperature,
             thinking_mode=thinking_mode,
-        ):
-            yield chunk
+        )
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        stop_flag = threading.Event()
+
+        def _iterate_stream(stream_model: str, stream_cfg: dict[str, Any]) -> bool:
+            emitted_any = False
+            for chunk in client.models.generate_content_stream(
+                model=stream_model,
+                contents=contents,
+                config=stream_cfg,
+            ):
+                if stop_flag.is_set():
+                    break
+                emitted_any = True
+                loop.call_soon_threadsafe(queue.put_nowait, ("chunk", (chunk, stream_model)))
+            return emitted_any
+
+        def _producer() -> None:
+            try:
+                try:
+                    _iterate_stream(effective_model, config)
+                except Exception as exc:
+                    if self._is_thinking_config_error(exc, config):
+                        retry_cfg = {k: v for k, v in config.items() if k != "thinking_config"}
+                        _iterate_stream(effective_model, retry_cfg)
+                    elif self._is_model_not_found_error(exc, effective_model, fallback_models):
+                        _iterate_stream("gemini-3.5-flash-lite", config)
+                    else:
+                        raise
+            except Exception as exc:
+                loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+
+        threading.Thread(target=_producer, daemon=True).start()
+
+        all_tool_calls: list[ToolCall] = []
+        last_usage_meta: Any = None
+        used_model = effective_model
+        last_emit_mono = time.monotonic()
+
+        try:
+            while True:
+                kind, payload = await queue.get()
+                if kind == "done":
+                    break
+                if kind == "error":
+                    exc = payload
+                    err_str = str(exc).lower()
+                    if "429" in err_str or "resource_exhausted" in err_str or "quota" in err_str:
+                        raise RateLimitError(str(exc)) from exc
+                    raise ProviderError(f"Erreur Gemini ({model}) : {exc}") from exc
+
+                chunk, used_model = payload
+                chunk_meta = getattr(chunk, "usage_metadata", None)
+                if chunk_meta is not None:
+                    last_usage_meta = chunk_meta
+
+                text_parts, tc_parts = self._extract_parts_from_response(chunk)
+                if not text_parts and not tc_parts and getattr(chunk, "text", None):
+                    text_parts.append(chunk.text)
+                if tc_parts:
+                    all_tool_calls.extend(tc_parts)
+                if text_parts:
+                    last_emit_mono = time.monotonic()
+                    yield StreamDelta(text="".join(text_parts))
+                elif time.monotonic() - last_emit_mono >= 4.0:
+                    last_emit_mono = time.monotonic()
+                    yield StreamDelta(text="")
+
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+            usage = self._build_usage(last_usage_meta, used_model=used_model, latency_ms=latency_ms)
+            yield StreamDelta(
+                text="",
+                tool_calls=all_tool_calls,
+                finish_reason="stop",
+                usage=usage,
+            )
+        finally:
+            stop_flag.set()
 
     async def transcribe_audio(self, audio_bytes: bytes, mime_type: str = "audio/wav") -> str:
         """Transcrit un segment audio via Gemini Flash (retourne '' si silence)."""

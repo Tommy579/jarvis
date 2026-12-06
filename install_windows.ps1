@@ -1,10 +1,11 @@
 # =======================================================
-#   JARVIS 2.0.0  Automated Windows Installer (PowerShell)
+#   JARVIS 2.0.2  Automated Windows Installer (PowerShell)
 #   Usage: powershell -ExecutionPolicy Bypass -File install_windows.ps1
 # =======================================================
 
 param(
-    [string]$GeminiApiKey = $env:GEMINI_API_KEY
+    [string]$GeminiApiKey = $env:GEMINI_API_KEY,
+    [string]$OpenRouterApiKey = $env:OPENROUTER_API_KEY
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,7 +18,7 @@ $Launcher = Join-Path $RootDir "scripts\launch_jarvis_v2.ps1"
 $IconPath = Join-Path $RootDir "jarvis_icon.ico"
 
 Write-Host "`n===================================================" -ForegroundColor Cyan
-Write-Host "   JARVIS 2.0.0 - AUTOMATED WINDOWS INSTALLER" -ForegroundColor White
+Write-Host "   JARVIS 2.0.2 - AUTOMATED WINDOWS INSTALLER" -ForegroundColor White
 Write-Host "===================================================`n" -ForegroundColor Cyan
 
 # 1/4 Configuration (.env)
@@ -37,6 +38,14 @@ if ($GeminiApiKey) {
     Write-Host "  INFO: .env cree (pensez a y ajouter vos cles API)" -ForegroundColor Yellow
 } else {
     Write-Host "  OK: .env existant conserve" -ForegroundColor Green
+}
+if ($OpenRouterApiKey) {
+    if ((Test-Path $EnvFile) -and (Select-String -Path $EnvFile -Pattern "^OPENROUTER_API_KEY=" -Quiet)) {
+        (Get-Content $EnvFile) -replace "^OPENROUTER_API_KEY=.*", "OPENROUTER_API_KEY=$OpenRouterApiKey" | Set-Content $EnvFile -Encoding UTF8
+    } else {
+        Add-Content -Path $EnvFile -Value "OPENROUTER_API_KEY=$OpenRouterApiKey" -Encoding UTF8
+    }
+    Write-Host "  OK: OPENROUTER_API_KEY enregistree dans .env" -ForegroundColor Green
 }
 
 # 2/4 Environnement Python
@@ -89,5 +98,5 @@ $Shortcut.Description = "Interface web JARVIS 2.0"
 $Shortcut.Save()
 Write-Host "  OK: Raccourci cree sur le Bureau ($ShortcutPath)" -ForegroundColor Green
 
-Write-Host "`nInstallation JARVIS 2.0.0 terminee !" -ForegroundColor Green
+Write-Host "`nInstallation JARVIS 2.0.2 terminee !" -ForegroundColor Green
 Write-Host "Lancer maintenant : powershell -ExecutionPolicy Bypass -File `"$Launcher`"`n" -ForegroundColor Cyan

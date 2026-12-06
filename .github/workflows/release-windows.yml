@@ -103,10 +103,11 @@ jobs:
       - name: Joindre a la release existante (v2.0.2)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: powershell
         run: |
           $tag = "${{ github.ref_name }}"
-          if (-not $tag -or $tag -eq "main" -or $tag -eq "master") {
+          if (-not $tag -or -not $tag.StartsWith("v")) {
             $tag = "v2.0.2"
           }
-          gh release upload $tag "dist/installer/JARVIS-Setup-2.0.2.exe" "dist/SHA256SUMS.txt" --clbber --clobber
+          gh release upload $tag "dist/installer/JARVIS-Setup-2.0.2.exe" "dist/SHA256SUMS.txt" --clobber
         continue-on-error: true

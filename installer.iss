@@ -124,8 +124,8 @@ begin
   begin
     if (Trim(GeminiEdit.Text) = '') and (Trim(OpenRouterEdit.Text) = '') then
     begin
-      SuppressibleMsgBox('Vous devez saisir au moins une clé API (Google Gemini ou OpenRouter) pour continuer l''installation.', mbError, MB_OK, IDOK);
-      Result := False;
+      if SuppressibleMsgBox('Aucune clé API (Gemini ou OpenRouter) n''a été saisie. Continuer quand même (Ollama local / Vertex AI / configuration ultérieure dans Config) ?', mbConfirmation, MB_YESNO, IDYES) = IDNO then
+        Result := False;
     end;
   end;
 end;

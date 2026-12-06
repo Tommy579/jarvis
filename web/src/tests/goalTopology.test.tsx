@@ -4,11 +4,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { apiClient } from "../api/client";
 import { GoalTrackerCard } from "../components/GoalTrackerCard";
 import {
+  GENERAL_SUBAGENT_NODE_ID,
+  HEARTBEAT_ORCHESTRATOR_NODE_ID,
+  MAIN_AGENT_NODE_ID,
+  TRADING_ORCHESTRATOR_NODE_ID,
+  computeAgentScene,
+  layoutAgentScene,
+} from "../lib/agentScene";
+import {
   ORCHESTRATOR_NODE_ID,
   VERIFIER_NODE_ID,
   buildCubicBezierPath,
   computeGoalTopology,
-  computeSpiderLayout,
   getAgentRoleMeta,
 } from "../lib/goalTopology";
 import { formatModelLabel } from "../lib/modelLabels";
@@ -221,26 +228,37 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
     expect(topo.waves.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("génère des chemins SVG Bézier cubiques et une géométrie polaire de graphe araignée", () => {
+  it("génère des chemins SVG Bézier cubiques et la géométrie unifiée agentScene", () => {
     const horiz = buildCubicBezierPath({ x: 10, y: 20 }, { x: 110, y: 80 }, "horizontal");
     const vert = buildCubicBezierPath({ x: 50, y: 10 }, { x: 90, y: 130 }, "vertical");
     expect(horiz.startsWith("M 10 20 C ")).toBe(true);
     expect(vert.startsWith("M 50 10 C ")).toBe(true);
 
-    const topo = computeGoalTopology(buildSampleGoal(), {});
-    const spider = computeSpiderLayout(topo, 960, 560);
-    expect(spider.pointsById[ORCHESTRATOR_NODE_ID].x).toBe(spider.cx);
-    expect(spider.pointsById[ORCHESTRATOR_NODE_ID].y).toBe(spider.cy);
-    expect(spider.pointsById[VERIFIER_NODE_ID].angleRad).toBeCloseTo(-Math.PI / 2, 4);
-    expect(spider.rings.length).toBe(3);
-    expect(spider.spokes.length).toBeGreaterThanOrEqual(12);
-    expect(spider.pointsById.sub_c.radiusRatio).toBeGreaterThan(
-      spider.pointsById.sub_a.radiusRatio
+    const scene = computeAgentScene({
+      models: [],
+      sensors: [],
+      sphereState: "idle",
+      wsConnected: true,
+      voiceMode: "off",
+      thinkingMode: "auto",
+      pendingTools: {},
+      alerts: [],
+      focusGoal: buildSampleGoal(),
+      liveSubagents: {},
+      mcpServers: [],
+      autonomyPolicy: null,
+    });
+    const laidOut = layoutAgentScene(scene);
+    expect(laidOut.positionsById[MAIN_AGENT_NODE_ID].x).toBe(0);
+    expect(laidOut.positionsById[ORCHESTRATOR_NODE_ID].x).toBeGreaterThan(0);
+    expect(laidOut.positionsById.sub_c.x).toBeGreaterThan(laidOut.positionsById.sub_a.x);
+    expect(laidOut.positionsById[VERIFIER_NODE_ID].x).toBeGreaterThan(
+      laidOut.positionsById.sub_c.x
     );
-    expect(spider.edges.every((edge) => edge.d.startsWith("M "))).toBe(true);
+    expect(laidOut.edges.every((edge) => edge.d.startsWith("M "))).toBe(true);
   });
 
-  it("affiche le graphe araignée à points sans cartes, ouvre le détail au clic et bascule en vue Liste", async () => {
+  it("affiche la carte unifiée sur GoalsPage, ouvre le détail dans SidePanel et permet de naviguer", async () => {
     const goal = buildSampleGoal();
     useJarvisStore.setState({
       liveSubagents: {
@@ -260,28 +278,27 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
         },
       },
     });
+    vi.spyOn(apiClient, "getGoals").mockResolvedValue([goal]);
 
-    render(<GoalTrackerCard goal={goal} />);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <GoalsPage />
+      </QueryClientProvider>
+    );
 
-    const dag = screen.getByTestId(`goal-dag-${goal.id}`);
-    expect(dag.className).toContain("goal-dag--spider");
-    expect(screen.getAllByTestId("spider-web-ring")).toHaveLength(3);
+    const map = await screen.findByTestId("agent-map");
+    expect(map).toBeDefined();
 
     const subBPoint = screen.getByTestId("dag-node-sub_b");
-    expect(subBPoint.className).toContain("goal-node--point");
-    // Aucun détail lourd (comme cargo_check ou les instructions) n'encombre le point avant clic
-    expect(screen.queryByTestId("goal-node-inspector")).toBeNull();
-
-    // Clic sur le point sub_b -> ouvre l'inspecteur détaillé avec l'outil actif et la mission
     fireEvent.click(subBPoint);
-    const inspector = screen.getByTestId("goal-node-inspector");
+    const inspector = await screen.findByTestId("goal-node-inspector");
     expect(inspector.textContent).toContain("cargo_check");
     expect(inspector.textContent).toContain(
       "Implémentation sans allocation dynamique sur le thread temps réel."
     );
     expect(inspector.textContent).toContain("Valider les benchmarks temps réel");
 
-    // Navigation directe vers le sous-agent aval depuis la puce de dépendance
     const downstreamChip = within(inspector).getByRole("button", {
       name: /Valider les benchmarks temps réel/i,
     });
@@ -291,10 +308,7 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
         "Mesure du jitter bout en bout après intégration."
       );
     });
-
-    // Bascule vers la vue Liste structurée par vagues
-    fireEvent.click(screen.getByRole("button", { name: /Liste/i }));
-    expect(screen.getByTestId("goal-waves-list")).toBeDefined();
+    vi.restoreAllMocks();
   });
 
   it("affiche la mini-constellation en mode compact et nettoie liveSubagents à la complétion", () => {
@@ -344,7 +358,7 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
     expect(useJarvisStore.getState().liveSubagents.sa_cleanup).toBeUndefined();
   });
 
-  it("affiche uniquement le graphe plein écran de l'objectif actif sur GoalsPage et cache les graphes de l'historique derrière un menu déroulant", async () => {
+  it("affiche uniquement l'objectif actif sur GoalsPage et ouvre l'historique en lecture seule", async () => {
     const activeGoal = buildSampleGoal({
       id: "goal_active_main",
       title: "Optimiser le moteur WebGL",
@@ -362,7 +376,6 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
     });
 
     vi.spyOn(apiClient, "getGoals").mockResolvedValue([activeGoal, archivedGoal]);
-    vi.spyOn(apiClient, "getGoalModels").mockResolvedValue([]);
 
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -374,16 +387,11 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
       </QueryClientProvider>
     );
 
-    // Seul le graphe de l'objectif en cours est affiché sur l'écran principal
     await waitFor(() => {
       expect(screen.getByTestId("active-goal-stage")).toBeDefined();
     });
-    const activeDag = screen.getByTestId("goal-dag-goal_active_main");
-    expect(activeDag.className).toContain("goal-dag--fullscreen");
-    expect(screen.queryByTestId("goal-dag-goal_archived_past")).toBeNull();
     expect(screen.queryByText("Migrer les schémas SQLite")).toBeNull();
 
-    // Clic sur le bouton Historique -> tiroir ouvert, graphe ancien caché par défaut
     const historyBtn = screen.getByTestId("goal-history-button");
     expect(historyBtn.textContent).toContain("Historique");
     expect(historyBtn.textContent).toContain("1");
@@ -391,29 +399,20 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
 
     const drawer = await screen.findByTestId("goal-history-drawer");
     expect(within(drawer).getByText("Migrer les schémas SQLite")).toBeDefined();
-    expect(screen.queryByTestId("goal-dag-goal_archived_past")).toBeNull();
 
-    const dropdownBtn = screen.getByTestId("history-dropdown-goal_archived_past");
-    expect(dropdownBtn.getAttribute("aria-expanded")).toBe("false");
-    expect(dropdownBtn.textContent).toContain("Afficher le graphe");
+    fireEvent.click(screen.getByTestId("history-open-goal_archived_past"));
+    const archiveBanner = await screen.findByTestId("archive-readonly-banner");
+    expect(archiveBanner.textContent).toContain("Objectif terminé");
+    expect(screen.queryByPlaceholderText(/Envoyer une consigne/i)).toBeNull();
 
-    // Clic sur le menu déroulant -> le graphe de l'historique se déplie
-    fireEvent.click(dropdownBtn);
+    fireEvent.click(within(archiveBanner).getByRole("button", { name: /Revenir au direct/i }));
     await waitFor(() => {
-      expect(screen.getByTestId("goal-dag-goal_archived_past")).toBeDefined();
-    });
-    expect(dropdownBtn.getAttribute("aria-expanded")).toBe("true");
-    expect(dropdownBtn.textContent).toContain("Masquer le graphe");
-
-    // Re-clic -> le graphe se referme
-    fireEvent.click(dropdownBtn);
-    await waitFor(() => {
-      expect(screen.queryByTestId("goal-dag-goal_archived_past")).toBeNull();
+      expect(screen.queryByTestId("archive-readonly-banner")).toBeNull();
     });
     vi.restoreAllMocks();
   });
 
-  it("affiche le noeud HOCS (gemini-4-neon) et ouvre son inspecteur dédié", () => {
+  it("affiche le noeud HOCS (gemini-4-neon) sur la carte unifiée et ouvre son inspecteur", async () => {
     expect(getAgentRoleMeta("hocs")).toEqual({ key: "hocs", label: "HOCS", icon: "shield" });
     expect(formatModelLabel("gemini-4-neon")).toBe("Gemini 4 Neon");
 
@@ -421,16 +420,22 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
       status: "verifying",
       current_phase: "Contrôle HOCS (gemini-4-neon)",
     });
-    render(<GoalTrackerCard goal={goal} />);
+    vi.spyOn(apiClient, "getGoals").mockResolvedValue([goal]);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <GoalsPage />
+      </QueryClientProvider>
+    );
 
-    expect(screen.getAllByText("Audit HOCS").length).toBeGreaterThanOrEqual(1);
-    const verifierNode = screen.getByTestId("dag-node-__verifier__");
+    const verifierNode = await screen.findByTestId("dag-node-__verifier__");
     expect(verifierNode.textContent).toContain("HOCS");
 
     fireEvent.click(verifierNode);
-    const inspector = screen.getByTestId("goal-node-inspector");
+    const inspector = await screen.findByTestId("goal-node-inspector");
     expect(inspector.textContent).toContain("Head of Common Sense");
-    expect(inspector.textContent).toContain("gemini-4-neon");
+    expect(inspector.textContent).toContain("Gemini 4 Neon");
+    vi.restoreAllMocks();
   });
 
   it("filtre les entrées goal_* hors des tâches legacy de ConfigPage et affiche un lien vers /goals", async () => {
@@ -475,7 +480,7 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
     await waitFor(() => {
       expect(tasksSpy).toHaveBeenCalled();
     });
-    const goalsLink = await screen.findByRole("link", { name: /Objectifs/i });
+    const goalsLink = await screen.findByRole("link", { name: /Agents/i });
     expect(goalsLink.getAttribute("href")).toBe("/goals");
     expect(screen.queryByText(/Objectif supervisé unifié/)).toBeNull();
     unmount();
@@ -526,6 +531,313 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
     expect(screen.queryByText(/Objectif supervisé unifié/)).toBeNull();
 
     window.location.hash = "";
+    vi.restoreAllMocks();
+  });
+
+  it("construit la scène unifiée centrée sur l'agent principal avec états actifs, en veille colorés et inactifs grisés", () => {
+    const scene = computeAgentScene({
+      models: [
+        {
+          role: "agent",
+          model: "gemini-4-hydrogen",
+          provider: "gemini",
+          fallback: [],
+          thinking_mode: "auto",
+          supports_vision: true,
+          supports_tools: true,
+        },
+        {
+          role: "orchestrator",
+          model: "gemini-4-argon",
+          provider: "gemini",
+          fallback: [],
+          thinking_mode: "auto",
+          supports_vision: false,
+          supports_tools: true,
+        },
+        {
+          role: "memory",
+          model: "deepseek/deepseek-v4.1-flash-1017",
+          provider: "openrouter",
+          fallback: [],
+          thinking_mode: "auto",
+          supports_vision: false,
+          supports_tools: false,
+        },
+        {
+          role: "vision",
+          model: "gemini-4-carbon",
+          provider: "gemini",
+          fallback: [],
+          thinking_mode: "auto",
+          supports_vision: true,
+          supports_tools: false,
+        },
+      ],
+      sensors: [
+        { sensor: "screen", active: true, paused: false, detail: "Capture à la demande" },
+        { sensor: "mic", active: false, paused: true, detail: "Micro en pause" },
+        { sensor: "camera", active: false, paused: true, detail: "Caméra en pause" },
+      ],
+      sphereState: "idle",
+      wsConnected: true,
+      voiceMode: "off",
+      thinkingMode: "auto",
+      pendingTools: {},
+      alerts: [],
+      focusGoal: null,
+      liveSubagents: {},
+      mcpServers: [],
+      autonomyPolicy: null,
+    });
+
+    expect(scene.nodesById[MAIN_AGENT_NODE_ID].availability).toBe("potential");
+    expect(scene.nodesById["agent:memory"].availability).toBe("potential");
+    expect(scene.nodesById["agent:vision"].availability).toBe("potential");
+    expect(scene.nodesById["agent:voice"].availability).toBe("inactive");
+    expect(scene.nodesById["agent:mcp"].availability).toBe("inactive");
+    expect(scene.nodesById[ORCHESTRATOR_NODE_ID].availability).toBe("potential");
+    expect(scene.nodesById["subrole:research"].availability).toBe("potential");
+
+    expect(
+      scene.edges.some((e) => e.fromId === MAIN_AGENT_NODE_ID && e.toId === ORCHESTRATOR_NODE_ID)
+    ).toBe(true);
+    expect(
+      scene.edges.some((e) => e.fromId === ORCHESTRATOR_NODE_ID && e.toId === "subrole:coder")
+    ).toBe(true);
+
+    const laidOut = layoutAgentScene(scene);
+    expect(laidOut.positionsById[MAIN_AGENT_NODE_ID].x).toBe(0);
+    expect(laidOut.positionsById[MAIN_AGENT_NODE_ID].y).toBe(0);
+    expect(laidOut.positionsById["subrole:coder"].weight).toBe(1.0);
+  });
+
+  it("affiche la carte unifiée sur la page de base de GoalsPage et ouvre l'inspecteur dans SidePanel", async () => {
+    vi.spyOn(apiClient, "getGoals").mockResolvedValue([]);
+    vi.spyOn(apiClient, "getModels").mockResolvedValue([
+      {
+        role: "agent",
+        model: "gemini-4-hydrogen",
+        provider: "gemini",
+        fallback: [],
+        thinking_mode: "auto",
+        supports_vision: true,
+        supports_tools: true,
+      },
+      {
+        role: "orchestrator",
+        model: "gemini-4-argon",
+        provider: "gemini",
+        fallback: [],
+        thinking_mode: "auto",
+        supports_vision: false,
+        supports_tools: true,
+      },
+      {
+        role: "memory",
+        model: "deepseek/deepseek-v4.1-flash-1017",
+        provider: "openrouter",
+        fallback: [],
+        thinking_mode: "auto",
+        supports_vision: false,
+        supports_tools: false,
+      },
+    ]);
+    vi.spyOn(apiClient, "getMcpServers").mockResolvedValue([]);
+    vi.spyOn(apiClient, "getAutonomyPolicy").mockResolvedValue({
+      mode: "supervised",
+      max_auto_risk: 2,
+      allowed_domains: [],
+      blocked_domains: [],
+      allow_browser_in_untrusted: false,
+      block_shell_in_untrusted: true,
+      max_steps: 20,
+      max_cost_usd: 1.0,
+      emergency_stop: false,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <GoalsPage />
+      </QueryClientProvider>
+    );
+
+    const map = await screen.findByTestId("agent-map");
+    expect(map).toBeDefined();
+    expect(screen.queryByRole("button", { name: /Nouvel objectif|Lancer/i })).toBeNull();
+
+    const mainNode = screen.getByTestId(`dag-node-${MAIN_AGENT_NODE_ID}`);
+    const memoryNode = screen.getByTestId("dag-node-agent:memory");
+    const mcpNode = screen.getByTestId("dag-node-agent:mcp");
+
+    expect(mainNode.getAttribute("data-availability")).toBe("potential");
+    expect(memoryNode.getAttribute("data-availability")).toBe("potential");
+    expect(mcpNode.getAttribute("data-availability")).toBe("inactive");
+
+    fireEvent.click(memoryNode);
+    const inspector = await screen.findByTestId("goal-node-inspector");
+    expect(inspector.textContent).toContain("Mémoire");
+    expect(inspector.textContent).toContain("En veille · Prêt");
+
+    vi.restoreAllMocks();
+  });
+
+  it("affiche tous les orchestrateurs actifs au milieu en mode direct et une seule session en mode historique", () => {
+    const g1 = buildSampleGoal({
+      id: "goal_multi_1",
+      title: "Objectif Alpha",
+      status: "running",
+      subtasks: [
+        {
+          id: "sub_1",
+          goal_id: "goal_multi_1",
+          title: "Recherche Alpha",
+          role_profile: "research",
+          description: "",
+          instructions: "",
+          depends_on: [],
+          status: "running",
+          assigned_model: "gemini-4-argon",
+          attempt: 1,
+          max_attempts: 2,
+          result: "",
+          error: null,
+          runs: [],
+          created_at: "2026-12-02T10:00:00Z",
+          updated_at: "2026-12-02T10:00:00Z",
+        },
+      ],
+    });
+    const g2 = buildSampleGoal({
+      id: "goal_multi_2",
+      title: "Objectif Beta",
+      status: "running",
+      subtasks: [
+        {
+          id: "sub_2",
+          goal_id: "goal_multi_2",
+          title: "Code Beta",
+          role_profile: "coder",
+          description: "",
+          instructions: "",
+          depends_on: [],
+          status: "running",
+          assigned_model: "gemini-4-argon",
+          attempt: 1,
+          max_attempts: 2,
+          result: "",
+          error: null,
+          runs: [],
+          created_at: "2026-12-02T10:00:00Z",
+          updated_at: "2026-12-02T10:00:00Z",
+        },
+      ],
+    });
+
+    const multiScene = computeAgentScene({
+      models: [],
+      sensors: [],
+      sphereState: "idle",
+      wsConnected: true,
+      voiceMode: "off",
+      thinkingMode: "auto",
+      pendingTools: {},
+      alerts: [],
+      focusGoal: g1,
+      activeGoals: [g1, g2],
+      liveSubagents: {},
+      mcpServers: [],
+      autonomyPolicy: null,
+    });
+    const multiLaidOut = layoutAgentScene(multiScene);
+    const orchNodes = multiLaidOut.nodes.filter((p) => p.node.kind === "orchestrator");
+    expect(orchNodes.length).toBe(5);
+    const activeGoalOrchs = orchNodes.filter(
+      (p) =>
+        p.node.id !== HEARTBEAT_ORCHESTRATOR_NODE_ID &&
+        p.node.id !== TRADING_ORCHESTRATOR_NODE_ID &&
+        p.node.id !== GENERAL_SUBAGENT_NODE_ID
+    );
+    expect(activeGoalOrchs.length).toBe(2);
+    const r0 = Math.hypot(activeGoalOrchs[0].x, activeGoalOrchs[0].y);
+    const r1 = Math.hypot(activeGoalOrchs[1].x, activeGoalOrchs[1].y);
+    expect(r0).toBeGreaterThan(0);
+    expect(r1).toBeCloseTo(r0, 1);
+    expect(
+      activeGoalOrchs[0].x !== activeGoalOrchs[1].x ||
+        activeGoalOrchs[0].y !== activeGoalOrchs[1].y
+    ).toBe(true);
+
+    // En mode historique (pas d'activeGoals passé), une seule session objectif est affichée (+ Heartbeat & TraderBot)
+    const historyScene = computeAgentScene({
+      models: [],
+      sensors: [],
+      sphereState: "idle",
+      wsConnected: true,
+      voiceMode: "off",
+      thinkingMode: "auto",
+      pendingTools: {},
+      alerts: [],
+      focusGoal: g1,
+      liveSubagents: {},
+      mcpServers: [],
+      autonomyPolicy: null,
+    });
+    const historyGoalOrchs = historyScene.nodes.filter(
+      (n) =>
+        n.kind === "orchestrator" &&
+        n.id !== HEARTBEAT_ORCHESTRATOR_NODE_ID &&
+        n.id !== TRADING_ORCHESTRATOR_NODE_ID &&
+        n.id !== GENERAL_SUBAGENT_NODE_ID
+    );
+    expect(historyGoalOrchs.length).toBe(1);
+    expect(historyScene.nodesById[HEARTBEAT_ORCHESTRATOR_NODE_ID]).toBeDefined();
+    expect(historyScene.nodesById[TRADING_ORCHESTRATOR_NODE_ID]).toBeDefined();
+    expect(historyScene.nodesById[GENERAL_SUBAGENT_NODE_ID]).toBeDefined();
+  });
+
+  it("garde un objectif récemment terminé (< 5 min) grisé puis le masque après expiration", async () => {
+    const justFinishedGoal = buildSampleGoal({
+      id: "goal_just_finished",
+      title: "Audit Heartbeat terminé",
+      status: "completed",
+      progress_pct: 100,
+      finished_at: new Date().toISOString(),
+    });
+    const completedScene = computeAgentScene({
+      models: [],
+      sensors: [],
+      sphereState: "idle",
+      wsConnected: true,
+      voiceMode: "off",
+      thinkingMode: "auto",
+      pendingTools: {},
+      alerts: [],
+      focusGoal: justFinishedGoal,
+      activeGoals: [justFinishedGoal],
+      liveSubagents: {},
+      mcpServers: [],
+      autonomyPolicy: null,
+    });
+    expect(completedScene.nodesById[ORCHESTRATOR_NODE_ID].availability).toBe("inactive");
+
+    vi.spyOn(apiClient, "getGoals").mockResolvedValue([justFinishedGoal]);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <GoalsPage />
+      </QueryClientProvider>
+    );
+
+    const hud = await screen.findByTestId("active-goal-hud");
+    expect(hud.textContent).toContain("Audit Heartbeat terminé");
+    expect(hud.textContent).toContain("Accompli");
+    expect(screen.queryByPlaceholderText(/Envoyer une consigne/i)).toBeNull();
     vi.restoreAllMocks();
   });
 });

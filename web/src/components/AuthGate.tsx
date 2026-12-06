@@ -47,6 +47,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     const ok = await probe();
     setSubmitting(false);
     if (!ok) {
+      clearAuthToken();
       setError("Jeton refuse par jarvis-core. Verifie JARVIS_API_TOKEN dans .env.");
       return;
     }

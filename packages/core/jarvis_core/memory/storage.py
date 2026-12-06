@@ -122,6 +122,20 @@ class MemoryStorage:
             (utc_now_iso(), fact_id),
         )
 
+    def update_fact_embedding(self, fact_id: str, embedding: list[float]) -> None:
+        blob = _pack_vector(embedding) if embedding else None
+        self._exec(
+            "UPDATE facts SET embedding_json = ?, embedding = ? WHERE id = ?",
+            (json.dumps(embedding), blob, fact_id),
+        )
+
+    def update_episode_embedding(self, episode_id: str, embedding: list[float]) -> None:
+        blob = _pack_vector(embedding) if embedding else None
+        self._exec(
+            "UPDATE episodes SET embedding_json = ?, embedding = ? WHERE id = ?",
+            (json.dumps(embedding), blob, episode_id),
+        )
+
     def list_active_facts(self) -> list[tuple[Fact, list[float], int]]:
         rows = self._fetchall(
             "SELECT * FROM facts WHERE superseded_by IS NULL ORDER BY updated_at DESC"

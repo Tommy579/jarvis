@@ -75,6 +75,11 @@ EXPLICIT_HIDDENIMPORTS = (
     "apscheduler.schedulers.asyncio",
     "aiogram",
     "aiogram.client.session.aiohttp",
+    "aiohttp",
+    "google.genai",
+    "google.genai.types",
+    "google.auth",
+    "google.oauth2",
     "keyring",
     "keyring.backends.SecretService",
     "keyring.backends.Windows",
@@ -168,6 +173,10 @@ def collect_datas(root: Path) -> list[tuple[str, str]]:
     config_dir = root / "config"
     if config_dir.is_dir():
         datas.append((str(config_dir), "config"))
+
+    skills_dir = root / "skills"
+    if skills_dir.is_dir():
+        datas.append((str(skills_dir), "skills"))
 
     for extra in (
         ".env.example",

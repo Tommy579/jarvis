@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -17,7 +18,7 @@ from jarvis_shared.models import (
 )
 
 from ..tools.registry import wrap_untrusted_content
-from .base import BudgetExceededError, LLMProvider, ProviderError
+from .base import BudgetExceededError, LLMProvider, ProviderError, RateLimitError
 from .gemini import DEFAULT_KNOWN_GEMINI_MODELS
 from .ollama import DEFAULT_KNOWN_OLLAMA_MODELS
 from .openrouter import DEFAULT_KNOWN_OPENROUTER_MODELS
@@ -63,45 +64,54 @@ MAX_FALLBACK_ATTEMPTS = 2
 DEFAULT_ROLE_ROUTES: dict[str, RoleRoute] = {
     "agent": RoleRoute(
         role_name="agent",
-        model="deepseek/deepseek-v4.1-flash-1017",
-        provider="openrouter",
-        fallback=["z-ai/glm-5.3", "minimax/minimax-m3", "gemini-3.5-flash-lite"],
+        model="gemini-4-hydrogen",
+        provider="gemini",
+        fallback=["gemini-4-argon", "gemini-3.5-flash-lite"],
+    ),
+    "browser": RoleRoute(
+        role_name="browser",
+        model="gemini-4-hydrogen",
+        provider="gemini",
+        fallback=["gemini-4-argon", "gemini-4-carbon"],
+        thinking_mode="medium",
     ),
     "triage": RoleRoute(
         role_name="triage",
         model="gemini-4-carbon",
         provider="gemini",
-        fallback=["gemini-4-argon"],
+        fallback=["gemini-4-argon", "gemini-3.5-flash-lite"],
     ),
     "vision": RoleRoute(
         role_name="vision",
         model="gemini-4-carbon",
         provider="gemini",
-        fallback=["gemini-4-argon"],
+        fallback=["gemini-4-argon", "gemini-4-hydrogen"],
     ),
     "memory": RoleRoute(
         role_name="memory",
-        model="deepseek/deepseek-v4.1-flash-1017",
-        provider="openrouter",
-        fallback=["gemini-3.5-flash-lite"],
+        model="gemini-4-hydrogen",
+        provider="gemini",
+        fallback=["gemini-3.5-flash-lite", "gemini-4-carbon"],
     ),
     "deep": RoleRoute(
         role_name="deep",
         model="gemini-4-hydrogen",
         provider="gemini",
-        fallback=["deepseek/deepseek-v4.1-flash-1017"],
+        fallback=["gemini-4-argon", "gemini-4-neon"],
     ),
     "orchestrator": RoleRoute(
         role_name="orchestrator",
         model="gemini-4-argon",
         provider="gemini",
-        fallback=["deepseek/deepseek-v4.1-flash-1017", "z-ai/glm-5.3", "gemini-4-hydrogen"],
+        fallback=["gemini-4-hydrogen", "deepseek/deepseek-v4.1-flash-1017", "gemini-4-carbon"],
+        thinking_mode="low",
     ),
     "hocs": RoleRoute(
         role_name="hocs",
         model="gemini-4-neon",
         provider="gemini",
         fallback=["gemini-4-argon", "deepseek/deepseek-v4.1-flash-1017"],
+        thinking_mode="low",
     ),
 }
 
@@ -177,6 +187,8 @@ class LLMRouter:
         self.daily_provider_spend_getter = daily_provider_spend_getter
         self._in_memory_spend_usd = 0.0
         self._in_memory_spend_by_provider: dict[str, float] = {}
+        self._exhausted_providers: dict[str, float] = {}
+        self._rate_limited_models: dict[tuple[str, str], float] = {}
         self.capabilities: dict[str, ModelCapabilities] = {}
         self.capabilities.update(DEFAULT_KNOWN_OPENROUTER_MODELS)
         self.capabilities.update(DEFAULT_KNOWN_GEMINI_MODELS)
@@ -202,31 +214,40 @@ class LLMRouter:
         """Change a chaud le modele (et optionnellement le raisonnement) d'un role."""
         raw = model_or_alias.strip()
         key = raw.lower()
-        if key.startswith("ollama/"):
-            provider = "ollama"
-            model_or_alias = raw.split("/", 1)[1]
-        elif key in MODEL_ALIASES:
-            resolved_provider, resolved_model = MODEL_ALIASES[key]
-            provider = (
-                resolved_provider
-                if provider in (None, "openrouter", "gemini") and resolved_provider == "ollama"
-                else (provider or resolved_provider)
-            )
-            model_or_alias = resolved_model
-        elif "/" in raw and not raw.startswith("models/"):
-            provider = "openrouter"
-            model_or_alias = raw
-        elif ":" in raw or raw in DEFAULT_KNOWN_OLLAMA_MODELS:
-            provider = "ollama"
-            model_or_alias = raw
-        elif provider is None:
-            provider = "gemini"
-
-        if provider not in self.providers and provider != "openrouter":
-            if "openrouter" in self.providers:
-                provider = "openrouter"
+        explicit_provider = (
+            provider.strip().lower() if isinstance(provider, str) and provider.strip() else None
+        )
+        if explicit_provider is not None:
+            resolved_provider = explicit_provider
+            if explicit_provider == "ollama" and key.startswith("ollama/"):
+                model_or_alias = raw.split("/", 1)[1]
+            elif key in MODEL_ALIASES and MODEL_ALIASES[key][0] == explicit_provider:
+                model_or_alias = MODEL_ALIASES[key][1]
             else:
-                provider = next(iter(self.providers.keys()))
+                model_or_alias = raw
+        else:
+            if key.startswith("ollama/"):
+                resolved_provider = "ollama"
+                model_or_alias = raw.split("/", 1)[1]
+            elif key in MODEL_ALIASES:
+                alias_prov, resolved_model = MODEL_ALIASES[key]
+                resolved_provider = alias_prov
+                model_or_alias = resolved_model
+            elif "/" in raw and not raw.startswith("models/"):
+                resolved_provider = "openrouter"
+                model_or_alias = raw
+            elif ":" in raw or raw in DEFAULT_KNOWN_OLLAMA_MODELS:
+                resolved_provider = "ollama"
+                model_or_alias = raw
+            else:
+                resolved_provider = "gemini"
+
+            if resolved_provider not in self.providers and resolved_provider != "openrouter":
+                if "openrouter" in self.providers:
+                    resolved_provider = "openrouter"
+                else:
+                    resolved_provider = next(iter(self.providers.keys()))
+        provider = resolved_provider
 
         current = self.roles.get(role_name)
         fallback = list(current.fallback) if current else []
@@ -378,6 +399,85 @@ class LLMRouter:
             return "ollama"
         return "gemini"
 
+    @staticmethod
+    def _is_credit_exhausted_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return any(
+            token in msg
+            for token in (
+                "(402)",
+                "code\":402",
+                "code\": 402",
+                "requires more credits",
+                "insufficient credits",
+                "openrouter_credits",
+            )
+        )
+
+    def _is_provider_exhausted(self, provider_name: str) -> bool:
+        until = self._exhausted_providers.get(provider_name, 0.0)
+        if until <= 0.0:
+            return False
+        if time.monotonic() >= until:
+            self._exhausted_providers.pop(provider_name, None)
+            return False
+        return True
+
+    def _mark_provider_exhausted(self, provider_name: str, ttl_s: float = 600.0) -> None:
+        self._exhausted_providers[provider_name] = time.monotonic() + ttl_s
+
+    def reset_provider_health(self, provider_name: str | None = None) -> list[str]:
+        """Reinitialise les verrous 402 (credits epuises) et cooldowns 429."""
+        if provider_name is None:
+            cleared = [
+                name
+                for name in list(self._exhausted_providers.keys())
+                if self._is_provider_exhausted(name)
+            ]
+            self._exhausted_providers.clear()
+            self._rate_limited_models.clear()
+            return cleared
+        was_exhausted = self._is_provider_exhausted(provider_name)
+        self._exhausted_providers.pop(provider_name, None)
+        for key in [k for k in self._rate_limited_models if k[0] == provider_name]:
+            self._rate_limited_models.pop(key, None)
+        return [provider_name] if was_exhausted else []
+
+    def describe_providers(self) -> list[dict[str, Any]]:
+        """Retourne l'etat courant des fournisseurs LLM pour l'interface."""
+        catalog_labels = (
+            ("gemini", "Vertex AI / Gemini"),
+            ("openrouter", "OpenRouter"),
+            ("ollama", "Ollama"),
+        )
+        out: list[dict[str, Any]] = []
+        for pid, label in catalog_labels:
+            prov = self.providers.get(pid)
+            configured = self._is_provider_configured(prov)
+            exhausted = self._is_provider_exhausted(pid)
+            available = configured and not exhausted
+            if not configured:
+                detail = "Non configuré"
+            elif exhausted:
+                detail = "Crédits épuisés (402)"
+            else:
+                detail = "Actif"
+            out.append(
+                {
+                    "id": pid,
+                    "label": label,
+                    "configured": configured,
+                    "exhausted": exhausted,
+                    "available": available,
+                    "credits_remaining_usd": None,
+                    "models_count": sum(
+                        1 for c in self.capabilities.values() if c.provider == pid
+                    ),
+                    "detail": detail,
+                }
+            )
+        return out
+
     def _candidate_chain(
         self,
         route: RoleRoute,
@@ -386,6 +486,9 @@ class LLMRouter:
         allow_global_fallbacks: bool = True,
     ) -> list[tuple[LLMProvider, str]]:
         chain: list[tuple[LLMProvider, str]] = []
+        gem_prov = self.providers.get("gemini")
+        gem_ready = self._is_provider_configured(gem_prov) and gem_prov is not None
+
         primary_prov = self.providers.get(route.provider)
         primary_expected = self._infer_provider_for_model(route.model)
         real_providers = {"gemini", "openrouter", "ollama"}
@@ -394,32 +497,50 @@ class LLMRouter:
             or route.provider == primary_expected
             or (route.provider == "openrouter" and primary_expected == "gemini")
         )
-        if self._is_provider_configured(primary_prov) and is_primary_compatible:
-            chain.append((primary_prov, route.model))  # type: ignore[arg-type]
+        if (
+            self._is_provider_configured(primary_prov)
+            and is_primary_compatible
+            and primary_prov is not None
+            and not self._is_provider_exhausted(primary_prov.name)
+        ):
+            chain.append((primary_prov, route.model))
         for fb_model in route.fallback:
+            effective_fb_model = fb_model
             fb_prov_name = self._infer_provider_for_model(fb_model)
+            # Un slug "google/<gemini>" dans un ancien fallback doit passer par Vertex/Gemini si configure
+            if fb_prov_name == "openrouter" and fb_model.startswith("google/") and gem_ready:
+                effective_fb_model = fb_model.split("/", 1)[1]
+                fb_prov_name = "gemini"
             fb_prov = self.providers.get(fb_prov_name)
+            if fb_prov is not None and self._is_provider_exhausted(fb_prov.name):
+                continue
             if not self._is_provider_configured(fb_prov):
                 if (
                     primary_prov is not None
                     and route.provider == "openrouter"
                     and fb_prov_name == "gemini"
                     and self._is_provider_configured(primary_prov)
+                    and not self._is_provider_exhausted(primary_prov.name)
                 ):
                     fb_prov = primary_prov
                 else:
                     fb_prov = None
-            if fb_prov and (fb_prov, fb_model) not in chain:
-                chain.append((fb_prov, fb_model))
+            if fb_prov and (fb_prov, effective_fb_model) not in chain:
+                chain.append((fb_prov, effective_fb_model))
         if allow_global_fallbacks:
+            # Toujours privilegier Vertex/Gemini avant OpenRouter si disponible
+            if gem_ready and not self._is_provider_exhausted("gemini"):
+                for fallback_gem in ("gemini-4-argon", "gemini-3.5-flash-lite"):
+                    if (gem_prov, fallback_gem) not in chain:
+                        chain.append((gem_prov, fallback_gem))
             or_prov = self.providers.get("openrouter")
-            if self._is_provider_configured(or_prov) and or_prov is not None:
+            if (
+                self._is_provider_configured(or_prov)
+                and or_prov is not None
+                and not self._is_provider_exhausted("openrouter")
+            ):
                 if (or_prov, "deepseek/deepseek-v4.1-flash-1017") not in chain:
                     chain.append((or_prov, "deepseek/deepseek-v4.1-flash-1017"))
-            gem_prov = self.providers.get("gemini")
-            if self._is_provider_configured(gem_prov) and gem_prov is not None:
-                if (gem_prov, "gemini-3.5-flash-lite") not in chain:
-                    chain.append((gem_prov, "gemini-3.5-flash-lite"))
         if require_trusted:
             chain = [(prov, mid) for prov, mid in chain if self._is_candidate_trusted(prov, mid)]
         # Chaine bornee : chaque candidat supplementaire repaie le prompt complet (TTFT).
@@ -493,6 +614,41 @@ class LLMRouter:
     def _effective_thinking_mode(self, route: RoleRoute) -> str:
         return route.thinking_mode if route.thinking_mode != "auto" else self.thinking_mode
 
+    def _mark_model_rate_limited(
+        self, provider_name: str, model_id: str, ttl_s: float = 20.0
+    ) -> None:
+        self._rate_limited_models[(provider_name, model_id)] = time.monotonic() + ttl_s
+
+    def _is_model_rate_limited(self, provider_name: str, model_id: str) -> bool:
+        key = (provider_name, model_id)
+        until = self._rate_limited_models.get(key)
+        if until is None:
+            return False
+        if time.monotonic() >= until:
+            self._rate_limited_models.pop(key, None)
+            return False
+        return True
+
+    def _demote_rate_limited(
+        self, candidates: list[tuple[LLMProvider, str]]
+    ) -> list[tuple[LLMProvider, str]]:
+        fresh: list[tuple[LLMProvider, str]] = []
+        cooled: list[tuple[LLMProvider, str]] = []
+        for item in candidates:
+            if self._is_model_rate_limited(item[0].name, item[1]):
+                cooled.append(item)
+            else:
+                fresh.append(item)
+        return fresh + cooled
+
+    @staticmethod
+    def _prioritize_cross_provider(
+        remaining: list[tuple[LLMProvider, str]], rate_limited_provider: str
+    ) -> list[tuple[LLMProvider, str]]:
+        other = [item for item in remaining if item[0].name != rate_limited_provider]
+        same = [item for item in remaining if item[0].name == rate_limited_provider]
+        return other + same
+
     async def complete(
         self,
         role: str,
@@ -534,11 +690,31 @@ class LLMRouter:
             if role == "hocs"
             else MAX_FALLBACK_ATTEMPTS
         )
-        candidates = self._filter_candidates_by_budget(candidates)[:max_attempts]
+        candidates = self._demote_rate_limited(self._filter_candidates_by_budget(candidates))
+        # Si un appel force un fournisseur tiers sans fallback explicite, garde une bouee
+        # Vertex/Gemini en reserve en cas d'erreur 402 (credits epuises).
+        emergency_gemini_fallback: list[tuple[LLMProvider, str]] = []
+        gem_prov = self.providers.get("gemini")
+        if (
+            gem_prov is not None
+            and self._is_provider_configured(gem_prov)
+            and not self._is_provider_exhausted("gemini")
+        ):
+            for mid in ("gemini-4-argon", "gemini-4-hydrogen"):
+                if (gem_prov, mid) not in candidates:
+                    emergency_gemini_fallback.append((gem_prov, mid))
 
         effective_thinking = thinking_mode or self._effective_thinking_mode(route)
         last_err: Exception | None = None
-        for provider, model_id in candidates:
+        attempts = 0
+        idx = 0
+        while idx < len(candidates):
+            provider, model_id = candidates[idx]
+            idx += 1
+            if self._is_provider_exhausted(provider.name):
+                continue
+            if attempts >= max_attempts:
+                break
             try:
                 call_kwargs: dict[str, Any] = {
                     "model": model_id,
@@ -548,7 +724,7 @@ class LLMRouter:
                         self._openrouter_fallback_slugs(route.fallback)
                         if provider.name == "openrouter"
                         else (
-                            [m for _, m in candidates if m != model_id] or None
+                            [m for p, m in candidates if p.name == "gemini" and m != model_id] or None
                             if provider.name == "gemini"
                             else None
                         )
@@ -566,6 +742,20 @@ class LLMRouter:
                 return delta
             except Exception as e:
                 last_err = e
+                if self._is_credit_exhausted_error(e):
+                    self._mark_provider_exhausted(provider.name)
+                    if emergency_gemini_fallback:
+                        candidates.extend(emergency_gemini_fallback)
+                        emergency_gemini_fallback.clear()
+                else:
+                    attempts += 1
+                    if isinstance(e, RateLimitError):
+                        self._mark_model_rate_limited(provider.name, model_id)
+                        candidates[idx:] = self._prioritize_cross_provider(
+                            candidates[idx:], provider.name
+                        )
+                        if idx < len(candidates) and candidates[idx][0].name == provider.name:
+                            await asyncio.sleep(0.5)
                 continue
 
         raise ProviderError(
@@ -611,11 +801,29 @@ class LLMRouter:
             if role == "hocs"
             else MAX_FALLBACK_ATTEMPTS
         )
-        candidates = self._filter_candidates_by_budget(candidates)[:max_attempts]
+        candidates = self._demote_rate_limited(self._filter_candidates_by_budget(candidates))
+        emergency_gemini_fallback: list[tuple[LLMProvider, str]] = []
+        gem_prov = self.providers.get("gemini")
+        if (
+            gem_prov is not None
+            and self._is_provider_configured(gem_prov)
+            and not self._is_provider_exhausted("gemini")
+        ):
+            for mid in ("gemini-4-argon", "gemini-4-hydrogen"):
+                if (gem_prov, mid) not in candidates:
+                    emergency_gemini_fallback.append((gem_prov, mid))
 
         effective_thinking = thinking_mode or self._effective_thinking_mode(route)
         last_err: Exception | None = None
-        for provider, model_id in candidates:
+        attempts = 0
+        idx = 0
+        while idx < len(candidates):
+            provider, model_id = candidates[idx]
+            idx += 1
+            if self._is_provider_exhausted(provider.name):
+                continue
+            if attempts >= max_attempts:
+                break
             try:
                 call_kwargs: dict[str, Any] = {
                     "model": model_id,
@@ -625,7 +833,7 @@ class LLMRouter:
                         self._openrouter_fallback_slugs(route.fallback)
                         if provider.name == "openrouter"
                         else (
-                            [m for _, m in candidates if m != model_id] or None
+                            [m for p, m in candidates if p.name == "gemini" and m != model_id] or None
                             if provider.name == "gemini"
                             else None
                         )
@@ -650,6 +858,20 @@ class LLMRouter:
                 return
             except Exception as e:
                 last_err = e
+                if self._is_credit_exhausted_error(e):
+                    self._mark_provider_exhausted(provider.name)
+                    if emergency_gemini_fallback:
+                        candidates.extend(emergency_gemini_fallback)
+                        emergency_gemini_fallback.clear()
+                else:
+                    attempts += 1
+                    if isinstance(e, RateLimitError):
+                        self._mark_model_rate_limited(provider.name, model_id)
+                        candidates[idx:] = self._prioritize_cross_provider(
+                            candidates[idx:], provider.name
+                        )
+                        if idx < len(candidates) and candidates[idx][0].name == provider.name:
+                            await asyncio.sleep(0.5)
                 continue
 
         raise ProviderError(

@@ -1750,3 +1750,390 @@ async def test_complete_goal_runs_hocs_even_when_allowed_models_restricted(
     assert "Bonjour" not in sent_tg[0]
     assert "10/10" in sent_tg[0]
 
+
+async def test_start_goals_launches_multiple_orchestrators_in_parallel(tmp_path: Path) -> None:
+    from jarvis_core.agent.orchestrator import GoalToolkit, StartGoalArgs, StartGoalsArgs
+    from jarvis_core.agent.supervisor import ORCHESTRATOR_ONLY_TOOLS
+    from jarvis_core.tools.registry import TOOL_CORE_SET
+
+    assert "start_goals" in TOOL_CORE_SET
+    assert "start_goals" in ORCHESTRATOR_ONLY_TOOLS
+
+    started_goals: list[str] = []
+    release = asyncio.Event()
+
+    async def _handler(
+        model: str, messages: list[Message], tools: list[dict[str, Any]] | None
+    ) -> tuple[Message, Usage]:
+        _ = model
+        tool_names = {
+            t["function"]["name"]
+            for t in (tools or [])
+            if isinstance(t, dict) and isinstance(t.get("function"), dict)
+        }
+        if "plan_goal" in tool_names:
+            user_msg = next((m.content for m in messages if m.role == Role.USER), "")
+            if user_msg not in started_goals:
+                started_goals.append(user_msg)
+            await release.wait()
+            outputs = _tool_outputs(messages)
+            if not outputs:
+                return (
+                    Message(
+                        role=Role.ASSISTANT,
+                        content="",
+                        tool_calls=[
+                            ToolCall(
+                                id=f"tc_plan_{len(started_goals)}",
+                                name="plan_goal",
+                                arguments={
+                                    "title": "Plan",
+                                    "success_criteria": ["OK"],
+                                    "auto_spawn": True,
+                                    "subtasks": [
+                                        {
+                                            "id": "s1",
+                                            "title": "Tache",
+                                            "instructions": "Fais-le",
+                                            "role_profile": "research",
+                                        }
+                                    ],
+                                },
+                            )
+                        ],
+                    ),
+                    Usage(model=model, provider="openrouter", tokens_in=5, tokens_out=5, cost_usd=0.0001),
+                )
+            if len(outputs) == 1:
+                return (
+                    Message(
+                        role=Role.ASSISTANT,
+                        content="",
+                        tool_calls=[
+                            ToolCall(
+                                id=f"tc_wait_{len(started_goals)}",
+                                name="await_subagent_events",
+                                arguments={"timeout_s": 5.0},
+                            )
+                        ],
+                    ),
+                    Usage(model=model, provider="openrouter", tokens_in=5, tokens_out=5, cost_usd=0.0001),
+                )
+            return (
+                Message(
+                    role=Role.ASSISTANT,
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id=f"tc_done_{len(started_goals)}",
+                            name="complete_goal",
+                            arguments={"final_summary": "Termine."},
+                        )
+                    ],
+                ),
+                Usage(model=model, provider="openrouter", tokens_in=5, tokens_out=5, cost_usd=0.0001),
+            )
+        return (
+            Message(
+                role=Role.ASSISTANT,
+                content='{"verdict": "PASS", "missing_or_broken": [], "clean_message": "OK"}',
+            ),
+            Usage(model=model, provider="gemini", tokens_in=5, tokens_out=5, cost_usd=0.0001),
+        )
+
+    provider = _ScriptedGoalProvider(_handler)
+    db, router, memory_engine, registry = _make_db_and_router(tmp_path, provider)
+    router.providers["gemini"] = _ScriptedGoalProvider(_handler, name="gemini")
+    manager = GoalManager(
+        router=router,
+        tool_registry=registry,
+        memory_engine=memory_engine,
+        database=db,
+        watchdog_interval_s=0.1,
+    )
+    toolkit = GoalToolkit(manager)
+    toolkit.register_all(registry)
+
+    res = await toolkit.start_goals(
+        StartGoalsArgs(
+            goals=[
+                StartGoalArgs(goal="Chantier A", notify_on_finish=False),
+                StartGoalArgs(goal="Chantier B", notify_on_finish=False),
+                StartGoalArgs(goal="Chantier C", notify_on_finish=False),
+            ]
+        )
+    )
+    assert res["ok"] is True
+    assert res["count"] == 3
+    goal_ids = [g["goal_id"] for g in res["goals"]]
+    assert len(set(goal_ids)) == 3
+
+    for _ in range(40):
+        if len(manager._orchestrators) == 3:
+            break
+        await asyncio.sleep(0.02)
+    assert len(manager._orchestrators) == 3
+    assert len(manager._bg_tasks) == 3
+
+    release.set()
+    for _ in range(80):
+        if not manager._bg_tasks and all(
+            (manager.get_goal(gid) and manager.get_goal(gid).status == "completed")  # type: ignore[union-attr]
+            for gid in goal_ids
+        ):
+            break
+        await asyncio.sleep(0.03)
+
+    for gid in goal_ids:
+        cur = manager.get_goal(gid)
+        assert cur is not None
+        assert cur.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_gemini_never_ends_with_model_turn() -> None:
+    """GeminiProvider.complete garantit que contents ne se termine jamais par un tour 'model'."""
+    from types import SimpleNamespace
+    from jarvis_core.llm.gemini import GeminiProvider
+
+    captured_contents: list[list[dict[str, Any]]] = []
+
+    class _FakeModels:
+        def generate_content(self, *, model: str, contents: list[dict[str, Any]], config: Any) -> Any:
+            captured_contents.append(contents)
+            return SimpleNamespace(
+                candidates=[
+                    SimpleNamespace(
+                        content=SimpleNamespace(parts=[SimpleNamespace(text="OK")])
+                    )
+                ],
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=5, candidates_token_count=2, cached_content_token_count=0
+                ),
+            )
+
+    provider = GeminiProvider(api_key="test-key")
+    provider._client = SimpleNamespace(models=_FakeModels())  # type: ignore[assignment]
+
+    # Cas 1 : messages se termine par ASSISTANT (texte)
+    await provider.complete(
+        model="gemini-4-hydrogen",
+        messages=[
+            Message(role=Role.USER, content="Salut"),
+            Message(role=Role.ASSISTANT, content="Dernier tour modèle"),
+        ],
+    )
+    assert captured_contents[-1][-1]["role"] == "user"
+
+    # Cas 2 : messages se termine par ASSISTANT avec tool_call sans tool_result
+    await provider.complete(
+        model="gemini-4-hydrogen",
+        messages=[
+            Message(role=Role.USER, content="Fais un truc"),
+            Message(
+                role=Role.ASSISTANT,
+                content="",
+                tool_calls=[ToolCall(id="tc1", name="plan_goal", arguments={})],
+            ),
+        ],
+    )
+    last_turn = captured_contents[-1][-1]
+    assert last_turn["role"] == "user"
+    assert any("function_response" in p for p in last_turn["parts"])
+
+    # Cas 3 : tout function_call sans thought_signature en cache recoit le sentinel officiel
+    model_turn = captured_contents[-1][-2]
+    assert model_turn["role"] == "model"
+    assert model_turn["parts"][0]["thought_signature"] == b"skip_thought_signature_validator"
+
+    # Cas 4 : une signature en cache est conservee telle quelle
+    provider._thought_signatures["tc2"] = b"real-sig-bytes"
+    await provider.complete(
+        model="gemini-4-hydrogen",
+        messages=[
+            Message(role=Role.USER, content="Encore"),
+            Message(
+                role=Role.ASSISTANT,
+                content="",
+                tool_calls=[ToolCall(id="tc2", name="delegate_subagents", arguments={"tasks": ["a", "b"]})],
+            ),
+        ],
+    )
+    assert captured_contents[-1][-2]["parts"][0]["thought_signature"] == b"real-sig-bytes"
+
+
+@pytest.mark.asyncio
+async def test_goal_manager_auto_restart_and_recovery_escalation(tmp_path: Path) -> None:
+    """GoalManager relance automatiquement un orchestrateur en échec puis escalade à l'agent principal."""
+    from jarvis_core.attention.engine import AttentionDecision
+    from jarvis_shared.models import NotificationRecord
+
+    catalog = ModelSelectionCatalog(
+        allowed_override=["gemini-4-argon", "gemini-4-carbon"]
+    )
+
+    attempts = 0
+
+    async def _flaky_then_ok(
+        model: str, messages: list[Message], tools: list[dict[str, Any]] | None
+    ) -> tuple[Message, Usage]:
+        nonlocal attempts
+        sys_txt = messages[0].content if messages else ""
+        if "RÔLE SPÉCIAL : HOCS" in sys_txt or tools is None:
+            return (
+                Message(
+                    role=Role.ASSISTANT,
+                    content='{"verdict": "PASS", "missing_or_broken": [], "clean_message": "OK"}',
+                ),
+                Usage(model=model, provider="gemini", tokens_in=5, tokens_out=5, cost_usd=0.0001),
+            )
+        if "SOUS-AGENT AUTONOME" in sys_txt:
+            return (
+                Message(role=Role.ASSISTANT, content="Sous-tâche terminée."),
+                Usage(model=model, provider="openrouter", tokens_in=5, tokens_out=5, cost_usd=0.0001),
+            )
+        attempts += 1
+        if attempts <= 2:
+            raise RuntimeError("Erreur transitoire orchestrateur")
+        if attempts == 3:
+            return (
+                Message(
+                    role=Role.ASSISTANT,
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id="p1",
+                            name="plan_goal",
+                            arguments={
+                                "title": "Plan test",
+                                "success_criteria": ["Terminer"],
+                                "auto_spawn": True,
+                                "subtasks": [
+                                    {
+                                        "id": "s1",
+                                        "title": "Etape 1",
+                                        "instructions": "Executer",
+                                        "role_profile": "coder",
+                                    }
+                                ],
+                            },
+                        )
+                    ],
+                ),
+                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+            )
+        last_trs = next(
+            (m.tool_results for m in reversed(messages) if getattr(m, "tool_results", None)),
+            [],
+        )
+        last_out = last_trs[-1].output if last_trs else None
+        if isinstance(last_out, dict) and (
+            last_out.get("active_runs") or last_out.get("spawned_runs")
+        ):
+            return (
+                Message(
+                    role=Role.ASSISTANT,
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id="w1",
+                            name="await_subagent_events",
+                            arguments={"timeout_s": 5.0},
+                        )
+                    ],
+                ),
+                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+            )
+        return (
+            Message(
+                role=Role.ASSISTANT,
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="complete_goal",
+                        arguments={"final_summary": "Récupéré après relances."},
+                    )
+                ],
+            ),
+            Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+        )
+
+    prov_ok = _ScriptedGoalProvider(_flaky_then_ok)
+    db, router_ok, memory_engine, registry = _make_db_and_router(tmp_path, prov_ok)
+    router_ok.providers["gemini"] = _ScriptedGoalProvider(_flaky_then_ok, name="gemini")
+    alert_q: asyncio.Queue[tuple[NotificationRecord, AttentionDecision]] = asyncio.Queue(maxsize=10)
+    recovery_calls: list[str] = []
+
+    async def _recovery_noop(goal: GoalRecord, err: str) -> bool:
+        recovery_calls.append(goal.id)
+        return False
+
+    manager = GoalManager(
+        router=router_ok,
+        tool_registry=registry,
+        catalog=catalog,
+        memory_engine=memory_engine,
+        database=db,
+        alert_queue=alert_q,
+        watchdog_interval_s=0.05,
+        max_auto_restarts=3,
+        auto_restart_delay_s=0.0,
+        on_goal_failure_recovery=_recovery_noop,
+    )
+    rec = manager.start_goal("Tester relance automatique", notify_on_finish=True)
+    for _ in range(80):
+        if not manager._bg_tasks:
+            break
+        await asyncio.sleep(0.02)
+
+    final_ok = manager.get_goal(rec.id)
+    assert final_ok is not None
+    assert final_ok.status == "completed"
+    assert attempts >= 3
+    assert recovery_calls == []
+
+    # Cas 2 : échec persistant -> relances épuisées -> escalade agent principal -> notification erreur
+    async def _always_fail(
+        model: str, messages: list[Message], tools: list[dict[str, Any]] | None
+    ) -> tuple[Message, Usage]:
+        raise RuntimeError("Erreur persistante Gemini 400")
+
+    prov_fail = _ScriptedGoalProvider(_always_fail)
+    _, router_fail, _, _ = _make_db_and_router(tmp_path / "fail_case", prov_fail)
+    alert_q2: asyncio.Queue[tuple[NotificationRecord, AttentionDecision]] = asyncio.Queue(maxsize=10)
+    recovery_calls2: list[tuple[str, str]] = []
+
+    async def _recovery_fail(goal: GoalRecord, err: str) -> bool:
+        recovery_calls2.append((goal.id, err))
+        return False
+
+    manager2 = GoalManager(
+        router=router_fail,
+        tool_registry=registry,
+        catalog=catalog,
+        memory_engine=memory_engine,
+        database=db,
+        alert_queue=alert_q2,
+        watchdog_interval_s=0.05,
+        max_auto_restarts=2,
+        auto_restart_delay_s=0.0,
+        on_goal_failure_recovery=_recovery_fail,
+    )
+    rec2 = manager2.start_goal("Objectif impossible", notify_on_finish=True)
+    for _ in range(80):
+        if not manager2._bg_tasks:
+            break
+        await asyncio.sleep(0.02)
+
+    final2 = manager2.get_goal(rec2.id)
+    assert final2 is not None
+    assert final2.status == "failed"
+    assert len(recovery_calls2) == 1
+    assert "Erreur persistante Gemini 400" in recovery_calls2[0][1]
+    assert not alert_q2.empty()
+    notif, _ = alert_q2.get_nowait()
+    assert "Erreur persistante Gemini 400" in notif.message
+
+
+

@@ -20,8 +20,12 @@ export const STATE_LABELS: Record<SphereState, string> = {
 export function spherePillLabel(
   sphereState: SphereState,
   voiceMode: string,
-  activity: ActivitySnapshot | null
+  activity: ActivitySnapshot | null,
+  hasActiveSubagent = false
 ): string {
+  if (hasActiveSubagent && (sphereState === "idle" || sphereState === "thinking")) {
+    return "Sous-agent actif";
+  }
   if (sphereState === "idle" && activity?.working) return "Travaille";
   if (sphereState === "idle" && voiceMode === "standby") return "Attente « Jarvis »";
   return STATE_LABELS[sphereState] ?? sphereState;

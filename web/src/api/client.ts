@@ -53,13 +53,102 @@ export interface DoctorCheck {
   detail: string;
 }
 
+export interface UsageProviderSummary {
+  id: string;
+  label: string;
+  tokens: number;
+  pct: number;
+  models_count: number;
+  cost_usd: number;
+  calls: number;
+}
+
+export interface UsageDailyBreakdownItem {
+  date: string;
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  cost_usd: number;
+  calls: number;
+}
+
+export interface UsageModelBreakdownItem {
+  model: string;
+  provider: string;
+  provider_label: string;
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  cost_usd: number;
+  calls: number;
+  pct: number;
+}
+
+export interface UsageHeatmapCell {
+  date: string;
+  tokens: number;
+  calls: number;
+  level: 0 | 1 | 2 | 3 | 4;
+}
+
+export interface UsageSummaryResponse {
+  period: "day" | "week" | "month" | "total" | "custom";
+  start_date: string;
+  end_date: string;
+  active_provider: string;
+  summary_cards: {
+    tokens_7d: number;
+    tokens_30d: number;
+    avg_daily_tokens: number;
+    total_calls: number;
+    started_at: string;
+    active_days: number;
+  };
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  total_cost_usd: number;
+  total_calls: number;
+  all_providers_models_count: number;
+  providers: UsageProviderSummary[];
+  top_models: UsageModelBreakdownItem[];
+  daily_breakdown: UsageDailyBreakdownItem[];
+  model_breakdown: UsageModelBreakdownItem[];
+  heatmap: UsageHeatmapCell[];
+}
+
 export interface DoctorReport {
   status: "ok" | "warn" | "fail";
   report: string;
   checks: DoctorCheck[];
 }
 
+export interface SubagentCatalogModel {
+  id: string;
+  provider: string;
+  tier: string;
+  enabled: boolean;
+  priority: number;
+  available: boolean;
+  supports_vision: boolean;
+  strengths: string;
+  best_for: string[];
+  domain_scores: Record<string, number>;
+  in_cost_per_m: number;
+  out_cost_per_m: number;
+}
+
+export interface SubagentModelsResponse {
+  models: SubagentCatalogModel[];
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  if (!path.startsWith("/") || path.startsWith("//")) {
+    throw new Error("Chemin API invalide.");
+  }
   const token = getAuthToken();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -92,6 +181,53 @@ export interface ActivitySnapshot {
   label: string;
 }
 
+export interface ContextSection {
+  id: string;
+  label: string;
+  tokens: number;
+  chars: number;
+  items: number;
+}
+
+export interface ContextBreakdown {
+  model: string;
+  thinking_mode: string;
+  context_window: number;
+  total_tokens: number;
+  usage_pct: number;
+  history_count: number;
+  history_budget: number;
+  last_prompt_tokens: number;
+  sections: ContextSection[];
+}
+
+export interface CompactContextResult {
+  ok: boolean;
+  messages_before: number;
+  messages_after: number;
+  tokens_before: number;
+  tokens_after: number;
+  tokens_saved: number;
+  summary: string;
+}
+
+export interface ModelProviderStatus {
+  id: string;
+  label: string;
+  configured: boolean;
+  exhausted: boolean;
+  available: boolean;
+  credits_remaining_usd: number | null;
+  models_count: number;
+  detail: string;
+}
+
+export interface ModelProvidersResponse {
+  refreshed_at?: string;
+  cleared_exhausted?: string[];
+  providers: ModelProviderStatus[];
+}
+
 export const apiClient = {
   getHealth: () => requestJson<{ status: string; service: string; version?: string }>("/api/health"),
   getActivity: () => requestJson<ActivitySnapshot>("/api/activity"),
@@ -110,7 +246,12 @@ export const apiClient = {
     ),
   getMessages: () => requestJson<ChatMessage[]>("/api/messages"),
   clearMessages: () =>
-    requestJson<{ cleared: number }>("/api/messages/clear", {
+    requestJson<{ cleared: number; context_cleared?: number }>("/api/messages/clear", {
+      method: "POST",
+    }),
+  getContextBreakdown: () => requestJson<ContextBreakdown>("/api/context"),
+  compactContext: () =>
+    requestJson<CompactContextResult>("/api/messages/compact", {
       method: "POST",
     }),
   getActiveVisualArtifact: () =>
@@ -170,6 +311,22 @@ export const apiClient = {
       throw new HttpError(`Erreur camera HTTP ${resp.status}`, resp.status);
     }
     return await resp.blob();
+  },
+  openCameraStream: async (signal?: AbortSignal): Promise<Response> => {
+    const token = getAuthToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const resp = await fetch(`${API_BASE}/api/sensors/camera/stream`, {
+      headers,
+      cache: "no-store",
+      ...(signal ? { signal } : {}),
+    });
+    if (!resp.ok) {
+      throw new HttpError(`Erreur flux camera HTTP ${resp.status}`, resp.status);
+    }
+    return resp;
   },
   getVoiceProfiles: () => requestJson<VoiceProfilesConfig>("/api/voice/profiles"),
   getTtsSettings: () => requestJson<TtsSettings>("/api/voice/settings"),
@@ -256,13 +413,41 @@ export const apiClient = {
     role: string,
     model: string,
     fallback?: string[],
-    thinking_mode?: ThinkingMode
+    thinking_mode?: ThinkingMode,
+    provider?: string
   ) =>
     requestJson<RoleModelConfig>("/api/models/role", {
       method: "PUT",
-      body: JSON.stringify({ role, model, fallback, thinking_mode }),
+      body: JSON.stringify({ role, model, fallback, thinking_mode, provider }),
+    }),
+  getSubagentModels: () => requestJson<SubagentModelsResponse>("/api/models/subagents"),
+  updateSubagentModels: (models: string[]) =>
+    requestJson<SubagentModelsResponse>("/api/models/subagents", {
+      method: "PUT",
+      body: JSON.stringify({ models }),
+    }),
+  resetSubagentModels: () =>
+    requestJson<SubagentModelsResponse>("/api/models/subagents", {
+      method: "DELETE",
+    }),
+  getModelProviders: () => requestJson<ModelProvidersResponse>("/api/models/providers"),
+  refreshModelProviders: () =>
+    requestJson<ModelProvidersResponse>("/api/models/providers/refresh", {
+      method: "POST",
     }),
   getDailyUsage: () => requestJson<DailyUsageItem[]>("/api/usage/daily"),
+  getUsageSummary: (params: {
+    period: "day" | "week" | "month" | "total" | "custom";
+    startDate?: string;
+    endDate?: string;
+    provider?: string;
+  }) => {
+    const qs = new URLSearchParams({ period: params.period });
+    if (params.startDate) qs.set("start_date", params.startDate);
+    if (params.endDate) qs.set("end_date", params.endDate);
+    if (params.provider && params.provider !== "all") qs.set("provider", params.provider);
+    return requestJson<UsageSummaryResponse>(`/api/usage/summary?${qs.toString()}`);
+  },
   getDailyBudget: () => requestJson<{ daily_budget_usd: number }>("/api/usage/budget"),
   updateDailyBudget: (daily_budget_usd: number) =>
     requestJson<{ daily_budget_usd: number }>("/api/usage/budget", {
@@ -426,6 +611,43 @@ export const apiClient = {
   cancelGoal: (goalId: string) =>
     requestJson<GoalRecord>(`/api/goals/${goalId}/cancel`, {
       method: "POST",
+    }),
+  getTradingStatus: () =>
+    requestJson<{
+      ok: boolean;
+      configured: boolean;
+      webhook_configured: boolean;
+      state_dir: string;
+      error?: string | null;
+      state?: Record<string, unknown> | null;
+      latest_cycle?: Record<string, unknown> | null;
+      latest_active_cycle?: Record<string, unknown> | null;
+    }>("/api/trading/status"),
+  getHeartbeatStatus: () =>
+    requestJson<{
+      ok: boolean;
+      default_env: "prod" | "local";
+      watch_enabled: boolean;
+      repo_path: string;
+      domains: Array<"ops" | "business" | "engineering" | "growth_support" | "full_audit">;
+      environments: {
+        prod: { configured: boolean; has_web: boolean; has_supabase: boolean; url: string | null };
+        local: { configured: boolean; has_web: boolean; has_supabase: boolean; url: string | null };
+      };
+    }>("/api/heartbeat/status"),
+  launchHeartbeatOrchestrator: (payload: {
+    mission: string;
+    domain: "ops" | "business" | "engineering" | "growth_support" | "full_audit";
+    env?: "prod" | "local";
+    max_cost_usd?: number;
+  }) =>
+    requestJson<GoalRecord>("/api/heartbeat/orchestrate", {
+      method: "POST",
+      body: JSON.stringify({
+        max_cost_usd: 1.5,
+        notify_on_finish: true,
+        ...payload,
+      }),
     }),
   triggerEmergencyStop: () =>
     requestJson<{ ok: boolean; emergency_stop: boolean; cancelled_tasks: string[] }>(

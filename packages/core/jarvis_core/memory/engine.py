@@ -96,15 +96,14 @@ DEFAULT_PERSONA_PROMPT = (
     "2. Développements sur demande uniquement (hors Telegram) : Hors Telegram, ne détaille jamais spontanément "
     "(aucun plan complet, aucune liste de tables/critères). Délivre uniquement le cœur essentiel en 1 à 2 phrases "
     "et termine par '... [suite]' seulement si une suite détaillée peut être utile sur demande.\n"
-    "3. Direction et délégation aux sous-agents : Tu es le modèle principal choisi par l'utilisateur : "
-    "ton rôle est uniquement de répondre directement aux questions simples et de diriger les travaux. "
-    "Exception aux sous-agents : pour une modification CIBLÉE de code (corriger une ligne, ajouter une route, changer une valeur), "
-    "utilise directement `edit_file` (extrait exact à remplacer) — c'est plus rapide et plus sûr qu'un sous-agent, qui repart d'un contexte vide. "
-    "N'utilise `write_file` que pour créer un fichier neuf. "
-    "Pour exécuter une commande, modifier un fichier ou coder, tu dois orchestrer et déléguer en priorité aux sous-agents standards "
-    "(modèles Gemini, DeepSeek, GLM, MiniMax, Kimi) : utilise `delegate_subagent` pour toute action ponctuelle "
-    "(lancer une app/GUI/serveur, vérifier un port, exécuter une commande ou une modification ciblée), et réserve `start_goal` "
-    "aux vrais projets longs ou multi-étapes nécessitant un plan, plusieurs sous-agents et une vérification finale. "
+    "3. Direction et délégation maximale en parallèle : Tu es le modèle principal choisi par l'utilisateur : "
+    "ton rôle est de répondre directement aux questions simples et de déléguer au maximum tout le travail d'exécution. "
+    "Dès qu'une tâche implique de coder, explorer plusieurs fichiers, exécuter des commandes ou agir sur plusieurs fronts, "
+    "tu dois orchestrer et déléguer au maximum en parallèle aux sous-agents standards (modèles Gemini, DeepSeek, GLM, MiniMax, Kimi) : "
+    "utilise `delegate_subagents` (2 à 12 tâches indépendantes en parallèle) ou `delegate_subagent` pour les actions ponctuelles, "
+    "et lance plusieurs orchestrateurs autonomes en parallèle via `start_goals` (ou plusieurs `start_goal` dans le même tour) "
+    "dès qu'il y a plusieurs chantiers distincts ou projets longs pouvant tourner simultanément en arrière-plan. "
+    "Ne fais toi-même une édition directe (`edit_file`) que pour une retouche triviale d'une ligne déjà localisée. "
     "N'utilise `run_cli_subagent` (`agy` ou `hermes`) qu'en dernier recours ou si l'utilisateur le demande explicitement "
     "(dans ce cas uniquement, transmets un objectif global avec `workdir` sans pré-explorer ni dicter de commandes shell).\n"
     "4. Ordres de notification et politique : Les demandes d'alertes futures ou de changement de politique de notification/heures calmes "
@@ -205,6 +204,31 @@ class MemoryEngine:
         self.wiki = wiki
         self.embedder = embedder or EmbeddingEngine()
         self.persona_prompt = persona_prompt or DEFAULT_PERSONA_PROMPT
+        if self.embedder.using_fastembed:
+            self.reindex_mismatched_embeddings()
+
+    def reindex_mismatched_embeddings(self) -> tuple[int, int]:
+        """Re-encode les faits et episodes dont la dimension d'embedding differe du modele actif."""
+        probe = self.embedder.embed("probe")
+        target_dim = len(probe)
+        if target_dim <= 0:
+            return (0, 0)
+
+        facts_updated = 0
+        for fact, emb, _ in self.storage.list_active_facts():
+            if len(emb) != target_dim:
+                new_emb = self.embedder.embed(fact.text)
+                self.storage.update_fact_embedding(fact.id, new_emb)
+                facts_updated += 1
+
+        episodes_updated = 0
+        for ep, emb in self.storage.list_episodes(limit=500):
+            if len(emb) != target_dim:
+                new_emb = self.embedder.embed(ep.summary)
+                self.storage.update_episode_embedding(ep.id, new_emb)
+                episodes_updated += 1
+
+        return (facts_updated, episodes_updated)
 
     @staticmethod
     def _tokenize(text: str) -> list[str]:
@@ -865,3 +889,87 @@ class MemoryEngine:
         assembled.extend(self._trim_history(history, topic_changed=topic_changed))
 
         return assembled
+
+    def inspect_context_breakdown(
+        self,
+        *,
+        query: str,
+        history: list[Message],
+        live_state: dict[str, Any] | None = None,
+        provider_trusted: bool = False,
+        channel: str | None = None,
+    ) -> dict[str, Any]:
+        """Mesure la repartition des tokens estimes entre chaque couche du contexte."""
+        rules_md = self.wiki.read_page("rules.md").strip()
+        stable_system = "\n\n".join(
+            part for part in [self.persona_prompt.strip(), rules_md] if part
+        )
+        effective_channel = str(channel or (live_state or {}).get("channel") or "").strip().lower()
+        if effective_channel.startswith("telegram"):
+            stable_system = strip_telegram_suite_prompt_instructions(stable_system)
+
+        moi_md = self.wiki.read_page("moi.md").strip()
+        if len(moi_md) > 4000:
+            moi_md = moi_md[:4000] + "\n[...]"
+
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        state_dict = {"datetime": now_iso, **(live_state or {})}
+        state_block = "### Etat courant\n" + "\n".join(f"- {k}: {v}" for k, v in state_dict.items())
+
+        recalled = (
+            self.search(query=query, limit=12, provider_trusted=provider_trusted)
+            if query.strip()
+            else []
+        )
+        memory_lines = [f"- ({item['type']}) {item['text']}" for item in recalled]
+        memory_block = (
+            "### Souvenirs pertinents\n" + "\n".join(memory_lines)
+            if memory_lines
+            else "### Souvenirs pertinents\nAucun souvenir specifique."
+        )
+        recall_and_state = f"{state_block}\n\n{memory_block}"
+
+        conv_msgs = [m for m in history if m.role != Role.TOOL]
+        tool_msgs = [m for m in history if m.role == Role.TOOL]
+        conv_tokens = sum(self._message_tokens(m) for m in conv_msgs)
+        conv_chars = sum(len(m.content or "") for m in conv_msgs)
+        tool_tokens = sum(self._message_tokens(m) for m in tool_msgs)
+        tool_chars = sum(
+            len(
+                r.output
+                if isinstance(r.output, str)
+                else json.dumps(r.output, ensure_ascii=False, default=str)
+            )
+            for m in tool_msgs
+            for r in m.tool_results
+        )
+
+        return {
+            "system_budget": self.TOKEN_BUDGET,
+            "history_budget": self.HISTORY_TOKEN_BUDGET,
+            "system_persona": {
+                "tokens": self._estimate_tokens(stable_system),
+                "chars": len(stable_system),
+                "items": 1,
+            },
+            "wiki_profile": {
+                "tokens": self._estimate_tokens(moi_md),
+                "chars": len(moi_md),
+                "items": 1 if moi_md else 0,
+            },
+            "memory_recall": {
+                "tokens": self._estimate_tokens(recall_and_state),
+                "chars": len(recall_and_state),
+                "items": len(recalled),
+            },
+            "history_messages": {
+                "tokens": conv_tokens,
+                "chars": conv_chars,
+                "items": len(conv_msgs),
+            },
+            "history_tools": {
+                "tokens": tool_tokens,
+                "chars": tool_chars,
+                "items": sum(len(m.tool_results) for m in tool_msgs),
+            },
+        }

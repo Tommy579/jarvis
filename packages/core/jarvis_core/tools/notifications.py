@@ -125,12 +125,15 @@ class NotificationToolkit:
     async def notify_me(self, args: NotifyMeArgs) -> dict[str, Any]:
         if not self.db:
             return {"ok": False, "error": "Base de données non disponible."}
+        channels = list(args.channels or [])
+        if not channels and "telegram" in (args.note or "").lower():
+            channels = ["telegram"]
         order = NotificationOrder(
             source_glob=args.source_glob,
             event_type_glob=args.event_type_glob,
             text_match=args.text_match,
             min_urgency=args.min_urgency,
-            channels_json=json.dumps(args.channels or []),
+            channels_json=json.dumps(channels),
             expires_at=args.expires_at,
             max_fires=args.max_fires,
             note=args.note
