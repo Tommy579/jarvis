@@ -315,3 +315,88 @@ async def test_persistent_mission_stops_on_emergency_stop_and_never_resumes_wait
     policy.emergency_stop = True
     with pytest.raises(RuntimeError):
         mgr.start_goal("Autre", mission_config=MissionConfig(persistent=True))
+
+
+@pytest.mark.asyncio
+async def test_persistent_mission_honors_user_pause_and_resumes_only_manually(
+    tmp_path: Path,
+) -> None:
+    router = _PersistentRouter(
+        [
+            [
+                ToolCall(
+                    id="t1",
+                    name="plan_goal",
+                    arguments={
+                        "title": "Offre",
+                        "success_criteria": ["1 EUR"],
+                        "subtasks": [
+                            {
+                                "id": "s1",
+                                "title": "Step 1",
+                                "instructions": "Faire",
+                                "role_profile": "general",
+                            }
+                        ],
+                    },
+                )
+            ],
+            [
+                ToolCall(
+                    id="t2",
+                    name="request_secret",
+                    arguments={"key": "iban", "category": "iban", "reason": "IBAN"},
+                )
+            ],
+        ]
+    )
+    mgr, _db, _rev = _make_manager(tmp_path, router)
+    goal = mgr.start_goal(
+        "Genere 1 EUR",
+        max_cost_usd=5.0,
+        revenue_oracle=RevenueOracleConfig(target_eur=1.0, providers=["manual_ledger"]),
+        mission_config=MissionConfig(persistent=True, stop_loss_usd=10.0),
+    )
+
+    # Pause utilisateur pendant l'execution -> doit rester en paused (jamais relance auto)
+    paused = mgr.pause_goal(goal.id)
+    assert paused is not None
+    assert paused.mission_config is not None
+    assert paused.mission_config.user_paused is True
+    await asyncio.wait_for(mgr._bg_tasks[goal.id], timeout=5.0)
+    after_pause = mgr.get_goal(goal.id)
+    assert after_pause is not None
+    assert after_pause.status == "paused"
+    assert after_pause.mission_config is not None
+    assert after_pause.mission_config.user_paused is True
+
+    # Reprise manuelle -> user_paused repasse a False et l'execution reprend
+    resumed = mgr.resume_goal(goal.id)
+    assert resumed is not None
+    assert resumed.mission_config is not None
+    assert resumed.mission_config.user_paused is False
+    await asyncio.wait_for(mgr._bg_tasks[goal.id], timeout=5.0)
+    assert mgr.get_goal(goal.id).status == "waiting_user"  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio
+async def test_tick_sleeping_goals_abandons_expired_max_wall_days(tmp_path: Path) -> None:
+    router = _PersistentRouter([])
+    mgr, _db, _rev = _make_manager(tmp_path, router)
+    goal = mgr.start_goal(
+        "Genere 1 EUR",
+        revenue_oracle=RevenueOracleConfig(target_eur=1.0, providers=["manual_ledger"]),
+        mission_config=MissionConfig(persistent=True, stop_loss_usd=10.0, max_wall_days=2),
+    )
+    mgr.cancel_goal(goal.id)
+    goal.status = "sleeping"
+    goal.wake_at = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    goal.created_at = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+    mgr._persist_goal(goal)
+
+    woken = await mgr.tick_sleeping_goals()
+    assert woken == []
+    final = mgr.get_goal(goal.id)
+    assert final is not None
+    assert final.status == "abandoned"
+    assert "2 jours" in final.final_summary

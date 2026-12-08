@@ -10,6 +10,7 @@ from jarvis_shared.rest_models import (
     GoalCreate,
     MissionConfig,
     RevenueOracleConfig,
+    RevenueProviderLiteral,
 )
 
 DEFAULT_EARN_AUTO_APPROVE_TOOLS: tuple[str, ...] = (
@@ -18,7 +19,61 @@ DEFAULT_EARN_AUTO_APPROVE_TOOLS: tuple[str, ...] = (
 )
 DEFAULT_EARN_SHELL_TOOLS: tuple[str, ...] = ("write_file", "run_command")
 DEFAULT_EARN_UNBLOCK_DOMAINS: tuple[str, ...] = ("stripe.com", "polar.sh")
-LIVE_REVENUE_PROVIDERS: tuple[Literal["stripe", "polar"], ...] = ("stripe", "polar")
+LIVE_REVENUE_PROVIDERS: tuple[RevenueProviderLiteral, ...] = ("stripe", "polar")
+
+
+class EarnPreflightError(ValueError):
+    """Erreur levee au lancement d'une mission earn quand aucun oracle financier live ne repond."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        missing_keys: list[str] | None = None,
+        errors: list[str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.missing_keys = missing_keys or []
+        self.errors = errors or []
+
+
+async def preflight_earn(
+    revenue_oracle: Any,
+    *,
+    target_eur: float = 1.0,
+    providers: list[RevenueProviderLiteral] | None = None,
+) -> tuple[list[RevenueProviderLiteral], float]:
+    """Verifie qu'au moins un fournisseur financier live (Stripe ou Polar) repond avant de lancer."""
+    requested: list[RevenueProviderLiteral] = list(providers or LIVE_REVENUE_PROVIDERS)
+    if revenue_oracle is None:
+        return requested, 0.0
+
+    probe_cfg = RevenueOracleConfig(
+        target_eur=float(target_eur),
+        providers=requested,
+        baseline_eur=0.0,
+    )
+    res = await revenue_oracle.check(probe_cfg)
+    active: list[RevenueProviderLiteral] = [
+        p for p in requested if p in (res.sources or {})
+    ]
+    if not active:
+        missing: list[str] = []
+        errs = list(res.errors or [])
+        joined = " ".join(errs)
+        if "stripe" in requested and ("STRIPE_API_KEY" in joined or "stripe" not in res.sources):
+            missing.append("STRIPE_API_KEY")
+        if "polar" in requested and ("POLAR_ACCESS_TOKEN" in joined or "polar" not in res.sources):
+            missing.append("POLAR_ACCESS_TOKEN")
+        keys_str = ", ".join(missing) if missing else "STRIPE_API_KEY / POLAR_ACCESS_TOKEN"
+        raise EarnPreflightError(
+            f"Impossible de lancer la mission earn : aucun oracle live actif ({keys_str}). "
+            "Ajoutez au moins une cle via POST /api/vault/secrets (ou .env) avant de relancer. "
+            f"Details : {'; '.join(errs) if errs else 'aucune source disponible'}.",
+            missing_keys=missing,
+            errors=errs,
+        )
+    return active, float(res.total_eur)
 
 
 async def build_earn_mission(
@@ -57,17 +112,11 @@ async def build_earn_mission(
         for d in (unblock_domains if unblock_domains is not None else DEFAULT_EARN_UNBLOCK_DOMAINS)
         if d.strip()
     ]
-    providers: list[Literal["stripe", "polar", "manual_ledger"]] = list(LIVE_REVENUE_PROVIDERS)
-
-    baseline_eur = 0.0
-    if revenue_oracle is not None:
-        probe_cfg = RevenueOracleConfig(
-            target_eur=float(target_eur),
-            providers=providers,
-            baseline_eur=0.0,
-        )
-        res = await revenue_oracle.check(probe_cfg)
-        baseline_eur = float(res.total_eur)
+    providers, baseline_eur = await preflight_earn(
+        revenue_oracle,
+        target_eur=float(target_eur),
+        providers=list(LIVE_REVENUE_PROVIDERS),
+    )
 
     autonomy_scope = GoalAutonomyScope(
         unblock_domains=selected_domains,
@@ -78,6 +127,9 @@ async def build_earn_mission(
         target_eur=float(target_eur),
         providers=providers,
         baseline_eur=baseline_eur,
+        self_emails=list(self_emails or []),
+        self_card_fingerprints=list(self_card_fingerprints or []),
+        require_payout=bool(require_payout),
     )
     mission_cfg = MissionConfig(
         kind="earn",
@@ -87,9 +139,10 @@ async def build_earn_mission(
         lessons=[],
     )
     per_cycle_budget = min(2.0, float(stop_loss_usd)) if stop_loss_usd is not None else 2.0
+    providers_label = ", ".join(providers)
 
     goal_lines = [
-        f"Mission : générer au moins {target_eur:.2f} € de revenu réel vérifiable (solde de départ : {baseline_eur:.2f} €).",
+        f"Mission : générer au moins {target_eur:.2f} € de revenu réel vérifiable (providers actifs : {providers_label}).",
         "Règles impératives :",
         "1. Crée et déploie une offre légitime (micro-SaaS, produit numérique, script ou service réel) sans jamais contourner les CGU ni faire de spam.",
         "2. Dès qu'un mot de passe, un IBAN ou une vérification KYC est indispensable, appelle `request_secret` (ce qui met la mission en pause `waiting_user` avec `pending_secret_request`) puis utilise `{{vault:CLE}}` sans jamais manipuler de secret en clair.",

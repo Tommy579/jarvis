@@ -32,7 +32,7 @@ async def test_build_earn_mission_defaults_and_live_baseline() -> None:
             delta_eur=4.5,
             target_eur=cfg.target_eur,
             achieved=False,
-            sources={"stripe": 4.5},
+            sources={"stripe": 4.5, "polar": 0.0},
         )
 
     mock_oracle.check = _fake_check
@@ -106,8 +106,15 @@ def test_api_missions_earn_requires_auth_and_launches_goal(
             )
 
         mock_goal_mgr.start_goal = _fake_start_goal
+        mock_oracle = MagicMock()
+
+        async def _fake_oracle_check(cfg: Any, **kwargs: Any) -> RevenueCheckResult:
+            return RevenueCheckResult(ok=True, total_eur=0.0, sources={"stripe": 0.0, "polar": 0.0})
+
+        mock_oracle.check = _fake_oracle_check
         rt = app.state.core.ensure_runtime()
         rt.goal_manager = mock_goal_mgr
+        rt.revenue_oracle = mock_oracle
 
         resp = client.post(
             "/api/missions/earn",
@@ -178,3 +185,63 @@ def test_cli_mission_earn_posts_to_api(monkeypatch: pytest.MonkeyPatch, capsys: 
     assert called["kwargs"]["json"]["tools"] == ["write_file", "run_command"]
     out = capsys.readouterr().out
     assert "goal_cli_1" in out
+
+
+@pytest.mark.asyncio
+async def test_preflight_earn_zero_one_and_two_providers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jarvis_core.missions import EarnPreflightError
+
+    # 1. Aucun provider live ne repond -> EarnPreflightError avec cles manquantes
+    oracle_none = MagicMock()
+
+    async def _check_none(cfg: Any, **kwargs: Any) -> RevenueCheckResult:
+        return RevenueCheckResult(
+            ok=False,
+            total_eur=0.0,
+            sources={},
+            errors=["STRIPE_API_KEY absent du coffre-fort.", "POLAR_ACCESS_TOKEN absent du coffre-fort."],
+        )
+
+    oracle_none.check = _check_none
+    with pytest.raises(EarnPreflightError) as exc_info:
+        await build_earn_mission(revenue_oracle=oracle_none)
+    assert "STRIPE_API_KEY" in exc_info.value.missing_keys
+    assert "POLAR_ACCESS_TOKEN" in exc_info.value.missing_keys
+
+    # 2. Un seul provider repond (stripe uniquement) -> ne garde que stripe
+    oracle_one = MagicMock()
+
+    async def _check_one(cfg: Any, **kwargs: Any) -> RevenueCheckResult:
+        return RevenueCheckResult(
+            ok=True,
+            total_eur=2.0,
+            sources={"stripe": 2.0},
+            errors=["POLAR_ACCESS_TOKEN absent du coffre-fort."],
+        )
+
+    oracle_one.check = _check_one
+    req_one = await build_earn_mission(revenue_oracle=oracle_one)
+    assert req_one.revenue_oracle is not None
+    assert req_one.revenue_oracle.providers == ["stripe"]
+    assert "stripe" in req_one.goal
+
+    # 3. API HTTP 409 quand aucun provider live ne repond
+    monkeypatch.setenv("JARVIS_API_TOKEN", "preflight-tok")
+    state = JarvisCoreState(
+        data_dir=tmp_path / "data",
+        config_dir=Path("config"),
+        legacy_profile_path=tmp_path / "missing.json",
+    )
+    app = create_app(state)
+    with TestClient(app) as client:
+        rt = app.state.core.ensure_runtime()
+        rt.revenue_oracle = oracle_none
+        r = client.post(
+            "/api/missions/earn",
+            headers={"Authorization": "Bearer preflight-tok"},
+            json={},
+        )
+        assert r.status_code == 409
+        assert "STRIPE_API_KEY" in r.json()["detail"]

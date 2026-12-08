@@ -202,6 +202,8 @@ class JarvisRuntime:
     visual_artifact_toolkit: VisualArtifactToolkit | None = None
     secret_vault: SecretVault | None = None
     revenue_oracle: RevenueOracle | None = None
+    spending_provider: LedgerOnlyProvider | None = None
+    spending_toolkit: SpendingToolkit | None = None
     scheduler: Any = None
     action_token_secret: str = ""
     skills: list[Skill] = field(default_factory=list)
@@ -569,12 +571,50 @@ def build_runtime(
         revenue_oracle=revenue_oracle,
     )
     GoalToolkit(goal_manager).register_all(registry)
+    def _notify_pending_spend(entry: dict[str, Any]) -> None:
+        ref = str(entry.get("reference") or "")
+        amt = float(entry.get("amount_eur") or 0.0)
+        merch = str(entry.get("merchant") or "")
+        purp = str(entry.get("purpose") or "")
+        gid = str(entry.get("goal_id") or "")
+        msg = (
+            f"💳 Dépense en attente de paiement par Tom ({amt:.2f} EUR chez {merch})\n"
+            f"Objet : {purp}\nRéférence : {ref} | Objectif : {gid}"
+        )
+        tg = senders.get("telegram")
+        if tg is not None:
+            _schedule_send(tg, msg, int(UrgencyLevel.IMPORTANT))
+        notif = NotificationRecord(
+            channel="web",
+            urgency=UrgencyLevel.IMPORTANT,
+            message=msg,
+            reason="spending:pending",
+        )
+        dec = AttentionDecision(
+            urgency=UrgencyLevel.IMPORTANT,
+            channels=["web", "desktop"],
+            message=msg,
+            reason="spending:pending",
+            dedup_key=f"spend:{ref}",
+        )
+        if alert_queue.full():
+            try:
+                alert_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            alert_queue.put_nowait((notif, dec))
+        except asyncio.QueueFull:
+            pass
+
     spending_provider = LedgerOnlyProvider(database=db)
-    for spec in SpendingToolkit(
+    spending_toolkit = SpendingToolkit(
         spending_provider,
         autonomy_policy=autonomy_policy,
         on_spend_recorded=goal_manager.persist_goal_scope,
-    ).tool_specs():
+        on_pending_created=_notify_pending_spend,
+    )
+    for spec in spending_toolkit.tool_specs():
         registry.register(spec)
     heartbeat_orchestrator = HeartbeatOrchestrator(goal_manager=goal_manager)
     HeartbeatToolkit(orchestrator=heartbeat_orchestrator).register_all(registry)
@@ -652,6 +692,8 @@ def build_runtime(
         visual_artifact_toolkit=visual_artifact_toolkit,
         secret_vault=secret_vault,
         revenue_oracle=revenue_oracle,
+        spending_provider=spending_provider,
+        spending_toolkit=spending_toolkit,
         action_token_secret=action_token_secret,
         skills=loaded_skills,
         skills_dir=resolved_skills_dir,

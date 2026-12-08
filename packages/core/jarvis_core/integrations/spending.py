@@ -1,4 +1,4 @@
-"""Outil de depense plafonnee (spend_money) avec verrouillage atomique et registre persistant."""
+"""Outil de depense plafonnee (spend_money) avec verrouillage atomique et validation humaine."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Callable
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from jarvis_shared.models import RiskLevel, utc_now_iso
 from jarvis_shared.rest_models import GoalAutonomyScope
@@ -25,14 +25,15 @@ SPENDING_LEDGER_SETTING_KEY = "spending_ledger"
 
 class SpendRequestArgs(BaseModel):
     amount_eur: float = Field(gt=0.0, le=10000.0, description="Montant de la depense en EUR.")
-    merchant: str = Field(
-        min_length=1, max_length=200, description="Nom du marchand ou fournisseur."
-    )
+    merchant: str = Field(min_length=1, max_length=200, description="Nom du marchand ou fournisseur.")
     purpose: str = Field(min_length=1, max_length=500, description="Objet precis de la depense.")
 
 
 class PaymentResult(BaseModel):
     ok: bool = True
+    paid: bool = False
+    status: Literal["pending_human_payment", "confirmed", "rejected"] = "pending_human_payment"
+    message: str = ""
     amount_eur: float
     merchant: str
     purpose: str
@@ -54,7 +55,7 @@ class PaymentProvider(Protocol):
 
 
 class LedgerOnlyProvider:
-    """Fournisseur par defaut sans paiement reel : enregistre la depense en registre pour validation humaine."""
+    """Fournisseur par defaut sans paiement reel : enregistre la depense en statut pending pour Tom."""
 
     def __init__(self, database: Any = None) -> None:
         self.database = database
@@ -86,6 +87,36 @@ class LedgerOnlyProvider:
             return list(self._entries)
         return [e for e in self._entries if e.get("goal_id") == goal_id]
 
+    def get_entry(self, reference: str) -> dict[str, Any] | None:
+        for entry in self._entries:
+            if entry.get("reference") == reference:
+                return entry
+        return None
+
+    def confirm_entry(self, reference: str) -> dict[str, Any] | None:
+        entry = self.get_entry(reference)
+        if entry is None:
+            return None
+        if entry.get("status") == "rejected":
+            raise ValueError(f"La depense '{reference}' a deja ete rejetee.")
+        entry["status"] = "confirmed"
+        entry["confirmed_at"] = utc_now_iso()
+        self._save()
+        return dict(entry)
+
+    def reject_entry(self, reference: str) -> dict[str, Any] | None:
+        entry = self.get_entry(reference)
+        if entry is None:
+            return None
+        if entry.get("status") == "confirmed":
+            raise ValueError(f"La depense '{reference}' est deja confirmee.")
+        if entry.get("status") == "rejected":
+            raise ValueError(f"La depense '{reference}' est deja rejetee.")
+        entry["status"] = "rejected"
+        entry["rejected_at"] = utc_now_iso()
+        self._save()
+        return dict(entry)
+
     async def pay(
         self,
         amount_eur: float,
@@ -102,6 +133,7 @@ class LedgerOnlyProvider:
             "merchant": merchant.strip(),
             "purpose": purpose.strip(),
             "goal_id": goal_id,
+            "status": "pending",
             "requires_human_payment": True,
             "recorded_at": now,
         }
@@ -109,6 +141,12 @@ class LedgerOnlyProvider:
         self._save()
         return PaymentResult(
             ok=True,
+            paid=False,
+            status="pending_human_payment",
+            message=(
+                f"Depense de {entry['amount_eur']:.2f} EUR chez {entry['merchant']} reservee "
+                f"(ref {ref}), NON payee : en attente de paiement et confirmation par Tom."
+            ),
             amount_eur=entry["amount_eur"],
             merchant=entry["merchant"],
             purpose=entry["purpose"],
@@ -127,11 +165,14 @@ class SpendingToolkit:
         *,
         autonomy_policy: AutonomyPolicy | None = None,
         on_spend_recorded: Callable[[str | None, GoalAutonomyScope], Any] | None = None,
+        on_pending_created: Callable[[dict[str, Any]], Any] | None = None,
     ) -> None:
         self.provider = provider
         self.autonomy_policy = autonomy_policy
         self.on_spend_recorded = on_spend_recorded
+        self.on_pending_created = on_pending_created
         self._locks: dict[str, asyncio.Lock] = {}
+        self._notified_refs: set[str] = set()
 
     def _lock_for(self, key: str) -> asyncio.Lock:
         lock = self._locks.get(key)
@@ -144,6 +185,7 @@ class SpendingToolkit:
         if self.autonomy_policy is not None and self.autonomy_policy.emergency_stop:
             return {
                 "ok": False,
+                "paid": False,
                 "error": "Arret d'urgence actif : toute depense est bloquee.",
                 "blocked_by": "emergency_stop",
             }
@@ -152,6 +194,7 @@ class SpendingToolkit:
         if scope is None:
             return {
                 "ok": False,
+                "paid": False,
                 "error": "Aucun scope de depense actif pour cet objectif (spend_money refuse).",
                 "blocked_by": "missing_scope",
             }
@@ -163,6 +206,7 @@ class SpendingToolkit:
             if not ok:
                 return {
                     "ok": False,
+                    "paid": False,
                     "error": err or "Plafond de depense refuse.",
                     "spent_eur": scope.spent_eur,
                     "max_spend_eur": scope.max_spend_eur,
@@ -176,7 +220,7 @@ class SpendingToolkit:
                 )
             except Exception as exc:
                 scope.spent_eur = prev_spent
-                return {"ok": False, "error": f"Echec fournisseur de paiement : {exc}"}
+                return {"ok": False, "paid": False, "error": f"Echec fournisseur de paiement : {exc}"}
 
             if not res.ok:
                 scope.spent_eur = prev_spent
@@ -185,19 +229,67 @@ class SpendingToolkit:
             if self.on_spend_recorded is not None:
                 self.on_spend_recorded(goal_id, scope)
 
+            if (
+                res.status == "pending_human_payment"
+                and self.on_pending_created is not None
+                and res.reference not in self._notified_refs
+            ):
+                self._notified_refs.add(res.reference)
+                try:
+                    self.on_pending_created(
+                        {
+                            "reference": res.reference,
+                            "amount_eur": res.amount_eur,
+                            "merchant": res.merchant,
+                            "purpose": res.purpose,
+                            "goal_id": goal_id,
+                        }
+                    )
+                except Exception:
+                    pass
+
             return {
                 **res.model_dump(),
                 "spent_eur": scope.spent_eur,
                 "max_spend_eur": scope.max_spend_eur,
             }
 
+    async def reject_spend(
+        self, reference: str, *, goal_manager: Any = None
+    ) -> dict[str, Any] | None:
+        """Rejette une depense en attente et restitue atomiquement son montant au plafond du goal."""
+        if not isinstance(self.provider, LedgerOnlyProvider):
+            return None
+        entry = self.provider.get_entry(reference)
+        if entry is None:
+            return None
+        goal_id = entry.get("goal_id")
+        lock_key = str(goal_id) if goal_id else f"ref:{reference}"
+        async with self._lock_for(lock_key):
+            rejected = self.provider.reject_entry(reference)
+            if rejected is None:
+                return None
+            if goal_manager is not None and goal_id:
+                goal = goal_manager.get_goal(str(goal_id))
+                if goal is not None and goal.autonomy_scope is not None:
+                    goal.autonomy_scope.spent_eur = max(
+                        0.0,
+                        round(
+                            goal.autonomy_scope.spent_eur - float(rejected.get("amount_eur") or 0.0),
+                            4,
+                        ),
+                    )
+                    goal_manager._persist_goal(goal)
+            return rejected
+
     def tool_specs(self) -> list[ToolSpec]:
         return [
             ToolSpec(
                 name="spend_money",
                 description=(
-                    "Enregistre ou execute une depense en EUR strictement bornee par le plafond "
-                    "max_spend_eur de la mission (aucune donnee de carte visible par le LLM)."
+                    "Reserve une depense en EUR strictement bornee par le plafond max_spend_eur de la mission "
+                    "(sans carte visible par le LLM ; en mode registre, la depense reste NON payee jusqu'a "
+                    "validation humaine par Tom)."
                 ),
                 risk=RiskLevel.SENSITIVE,
                 args_model=SpendRequestArgs,

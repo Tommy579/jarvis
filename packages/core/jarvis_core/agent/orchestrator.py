@@ -1893,6 +1893,7 @@ class GoalManager:
                 if (
                     mc is not None
                     and mc.persistent
+                    and not mc.user_paused
                     and not oracle_done
                     and final_goal.status in ("paused_budget", "paused")
                 ):
@@ -1900,44 +1901,9 @@ class GoalManager:
                         await self._notify_goal_status(final_goal)
                         return
 
-                    stop_loss_hit = mc.stop_loss_usd is not None and final_goal.cost_usd >= float(
-                        mc.stop_loss_usd
-                    )
-                    wall_expired = False
-                    if mc.max_wall_days is not None:
-                        try:
-                            created_dt = datetime.fromisoformat(final_goal.created_at)
-                            if (datetime.now(timezone.utc) - created_dt) >= timedelta(
-                                days=int(mc.max_wall_days)
-                            ):
-                                wall_expired = True
-                        except Exception:
-                            wall_expired = False
-
-                    if stop_loss_hit or wall_expired:
-                        reason_label = (
-                            f"Stop-loss atteint (${final_goal.cost_usd:.4f} / ${mc.stop_loss_usd:.2f})"
-                            if stop_loss_hit
-                            else f"Échéance maximale atteinte ({mc.max_wall_days} jours)"
-                        )
-                        spent_eur = (
-                            final_goal.autonomy_scope.spent_eur
-                            if final_goal.autonomy_scope is not None
-                            else 0.0
-                        )
-                        lessons_summary = (
-                            "; ".join(mc.lessons[-5:]) if mc.lessons else "aucune leçon enregistrée"
-                        )
-                        final_goal.status = "abandoned"
-                        final_goal.current_phase = "Mission abandonnée"
-                        final_goal.finished_at = utc_now_iso()
-                        final_goal.final_summary = (
-                            f"{reason_label}. Coût LLM : ${final_goal.cost_usd:.4f} | "
-                            f"Dépenses : {spent_eur:.2f} EUR | Leçons : {lessons_summary}"
-                        )
-                        orch._record_event("error", final_goal.final_summary)
-                        self._persist_goal(final_goal)
-                        await self._notify_goal_status(final_goal)
+                    limit_reason = self._check_persistent_limits(final_goal)
+                    if limit_reason:
+                        await self._abandon_persistent_goal(final_goal, limit_reason, orch=orch)
                         return
 
                     if orch._hit_daily_budget:
@@ -1984,6 +1950,7 @@ class GoalManager:
                         resume_msg,
                         resume=True,
                         extra_budget_usd=extra_usd,
+                        _internal_auto_resume=True,
                     )
                     return
 
@@ -2057,6 +2024,43 @@ class GoalManager:
 
         self._bg_tasks[record.id] = asyncio.create_task(_runner(), name=f"jarvis-goal-{record.id}")
 
+    def _check_persistent_limits(self, goal: GoalRecord) -> str | None:
+        mc = goal.mission_config
+        if mc is None:
+            return None
+        if mc.stop_loss_usd is not None and goal.cost_usd >= float(mc.stop_loss_usd):
+            return f"Stop-loss atteint (${goal.cost_usd:.4f} / ${mc.stop_loss_usd:.2f})"
+        if mc.max_wall_days is not None:
+            try:
+                created_dt = datetime.fromisoformat(goal.created_at)
+                if (datetime.now(timezone.utc) - created_dt) >= timedelta(days=int(mc.max_wall_days)):
+                    return f"Échéance maximale atteinte ({mc.max_wall_days} jours)"
+            except Exception:
+                pass
+        return None
+
+    async def _abandon_persistent_goal(
+        self, goal: GoalRecord, reason_label: str, *, orch: GoalOrchestrator | None = None
+    ) -> None:
+        mc = goal.mission_config
+        spent_eur = goal.autonomy_scope.spent_eur if goal.autonomy_scope is not None else 0.0
+        lessons_summary = (
+            "; ".join(mc.lessons[-5:]) if mc and mc.lessons else "aucune leçon enregistrée"
+        )
+        goal.status = "abandoned"
+        goal.wake_at = None
+        goal.sleep_reason = None
+        goal.current_phase = "Mission abandonnée"
+        goal.finished_at = utc_now_iso()
+        goal.final_summary = (
+            f"{reason_label}. Coût LLM : ${goal.cost_usd:.4f} | "
+            f"Dépenses : {spent_eur:.2f} EUR | Leçons : {lessons_summary}"
+        )
+        if orch is not None:
+            orch._record_event("error", goal.final_summary)
+        self._persist_goal(goal)
+        await self._notify_goal_status(goal)
+
     def steer_goal(
         self,
         goal_id: str,
@@ -2064,6 +2068,7 @@ class GoalManager:
         *,
         resume: bool = True,
         extra_budget_usd: float | None = None,
+        _internal_auto_resume: bool = False,
     ) -> GoalRecord | None:
         record = self.get_goal(goal_id)
         if not record:
@@ -2072,6 +2077,8 @@ class GoalManager:
             record.max_cost_usd = max(
                 record.max_cost_usd, round(record.cost_usd + float(extra_budget_usd), 4)
             )
+        if not _internal_auto_resume and resume and record.mission_config is not None:
+            record.mission_config.user_paused = False
         orch = self._orchestrators.get(goal_id)
         task = self._bg_tasks.get(goal_id)
         if orch is not None and task is not None and not task.done():
@@ -2102,13 +2109,17 @@ class GoalManager:
         record = self.get_goal(goal_id)
         if not record:
             return None
+        if record.mission_config is None:
+            record.mission_config = MissionConfig(user_paused=True)
+        else:
+            record.mission_config.user_paused = True
         orch = self._orchestrators.get(goal_id)
         if orch is not None:
             orch.pause_event.set()
         if record.status in ("planning", "running", "verifying"):
             record.status = "paused"
             record.pause_reason = "Pause demandée par l'utilisateur."
-            self._persist_goal(record)
+        self._persist_goal(record)
         return record
 
     def resume_goal(
@@ -2131,6 +2142,8 @@ class GoalManager:
         task = self._bg_tasks.get(goal_id)
         if task is not None and not task.done():
             task.cancel()
+        if record.mission_config is not None:
+            record.mission_config.user_paused = False
         if record.status not in ("completed", "failed", "cancelled"):
             record.status = "cancelled"
             record.current_phase = "Annulé"
@@ -2207,6 +2220,11 @@ class GoalManager:
                 continue
             if goal.wake_at > now_iso:
                 continue
+            if goal.mission_config is not None and goal.mission_config.persistent:
+                limit_reason = self._check_persistent_limits(goal)
+                if limit_reason:
+                    await self._abandon_persistent_goal(goal, limit_reason)
+                    continue
             msg = "Échéance de veille atteinte. Vérifie l'état actuel et poursuis l'objectif."
             if goal.revenue_oracle is not None and self.revenue_oracle is not None:
                 rev_res = await self.revenue_oracle.check(goal.revenue_oracle, goal_id=gid)

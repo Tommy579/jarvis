@@ -141,8 +141,17 @@ def test_api_missions_earn_allow_shell_requires_sandbox_env(
             )
 
         mock_mgr.start_goal = _fake_start
+        mock_oracle = MagicMock()
+
+        async def _fake_check(cfg: Any, **kwargs: Any) -> Any:
+            from jarvis_core.integrations.revenue_oracle import RevenueCheckResult
+
+            return RevenueCheckResult(ok=True, total_eur=0.0, sources={"stripe": 0.0})
+
+        mock_oracle.check = _fake_check
         rt = app.state.core.ensure_runtime()
         rt.goal_manager = mock_mgr
+        rt.revenue_oracle = mock_oracle
 
         # Sans JARVIS_SANDBOXED=1 -> 409
         r_denied = client.post(

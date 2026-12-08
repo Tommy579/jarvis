@@ -156,7 +156,7 @@ from ..memory.import_legacy import import_legacy_profile
 from ..memory.schema import MemoryDatabase, utc_now_iso
 from ..memory.storage import MemoryStorage
 from ..memory.style_profile import StyleProfileStore
-from ..missions import build_earn_mission
+from ..missions import EarnPreflightError, build_earn_mission
 from ..notifications.policy import PolicyStore
 from ..onboarding.service import OnboardingService
 from ..resources import (
@@ -4969,7 +4969,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 revenue_oracle=goal_req.revenue_oracle,
                 mission_config=goal_req.mission_config,
             )
-        except (PermissionError, RuntimeError) as exc:
+        except (EarnPreflightError, PermissionError, RuntimeError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @application.get("/api/goals/{goal_id}", response_model=GoalRecord)
@@ -5101,6 +5101,38 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                         )
                         woken.append(g.id)
         return {"ok": True, "entry": entry, "woken_goals": woken}
+
+    @application.get("/api/spending")
+    def list_spending_endpoint(goal_id: str | None = None) -> list[dict[str, Any]]:
+        runtime = core_state.ensure_runtime()
+        assert runtime.spending_provider is not None
+        return runtime.spending_provider.list_entries(goal_id=goal_id)
+
+    @application.post("/api/spending/{reference}/confirm")
+    def confirm_spending_endpoint(reference: str) -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        assert runtime.spending_provider is not None
+        try:
+            entry = runtime.spending_provider.confirm_entry(reference)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Depense introuvable")
+        return {"ok": True, "entry": entry}
+
+    @application.post("/api/spending/{reference}/reject")
+    async def reject_spending_endpoint(reference: str) -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        assert runtime.spending_toolkit is not None
+        try:
+            entry = await runtime.spending_toolkit.reject_spend(
+                reference, goal_manager=runtime.goal_manager
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Depense introuvable")
+        return {"ok": True, "entry": entry}
 
     class HeartbeatOrchestrateRequest(BaseModel):
         mission: str = Field(min_length=1, max_length=4000)
