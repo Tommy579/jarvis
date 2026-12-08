@@ -13,8 +13,6 @@ from dotenv import load_dotenv
 from jarvis_core.resources import resolve_base_root, resolve_config_dir
 
 ROOT_DIR = resolve_base_root()
-if not os.environ.get("PYTEST_CURRENT_TEST"):
-    load_dotenv(ROOT_DIR / ".env", override=False)
 for p in (
     ROOT_DIR,
     ROOT_DIR / "packages" / "shared",
@@ -358,6 +356,8 @@ def main(argv: list[str] | None = None) -> int:
         prog="jarvis",
         description="JARVIS 2.0 CLI (chat, eval, orders, policy, notify, backup, doctor)",
     )
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        load_dotenv(ROOT_DIR / ".env", override=False)
     sub = parser.add_subparsers(dest="command", required=True)
 
     eval_p = sub.add_parser("eval", help="Lance le banc d'essai reproductible (jarvis eval)")

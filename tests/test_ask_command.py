@@ -182,14 +182,23 @@ def test_agent_loop_parses_slash_ask_from_prompt() -> None:
         )
     )
 
-    router_no_ask = LLMRouter({"openrouter": _ScriptedToolProvider("rm -rf /")})
+    from jarvis_core.llm.router import RoleRoute
+
+    or_role = {
+        "agent": RoleRoute(
+            role_name="agent",
+            model="deepseek/deepseek-v4.1-flash-1017",
+            provider="openrouter",
+        )
+    }
+    router_no_ask = LLMRouter({"openrouter": _ScriptedToolProvider("rm -rf /")}, roles=or_role)
     loop_no_ask = AgentLoop(router=router_no_ask, tool_registry=registry)
     res1 = asyncio.run(loop_no_ask.run_turn("supprime tout", fallback_models_override=[]))
     assert res1.error is None
     assert executed == ["rm -rf /"]
     assert requested == []
 
-    router_ask = LLMRouter({"openrouter": _ScriptedToolProvider("rm -rf /")})
+    router_ask = LLMRouter({"openrouter": _ScriptedToolProvider("rm -rf /")}, roles=or_role)
     loop_ask = AgentLoop(router=router_ask, tool_registry=registry)
     res2 = asyncio.run(loop_ask.run_turn("/ask supprime tout", fallback_models_override=[]))
     assert res2.error is None

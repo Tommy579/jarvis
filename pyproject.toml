@@ -37,7 +37,7 @@ jarvis-desktop = { workspace = true }
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-exclude = ["web/node_modules", "web/dist", ".venv"]
+exclude = ["web/node_modules", "web/dist", ".venv", "skills"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I"]
