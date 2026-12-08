@@ -281,6 +281,53 @@ def _run_backup_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_mission_earn_cmd(args: argparse.Namespace) -> int:
+    import httpx
+
+    api_url = str(args.api_url).rstrip("/")
+    token = os.environ.get("JARVIS_API_TOKEN", "").strip()
+    headers: dict[str, str] = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    tools: list[str] | None = None
+    if args.tools:
+        tools = [t.strip() for t in str(args.tools).split(",") if t.strip()]
+
+    payload = {
+        "max_spend_eur": float(args.max_spend_eur),
+        "stop_loss_usd": float(args.stop_loss_usd) if args.stop_loss_usd is not None else None,
+        "max_wall_days": int(args.max_wall_days) if args.max_wall_days is not None else None,
+        "target_eur": float(args.target_eur),
+        "tools": tools,
+    }
+    try:
+        resp = httpx.post(
+            f"{api_url}/api/missions/earn",
+            json=payload,
+            headers=headers,
+            timeout=20.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as exc:
+        print(f"Erreur lancement mission earn : {exc}")
+        return 1
+
+    scope = data.get("autonomy_scope") or {}
+    oracle = data.get("revenue_oracle") or {}
+    print(f"Mission earn lancee : {data.get('id')} ({data.get('status')})")
+    print(
+        f"  Cible : +{oracle.get('target_eur', 1.0):.2f} EUR "
+        f"(baseline : {oracle.get('baseline_eur', 0.0):.2f} EUR)"
+    )
+    print(
+        f"  Plafond depense : {scope.get('max_spend_eur', 0.0):.2f} EUR | "
+        f"Outils : {', '.join(scope.get('extra_auto_approve_tools') or [])}"
+    )
+    return 0
+
+
 def _run_doctor_cmd(args: argparse.Namespace) -> int:
     import json
 
@@ -378,6 +425,29 @@ def main(argv: list[str] | None = None) -> int:
     doctor_p = sub.add_parser("doctor", help="Diagnostic de l'environnement et des donnees")
     doctor_p.add_argument("--json", action="store_true", help="Sortie JSON")
 
+    # Missions autonomes (cote humain uniquement)
+    mission_p = sub.add_parser("mission", help="Lance des missions autonomes preconfigurees")
+    mission_sub = mission_p.add_subparsers(dest="mission_action", required=True)
+    earn_p = mission_sub.add_parser("earn", help="Lance la mission 'gagne 1 EUR'")
+    earn_p.add_argument("--max-spend-eur", type=float, default=0.0, help="Plafond de depense en EUR")
+    earn_p.add_argument(
+        "--stop-loss-usd", type=float, default=15.0, help="Stop-loss LLM cumulé en USD"
+    )
+    earn_p.add_argument(
+        "--max-wall-days", type=int, default=7, help="Duree maximale en jours calendaires"
+    )
+    earn_p.add_argument("--target-eur", type=float, default=1.0, help="Gain cible en EUR")
+    earn_p.add_argument(
+        "--tools",
+        default=None,
+        help="Liste d'outils auto-approuves separes par virgule",
+    )
+    earn_p.add_argument(
+        "--api-url",
+        default=os.environ.get("JARVIS_API_URL", "http://127.0.0.1:8765"),
+        help="URL de l'API jarvis-core",
+    )
+
     args = parser.parse_args(argv)
     if args.command == "eval":
         return asyncio.run(_run_eval_cmd(save=bool(args.save)))
@@ -393,6 +463,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_backup_cmd(args)
     if args.command == "doctor":
         return _run_doctor_cmd(args)
+    if args.command == "mission" and args.mission_action == "earn":
+        return _run_mission_earn_cmd(args)
     return 0
 
 

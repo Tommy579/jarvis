@@ -29,6 +29,7 @@ from jarvis_shared.rest_models import (
     GoalEventRecord,
     GoalRecord,
     MemoryExport,
+    MissionConfig,
     PendingSecretRequest,
     PersonRecord,
     RevenueOracleConfig,
@@ -383,6 +384,12 @@ MIGRATIONS: list[tuple[int, str]] = [
         ALTER TABLE goals ADD COLUMN autonomy_scope_json TEXT;
         ALTER TABLE goals ADD COLUMN revenue_oracle_json TEXT;
         ALTER TABLE goals ADD COLUMN pending_secret_request_json TEXT;
+        """,
+    ),
+    (
+        7,
+        """
+        ALTER TABLE goals ADD COLUMN mission_config_json TEXT;
         """,
     ),
 ]
@@ -1891,9 +1898,9 @@ class MemoryDatabase:
                     orchestrator_model, allowed_models_json, tokens_used, cost_usd, max_cost_usd,
                     progress_pct, current_phase, final_summary, pause_reason, notify_on_finish,
                     wake_at, sleep_reason, pivot_count, autonomy_scope_json,
-                    revenue_oracle_json, pending_secret_request_json,
+                    revenue_oracle_json, pending_secret_request_json, mission_config_json,
                     created_at, updated_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     status = excluded.status,
@@ -1915,6 +1922,7 @@ class MemoryDatabase:
                     autonomy_scope_json = excluded.autonomy_scope_json,
                     revenue_oracle_json = excluded.revenue_oracle_json,
                     pending_secret_request_json = excluded.pending_secret_request_json,
+                    mission_config_json = excluded.mission_config_json,
                     updated_at = excluded.updated_at,
                     finished_at = excluded.finished_at
                 """,
@@ -1945,6 +1953,7 @@ class MemoryDatabase:
                         if goal.pending_secret_request
                         else None
                     ),
+                    goal.mission_config.model_dump_json() if goal.mission_config else None,
                     goal.created_at,
                     goal.updated_at,
                     goal.finished_at,
@@ -2144,6 +2153,9 @@ class MemoryDatabase:
             if "pending_secret_request_json" in row_keys
             else None
         )
+        raw_mission = (
+            row["mission_config_json"] if "mission_config_json" in row_keys else None
+        )
         return GoalRecord(
             id=gid,
             title=str(row["title"]),
@@ -2168,6 +2180,9 @@ class MemoryDatabase:
             ),
             revenue_oracle=(
                 RevenueOracleConfig.model_validate_json(raw_oracle) if raw_oracle else None
+            ),
+            mission_config=(
+                MissionConfig.model_validate_json(raw_mission) if raw_mission else None
             ),
             pending_secret_request=(
                 PendingSecretRequest.model_validate_json(raw_sec_req) if raw_sec_req else None

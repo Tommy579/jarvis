@@ -24,6 +24,7 @@ from jarvis_shared.rest_models import (
     GoalEventRecord,
     GoalRecord,
     GoalSecretSubmitRequest,
+    MissionConfig,
     PendingSecretRequest,
     RevenueOracleConfig,
     SecretCategory,
@@ -1733,6 +1734,7 @@ class GoalManager:
         notify_on_finish: bool = True,
         autonomy_scope: GoalAutonomyScope | None = None,
         revenue_oracle: RevenueOracleConfig | None = None,
+        mission_config: MissionConfig | None = None,
     ) -> GoalRecord:
         if self.policy is not None and self.policy.emergency_stop:
             raise RuntimeError(
@@ -1763,6 +1765,7 @@ class GoalManager:
             current_phase="Initialisation de l'orchestrateur",
             autonomy_scope=autonomy_scope,
             revenue_oracle=revenue_oracle,
+            mission_config=mission_config,
             notify_on_finish=notify_on_finish,
             created_at=now,
             updated_at=now,

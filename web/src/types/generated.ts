@@ -49,7 +49,7 @@ export interface AlertAckEvent {
 export interface SettingsModelPayload {
   role: string;
   model: string;
-  provider?: string | null;
+  provider: string | null;
   thinking_mode: "auto" | "off" | "low" | "medium" | "high" | null;
 }
 
@@ -623,12 +623,98 @@ export interface MCPServerStatus {
   error: string | null;
 }
 
+export interface VaultSecretMetadata {
+  key: string;
+  category: "password" | "iban" | "totp" | "api_key" | "card" | "note";
+  label: string;
+  domain: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VaultSecretCreate {
+  key: string;
+  value: string;
+  category: "password" | "iban" | "totp" | "api_key" | "card" | "note";
+  label: string;
+  domain: string;
+}
+
+export interface PendingSecretRequest {
+  key: string;
+  category: "password" | "iban" | "totp" | "api_key" | "card" | "note";
+  reason: string;
+  domain: string;
+  requested_at: string;
+}
+
+export interface GoalSecretSubmitRequest {
+  key: string;
+  value: string;
+  category: "password" | "iban" | "totp" | "api_key" | "card" | "note";
+  label: string;
+  domain: string;
+  resume: boolean;
+}
+
+export interface GoalAutonomyScope {
+  extra_allowed_domains: string[];
+  unblock_domains: string[];
+  extra_auto_approve_tools: string[];
+  max_spend_eur: number;
+  spent_eur: number;
+}
+
+export interface RevenueOracleConfig {
+  target_eur: number;
+  currency: string;
+  providers: ("stripe" | "polar" | "manual_ledger")[];
+  baseline_eur: number;
+  last_observed_eur: number;
+  last_checked_at: string | null;
+  achieved: boolean;
+}
+
+export interface RevenueEventCreate {
+  amount_eur: number;
+  source: string;
+  reference: string;
+  goal_id: string | null;
+}
+
+export interface GoalWakeRequest {
+  reason: string;
+  event_payload: string;
+}
+
+export interface MissionConfig {
+  persistent: boolean;
+  stop_loss_usd: number | null;
+  max_wall_days: number | null;
+  lessons: string[];
+}
+
+export interface EarnMissionCreate {
+  max_spend_eur: number;
+  stop_loss_usd: number | null;
+  max_wall_days: number | null;
+  target_eur: number;
+  tools: string[] | null;
+  unblock_domains: string[] | null;
+  extra_instructions: string;
+  orchestrator_model: string | null;
+  notify_on_finish: boolean;
+}
+
 export interface GoalCreate {
   goal: string;
   max_cost_usd: number;
   orchestrator_model: string | null;
   allowed_models: string[] | null;
   notify_on_finish: boolean;
+  autonomy_scope: GoalAutonomyScope | null;
+  revenue_oracle: RevenueOracleConfig | null;
+  mission_config: MissionConfig | null;
 }
 
 export interface GoalSteerRequest {
@@ -681,7 +767,7 @@ export interface GoalEventRecord {
   id: string;
   goal_id: string;
   ts: string;
-  kind: "plan" | "spawn" | "watchdog" | "steer" | "switch_model" | "split" | "verify" | "pause" | "resume" | "complete" | "error";
+  kind: "plan" | "spawn" | "watchdog" | "steer" | "switch_model" | "split" | "verify" | "pause" | "resume" | "sleep" | "wake" | "pivot" | "revenue_check" | "secret_request" | "complete" | "error";
   subtask_id: string | null;
   run_id: string | null;
   message: string;
@@ -692,7 +778,7 @@ export interface GoalRecord {
   id: string;
   title: string;
   goal: string;
-  status: "planning" | "running" | "verifying" | "waiting_user" | "waiting_approval" | "paused" | "paused_budget" | "completed" | "failed" | "cancelled";
+  status: "planning" | "running" | "verifying" | "waiting_user" | "waiting_approval" | "sleeping" | "paused" | "paused_budget" | "completed" | "failed" | "abandoned" | "cancelled";
   success_criteria: string[];
   verified_criteria: string[];
   orchestrator_model: string;
@@ -704,6 +790,13 @@ export interface GoalRecord {
   current_phase: string;
   final_summary: string;
   pause_reason: string | null;
+  wake_at: string | null;
+  sleep_reason: string | null;
+  pivot_count: number;
+  autonomy_scope: GoalAutonomyScope | null;
+  revenue_oracle: RevenueOracleConfig | null;
+  mission_config: MissionConfig | null;
+  pending_secret_request: PendingSecretRequest | null;
   notify_on_finish: boolean;
   subtasks: SubtaskRecord[];
   events: GoalEventRecord[];

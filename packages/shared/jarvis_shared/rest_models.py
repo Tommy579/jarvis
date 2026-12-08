@@ -373,6 +373,7 @@ GoalStatus = Literal[
     "paused_budget",
     "completed",
     "failed",
+    "abandoned",
     "cancelled",
 ]
 SubtaskStatus = Literal[
@@ -473,6 +474,25 @@ class GoalWakeRequest(BaseModel):
     event_payload: str = ""
 
 
+class MissionConfig(BaseModel):
+    persistent: bool = False
+    stop_loss_usd: float | None = Field(default=None, gt=0.0, le=500.0)
+    max_wall_days: int | None = Field(default=None, ge=1, le=365)
+    lessons: list[str] = Field(default_factory=list)
+
+
+class EarnMissionCreate(BaseModel):
+    max_spend_eur: float = Field(default=0.0, ge=0.0, le=10000.0)
+    stop_loss_usd: float | None = Field(default=15.0, gt=0.0, le=500.0)
+    max_wall_days: int | None = Field(default=7, ge=1, le=365)
+    target_eur: float = Field(default=1.0, gt=0.0, le=100000.0)
+    tools: list[str] | None = None
+    unblock_domains: list[str] | None = None
+    extra_instructions: str = Field(default="", max_length=2000)
+    orchestrator_model: str | None = None
+    notify_on_finish: bool = True
+
+
 class GoalCreate(BaseModel):
     goal: str = Field(min_length=1, max_length=8000)
     max_cost_usd: float = Field(default=0.0, ge=0.0, le=100.0)
@@ -481,6 +501,7 @@ class GoalCreate(BaseModel):
     notify_on_finish: bool = True
     autonomy_scope: GoalAutonomyScope | None = None
     revenue_oracle: RevenueOracleConfig | None = None
+    mission_config: MissionConfig | None = None
 
 
 class GoalSteerRequest(BaseModel):
@@ -561,6 +582,7 @@ class GoalRecord(BaseModel):
     pivot_count: int = 0
     autonomy_scope: GoalAutonomyScope | None = None
     revenue_oracle: RevenueOracleConfig | None = None
+    mission_config: MissionConfig | None = None
     pending_secret_request: PendingSecretRequest | None = None
     notify_on_finish: bool = True
     subtasks: list[SubtaskRecord] = Field(default_factory=list)

@@ -53,6 +53,7 @@ from jarvis_shared.rest_models import (
     BlacklistConfig,
     ChatMessage,
     DailyUsageItem,
+    EarnMissionCreate,
     EvalScenarioResult,
     EvalSuiteResult,
     FactCreate,
@@ -100,6 +101,7 @@ class UpdateSubagentModelsRequest(BaseModel):
 from ..agent.heartbeat_orchestrator import HeartbeatDomain, HeartbeatOrchestrator
 from ..audio_ducking import SystemAudioDucker
 from ..autostart import get_autostart_status, set_autostart_enabled
+from ..missions import build_earn_mission
 from ..backup import (
     BackupError,
     backup_database,
@@ -4929,6 +4931,37 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 notify_on_finish=payload.notify_on_finish,
                 autonomy_scope=payload.autonomy_scope,
                 revenue_oracle=payload.revenue_oracle,
+                mission_config=payload.mission_config,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @application.post("/api/missions/earn", response_model=GoalRecord)
+    async def create_earn_mission_endpoint(payload: EarnMissionCreate) -> GoalRecord:
+        runtime = core_state.ensure_runtime()
+        assert runtime.goal_manager is not None
+        goal_req = await build_earn_mission(
+            revenue_oracle=runtime.revenue_oracle,
+            max_spend_eur=payload.max_spend_eur,
+            stop_loss_usd=payload.stop_loss_usd,
+            max_wall_days=payload.max_wall_days,
+            target_eur=payload.target_eur,
+            tools=payload.tools,
+            unblock_domains=payload.unblock_domains,
+            extra_instructions=payload.extra_instructions,
+            orchestrator_model=payload.orchestrator_model,
+            notify_on_finish=payload.notify_on_finish,
+        )
+        try:
+            return runtime.goal_manager.start_goal(
+                goal_text=goal_req.goal,
+                max_cost_usd=goal_req.max_cost_usd,
+                orchestrator_model=goal_req.orchestrator_model,
+                allowed_models=goal_req.allowed_models,
+                notify_on_finish=goal_req.notify_on_finish,
+                autonomy_scope=goal_req.autonomy_scope,
+                revenue_oracle=goal_req.revenue_oracle,
+                mission_config=goal_req.mission_config,
             )
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
