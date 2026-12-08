@@ -627,9 +627,7 @@ def build_runtime(
     try:
         loaded_skills = load_skills(resolved_skills_dir)
     except Exception as exc:
-        logger.warning(
-            "Impossible de charger les skills depuis %s : %s", resolved_skills_dir, exc
-        )
+        logger.warning("Impossible de charger les skills depuis %s : %s", resolved_skills_dir, exc)
         loaded_skills = []
 
     return JarvisRuntime(

@@ -8,7 +8,6 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
-
 from jarvis_core.agent.orchestrator import StartGoalArgs, StartGoalsArgs
 from jarvis_core.api.server import JarvisCoreState, create_app
 from jarvis_core.cli import main as cli_main
@@ -111,7 +110,11 @@ def test_api_missions_earn_requires_auth_and_launches_goal(
         resp = client.post(
             "/api/missions/earn",
             headers={"Authorization": "Bearer secret-earn-token"},
-            json={"max_spend_eur": 2.5, "stop_loss_usd": 12.0, "tools": ["write_file", "mail_send"]},
+            json={
+                "max_spend_eur": 2.5,
+                "stop_loss_usd": 12.0,
+                "tools": ["write_file", "mail_send"],
+            },
         )
         assert resp.status_code == 200
         body = resp.json()

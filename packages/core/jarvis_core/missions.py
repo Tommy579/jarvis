@@ -36,7 +36,9 @@ async def build_earn_mission(
 ) -> GoalCreate:
     """Construit un GoalCreate complet pour la mission autonome 'gagne 1 EUR'."""
     selected_tools = [
-        t.strip() for t in (tools if tools is not None else DEFAULT_EARN_AUTO_APPROVE_TOOLS) if t.strip()
+        t.strip()
+        for t in (tools if tools is not None else DEFAULT_EARN_AUTO_APPROVE_TOOLS)
+        if t.strip()
     ]
     selected_domains = [
         d.strip().lower()

@@ -1036,9 +1036,7 @@ class MemoryDatabase:
                 range_start = today - timedelta(days=6)
             try:
                 range_end = (
-                    datetime.strptime(end_date[:10], "%Y-%m-%d").date()
-                    if end_date
-                    else today
+                    datetime.strptime(end_date[:10], "%Y-%m-%d").date() if end_date else today
                 )
             except ValueError:
                 range_end = today
@@ -1229,15 +1227,11 @@ class MemoryDatabase:
         filtered_cost = round(sum(d["cost_usd"] for d in daily_list), 2)
         filtered_calls = sum(d["calls"] for d in daily_list)
 
-        models_list = sorted(
-            model_acc.values(), key=lambda x: x["total_tokens"], reverse=True
-        )
+        models_list = sorted(model_acc.values(), key=lambda x: x["total_tokens"], reverse=True)
         for m in models_list:
             m["cost_usd"] = round(m["cost_usd"], 4)
             m["pct"] = (
-                round((m["total_tokens"] / filtered_total) * 100, 1)
-                if filtered_total > 0
-                else 0.0
+                round((m["total_tokens"] / filtered_total) * 100, 1) if filtered_total > 0 else 0.0
             )
 
         # Grille heatmap sur les 16 dernières semaines (112 jours)
@@ -2153,9 +2147,7 @@ class MemoryDatabase:
             if "pending_secret_request_json" in row_keys
             else None
         )
-        raw_mission = (
-            row["mission_config_json"] if "mission_config_json" in row_keys else None
-        )
+        raw_mission = row["mission_config_json"] if "mission_config_json" in row_keys else None
         return GoalRecord(
             id=gid,
             title=str(row["title"]),

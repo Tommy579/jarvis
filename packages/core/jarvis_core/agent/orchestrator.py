@@ -134,7 +134,9 @@ class RequestUserInputArgs(BaseModel):
 
 
 class SleepGoalArgs(BaseModel):
-    minutes: int = Field(ge=1, le=10080, description="Duree de mise en veille en minutes (max 7 jours).")
+    minutes: int = Field(
+        ge=1, le=10080, description="Duree de mise en veille en minutes (max 7 jours)."
+    )
     reason: str = Field(min_length=1, max_length=1000)
     check_revenue_on_wake: bool = True
 
@@ -370,7 +372,9 @@ class GoalOrchestrator:
         active = self.supervisor.active_runs()
         if len(active) > 1:
             titles = [
-                sub.title[:28] if (sub := self._find_subtask(r.subtask_id)) is not None else r.subtask_id
+                sub.title[:28]
+                if (sub := self._find_subtask(r.subtask_id)) is not None
+                else r.subtask_id
                 for r in active[:3]
             ]
             suffix = ", ".join(titles)
@@ -384,9 +388,7 @@ class GoalOrchestrator:
             self.goal.current_phase = f"Sous-agent actif : {label}"
         elif self.goal.status == "running" and self.goal.subtasks:
             done = sum(1 for s in self.goal.subtasks if s.status in ("completed", "skipped"))
-            self.goal.current_phase = (
-                f"Coordination orchestrateur ({done}/{len(self.goal.subtasks)} sous-tâches terminées)"
-            )
+            self.goal.current_phase = f"Coordination orchestrateur ({done}/{len(self.goal.subtasks)} sous-tâches terminées)"
 
     def _format_event(self, ev: SupervisorEvent) -> dict[str, Any]:
         sub = self._find_subtask(ev.subtask_id)
@@ -562,9 +564,7 @@ class GoalOrchestrator:
 
             raw_profile = role_profile or sub.role_profile
             eff_profile = (
-                "verifier"
-                if (raw_profile or "").strip().lower() == "hocs"
-                else raw_profile
+                "verifier" if (raw_profile or "").strip().lower() == "hocs" else raw_profile
             )
             eff_instructions = instructions or sub.instructions
             eff_model = model or sub.assigned_model
@@ -1054,10 +1054,18 @@ class GoalOrchestrator:
             self._record_event(
                 "sleep",
                 f"Mise en veille ({minutes} min) : {reason}",
-                metadata={"wake_at": self.goal.wake_at, "check_revenue_on_wake": check_revenue_on_wake},
+                metadata={
+                    "wake_at": self.goal.wake_at,
+                    "check_revenue_on_wake": check_revenue_on_wake,
+                },
             )
             self._emit_goal()
-            return {"ok": True, "status": "sleeping", "wake_at": self.goal.wake_at, "reason": reason}
+            return {
+                "ok": True,
+                "status": "sleeping",
+                "wake_at": self.goal.wake_at,
+                "reason": reason,
+            }
 
         async def _pivot_strategy(reason: str, new_direction: str) -> dict[str, Any]:
             if self.supervisor.active_runs():
@@ -1114,7 +1122,11 @@ class GoalOrchestrator:
                 metadata={"key": req.key, "category": req.category, "domain": req.domain},
             )
             self._emit_goal()
-            return {"ok": True, "status": "waiting_user", "pending_secret_request": req.model_dump()}
+            return {
+                "ok": True,
+                "status": "waiting_user",
+                "pending_secret_request": req.model_dump(),
+            }
 
         async def _check_revenue() -> dict[str, Any]:
             if self.revenue_oracle is None:
@@ -1301,228 +1313,238 @@ class GoalOrchestrator:
         self._emit_goal()
 
         try:
-          with scoped_goal_autonomy(self.goal.autonomy_scope, goal_id=self.goal.id):
-            while (
-                self.max_orchestrator_steps is None
-                or self.max_orchestrator_steps <= 0
-                or step < self.max_orchestrator_steps
-            ):
-                if self.cancel_event.is_set() or self.tool_registry.autonomy_policy.emergency_stop:
-                    await self.supervisor.stop_all()
-                    self.goal.status = "cancelled"
-                    self.goal.current_phase = "Annulé"
-                    self.goal.finished_at = utc_now_iso()
-                    self._record_event("pause", "Objectif annulé.")
-                    self._emit_goal()
-                    return self.goal
+            with scoped_goal_autonomy(self.goal.autonomy_scope, goal_id=self.goal.id):
+                while (
+                    self.max_orchestrator_steps is None
+                    or self.max_orchestrator_steps <= 0
+                    or step < self.max_orchestrator_steps
+                ):
+                    if (
+                        self.cancel_event.is_set()
+                        or self.tool_registry.autonomy_policy.emergency_stop
+                    ):
+                        await self.supervisor.stop_all()
+                        self.goal.status = "cancelled"
+                        self.goal.current_phase = "Annulé"
+                        self.goal.finished_at = utc_now_iso()
+                        self._record_event("pause", "Objectif annulé.")
+                        self._emit_goal()
+                        return self.goal
 
-                if self.pause_event.is_set():
-                    await self.supervisor.stop_all()
-                    self.goal.status = "paused"
-                    self.goal.current_phase = "En pause"
-                    self.goal.pause_reason = (
-                        self.goal.pause_reason or "Mis en pause par l'utilisateur."
-                    )
-                    self._record_event("pause", self.goal.pause_reason)
-                    self._emit_goal()
-                    return self.goal
+                    if self.pause_event.is_set():
+                        await self.supervisor.stop_all()
+                        self.goal.status = "paused"
+                        self.goal.current_phase = "En pause"
+                        self.goal.pause_reason = (
+                            self.goal.pause_reason or "Mis en pause par l'utilisateur."
+                        )
+                        self._record_event("pause", self.goal.pause_reason)
+                        self._emit_goal()
+                        return self.goal
 
-                if self.goal.max_cost_usd > 0 and self.goal.cost_usd >= self.goal.max_cost_usd:
-                    await self.supervisor.stop_all()
-                    self.goal.status = "paused_budget"
-                    self.goal.current_phase = "Budget atteint"
-                    self.goal.pause_reason = f"Budget max atteint (${self.goal.cost_usd:.4f} / ${self.goal.max_cost_usd:.2f})."
-                    self._record_event("pause", self.goal.pause_reason)
-                    self._emit_goal()
-                    return self.goal
+                    if self.goal.max_cost_usd > 0 and self.goal.cost_usd >= self.goal.max_cost_usd:
+                        await self.supervisor.stop_all()
+                        self.goal.status = "paused_budget"
+                        self.goal.current_phase = "Budget atteint"
+                        self.goal.pause_reason = f"Budget max atteint (${self.goal.cost_usd:.4f} / ${self.goal.max_cost_usd:.2f})."
+                        self._record_event("pause", self.goal.pause_reason)
+                        self._emit_goal()
+                        return self.goal
 
-                # Drainer d'eventuelles consignes utilisateur envoyees en direct
-                while not self.guidance_queue.empty():
-                    try:
-                        user_hint = self.guidance_queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        break
-                    if user_hint.strip():
+                    # Drainer d'eventuelles consignes utilisateur envoyees en direct
+                    while not self.guidance_queue.empty():
+                        try:
+                            user_hint = self.guidance_queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            break
+                        if user_hint.strip():
+                            messages.append(
+                                Message(
+                                    role=Role.USER,
+                                    content=f"[NOUVELLE INSTRUCTION DE L'UTILISATEUR]\n{user_hint.strip()}",
+                                )
+                            )
+                            self._record_event(
+                                "steer",
+                                f"Instruction utilisateur reçue : {user_hint.strip()[:160]}",
+                            )
+
+                    # Drainer les evenements Watchdog/sous-agents deja arrives avant d'interroger l'orchestrateur
+                    pre_events: list[dict[str, Any]] = []
+                    while not self.supervisor.events.empty():
+                        pre_events.append(self._format_event(self.supervisor.events.get_nowait()))
+                    if pre_events:
                         messages.append(
                             Message(
                                 role=Role.USER,
-                                content=f"[NOUVELLE INSTRUCTION DE L'UTILISATEUR]\n{user_hint.strip()}",
+                                content=(
+                                    "[ÉVÉNEMENTS SOUS-AGENTS / WATCHDOG]\n"
+                                    f"{json.dumps(pre_events, ensure_ascii=False)}"
+                                ),
                             )
                         )
-                        self._record_event(
-                            "steer", f"Instruction utilisateur reçue : {user_hint.strip()[:160]}"
+
+                    step += 1
+                    prof = self.catalog.get(orch_model)
+                    orch_prov = prof.provider if prof else None
+                    fb_chain = self.catalog.escalation_chain(orch_model, router=self.router)
+
+                    if len(messages) > 120:
+                        tail = messages[-80:]
+                        first_user = next((i for i, m in enumerate(tail) if m.role == Role.USER), 0)
+                        messages = messages[:2] + tail[first_user:]
+
+                    if messages and messages[-1].role == Role.ASSISTANT:
+                        messages.append(
+                            Message(
+                                role=Role.USER,
+                                content="[SYSTÈME] Continue selon l'état actuel des sous-agents et des outils.",
+                            )
                         )
 
-                # Drainer les evenements Watchdog/sous-agents deja arrives avant d'interroger l'orchestrateur
-                pre_events: list[dict[str, Any]] = []
-                while not self.supervisor.events.empty():
-                    pre_events.append(self._format_event(self.supervisor.events.get_nowait()))
-                if pre_events:
-                    messages.append(
-                        Message(
-                            role=Role.USER,
-                            content=(
-                                "[ÉVÉNEMENTS SOUS-AGENTS / WATCHDOG]\n"
-                                f"{json.dumps(pre_events, ensure_ascii=False)}"
-                            ),
+                    delta = await self.router.complete(
+                        role="orchestrator",
+                        messages=messages,
+                        tools=tools_schema,
+                        model_override=orch_model,
+                        provider_override=orch_prov,
+                        fallback_models_override=fb_chain,
+                        timeout_s=90.0,
+                    )
+                    if delta.usage:
+                        self.goal.tokens_used += int(delta.usage.tokens_in) + int(
+                            delta.usage.tokens_out
                         )
-                    )
-
-                step += 1
-                prof = self.catalog.get(orch_model)
-                orch_prov = prof.provider if prof else None
-                fb_chain = self.catalog.escalation_chain(orch_model, router=self.router)
-
-                if len(messages) > 120:
-                    tail = messages[-80:]
-                    first_user = next(
-                        (i for i, m in enumerate(tail) if m.role == Role.USER), 0
-                    )
-                    messages = messages[:2] + tail[first_user:]
-
-                if messages and messages[-1].role == Role.ASSISTANT:
-                    messages.append(
-                        Message(
-                            role=Role.USER,
-                            content="[SYSTÈME] Continue selon l'état actuel des sous-agents et des outils.",
+                        self.goal.cost_usd = round(
+                            self.goal.cost_usd + float(delta.usage.cost_usd), 6
                         )
-                    )
+                        self._emit_goal()
 
-                delta = await self.router.complete(
-                    role="orchestrator",
-                    messages=messages,
-                    tools=tools_schema,
-                    model_override=orch_model,
-                    provider_override=orch_prov,
-                    fallback_models_override=fb_chain,
-                    timeout_s=90.0,
-                )
-                if delta.usage:
-                    self.goal.tokens_used += int(delta.usage.tokens_in) + int(
-                        delta.usage.tokens_out
-                    )
-                    self.goal.cost_usd = round(self.goal.cost_usd + float(delta.usage.cost_usd), 6)
-                    self._emit_goal()
-
-                if not delta.tool_calls:
-                    no_tool_streak += 1
-                    if delta.text:
-                        messages.append(Message(role=Role.ASSISTANT, content=delta.text))
-                    if self.supervisor.active_runs():
-                        # Attendre un evenement sous-agent plutot que boucler a vide
-                        got_event = False
-                        while self.supervisor.active_runs():
-                            if (
+                    if not delta.tool_calls:
+                        no_tool_streak += 1
+                        if delta.text:
+                            messages.append(Message(role=Role.ASSISTANT, content=delta.text))
+                        if self.supervisor.active_runs():
+                            # Attendre un evenement sous-agent plutot que boucler a vide
+                            got_event = False
+                            while self.supervisor.active_runs():
+                                if (
+                                    self.cancel_event.is_set()
+                                    or self.pause_event.is_set()
+                                    or self.tool_registry.autonomy_policy.emergency_stop
+                                    or not self.guidance_queue.empty()
+                                ):
+                                    break
+                                try:
+                                    ev = await asyncio.wait_for(
+                                        self.supervisor.events.get(), timeout=5.0
+                                    )
+                                    ev_data = [self._format_event(ev)]
+                                    while not self.supervisor.events.empty():
+                                        ev_data.append(
+                                            self._format_event(self.supervisor.events.get_nowait())
+                                        )
+                                    messages.append(
+                                        Message(
+                                            role=Role.USER,
+                                            content=f"[ÉVÉNEMENTS SOUS-AGENTS]\n{json.dumps(ev_data, ensure_ascii=False)}",
+                                        )
+                                    )
+                                    no_tool_streak = 0
+                                    got_event = True
+                                    break
+                                except asyncio.TimeoutError:
+                                    continue
+                            if got_event or (
                                 self.cancel_event.is_set()
                                 or self.pause_event.is_set()
                                 or self.tool_registry.autonomy_policy.emergency_stop
                                 or not self.guidance_queue.empty()
                             ):
-                                break
-                            try:
-                                ev = await asyncio.wait_for(
-                                    self.supervisor.events.get(), timeout=5.0
-                                )
-                                ev_data = [self._format_event(ev)]
-                                while not self.supervisor.events.empty():
-                                    ev_data.append(
-                                        self._format_event(self.supervisor.events.get_nowait())
-                                    )
-                                messages.append(
-                                    Message(
-                                        role=Role.USER,
-                                        content=f"[ÉVÉNEMENTS SOUS-AGENTS]\n{json.dumps(ev_data, ensure_ascii=False)}",
-                                    )
-                                )
-                                no_tool_streak = 0
-                                got_event = True
-                                break
-                            except asyncio.TimeoutError:
                                 continue
-                        if got_event or (
-                            self.cancel_event.is_set()
-                            or self.pause_event.is_set()
-                            or self.tool_registry.autonomy_policy.emergency_stop
-                            or not self.guidance_queue.empty()
-                        ):
-                            continue
 
-                    if no_tool_streak >= 4:
-                        self.goal.status = "paused"
-                        self.goal.pause_reason = (
-                            "L'orchestrateur n'a pas émis d'action outil après 4 relances."
+                        if no_tool_streak >= 4:
+                            self.goal.status = "paused"
+                            self.goal.pause_reason = (
+                                "L'orchestrateur n'a pas émis d'action outil après 4 relances."
+                            )
+                            self._record_event("pause", self.goal.pause_reason)
+                            self._emit_goal()
+                            return self.goal
+
+                        messages.append(
+                            Message(
+                                role=Role.USER,
+                                content=(
+                                    "[SYSTÈME] L'objectif n'est PAS terminé. Tu ne peux pas t'arrêter sans appeler "
+                                    "`complete_goal` (qui soumet l'objectif au contrôle HOCS). Utilise tes outils (`plan_goal`, "
+                                    "`spawn_subagents`, `spawn_subagent`, `complete_goal` ou `request_user_input`)."
+                                ),
+                            )
                         )
-                        self._record_event("pause", self.goal.pause_reason)
-                        self._emit_goal()
-                        return self.goal
+                        continue
 
+                    no_tool_streak = 0
                     messages.append(
                         Message(
-                            role=Role.USER,
-                            content=(
-                                "[SYSTÈME] L'objectif n'est PAS terminé. Tu ne peux pas t'arrêter sans appeler "
-                                "`complete_goal` (qui soumet l'objectif au contrôle HOCS). Utilise tes outils (`plan_goal`, "
-                                "`spawn_subagents`, `spawn_subagent`, `complete_goal` ou `request_user_input`)."
-                            ),
+                            role=Role.ASSISTANT,
+                            content=delta.text or "",
+                            tool_calls=delta.tool_calls,
                         )
                     )
-                    continue
 
-                no_tool_streak = 0
-                messages.append(
-                    Message(
-                        role=Role.ASSISTANT,
-                        content=delta.text or "",
-                        tool_calls=delta.tool_calls,
+                    results: list[ToolResult] = []
+                    for tc in delta.tool_calls:
+                        res = await self.orch_registry.execute(
+                            tc,
+                            autonomous_run=True,
+                            task_id=self.goal.id,
+                        )
+                        results.append(res)
+
+                    messages.append(Message(role=Role.TOOL, tool_results=results))
+
+                    all_failed = bool(results) and all(
+                        r.is_error or (isinstance(r.output, dict) and r.output.get("ok") is False)
+                        for r in results
                     )
-                )
+                    if all_failed and not self.supervisor.active_runs():
+                        consecutive_tool_error_turns += 1
+                        if consecutive_tool_error_turns >= 12:
+                            await self.supervisor.stop_all()
+                            self.goal.status = "paused"
+                            self.goal.current_phase = "Pause — boucle d'erreurs"
+                            self.goal.pause_reason = (
+                                "Boucle d'erreurs répétées de l'orchestrateur "
+                                "(12 appels consécutifs en échec)."
+                            )
+                            self._record_event("pause", self.goal.pause_reason)
+                            self._emit_goal()
+                            return self.goal
+                    else:
+                        consecutive_tool_error_turns = 0
 
-                results: list[ToolResult] = []
-                for tc in delta.tool_calls:
-                    res = await self.orch_registry.execute(
-                        tc,
-                        autonomous_run=True,
-                        task_id=self.goal.id,
-                    )
-                    results.append(res)
-
-                messages.append(Message(role=Role.TOOL, tool_results=results))
-
-                all_failed = bool(results) and all(
-                    r.is_error or (isinstance(r.output, dict) and r.output.get("ok") is False)
-                    for r in results
-                )
-                if all_failed and not self.supervisor.active_runs():
-                    consecutive_tool_error_turns += 1
-                    if consecutive_tool_error_turns >= 12:
+                    if self.goal.status in (
+                        "completed",
+                        "waiting_user",
+                        "sleeping",
+                        "cancelled",
+                        "paused",
+                    ):
                         await self.supervisor.stop_all()
-                        self.goal.status = "paused"
-                        self.goal.current_phase = "Pause — boucle d'erreurs"
-                        self.goal.pause_reason = (
-                            "Boucle d'erreurs répétées de l'orchestrateur "
-                            "(12 appels consécutifs en échec)."
-                        )
-                        self._record_event("pause", self.goal.pause_reason)
-                        self._emit_goal()
                         return self.goal
-                else:
-                    consecutive_tool_error_turns = 0
 
-                if self.goal.status in ("completed", "waiting_user", "sleeping", "cancelled", "paused"):
-                    await self.supervisor.stop_all()
-                    return self.goal
-
-            # Plafond d'iterations orchestrateur atteint -> pause propre avec reprise possible
-            await self.supervisor.stop_all()
-            self.goal.status = "paused"
-            self.goal.current_phase = "Pause checkpoint"
-            self.goal.pause_reason = (
-                f"Plafond de cycles d'orchestration ({self.max_orchestrator_steps}) atteint — "
-                "checkpoint sauvegardé, prêt à reprendre."
-            )
-            self._record_event("pause", self.goal.pause_reason)
-            self._emit_goal()
-            return self.goal
+                # Plafond d'iterations orchestrateur atteint -> pause propre avec reprise possible
+                await self.supervisor.stop_all()
+                self.goal.status = "paused"
+                self.goal.current_phase = "Pause checkpoint"
+                self.goal.pause_reason = (
+                    f"Plafond de cycles d'orchestration ({self.max_orchestrator_steps}) atteint — "
+                    "checkpoint sauvegardé, prêt à reprendre."
+                )
+                self._record_event("pause", self.goal.pause_reason)
+                self._emit_goal()
+                return self.goal
         except asyncio.CancelledError:
             await self.supervisor.stop_all()
             self.goal.status = "cancelled"
@@ -1867,9 +1889,8 @@ class GoalManager:
                         await self._notify_goal_status(final_goal)
                         return
 
-                    stop_loss_hit = (
-                        mc.stop_loss_usd is not None
-                        and final_goal.cost_usd >= float(mc.stop_loss_usd)
+                    stop_loss_hit = mc.stop_loss_usd is not None and final_goal.cost_usd >= float(
+                        mc.stop_loss_usd
                     )
                     wall_expired = False
                     if mc.max_wall_days is not None:
@@ -1918,7 +1939,9 @@ class GoalManager:
                         final_goal.sleep_reason = (
                             "Plafond journalier LLM atteint — reprise automatique demain."
                         )
-                        final_goal.current_phase = f"Veille plafond journalier jusqu'à {final_goal.wake_at[:16]}Z"
+                        final_goal.current_phase = (
+                            f"Veille plafond journalier jusqu'à {final_goal.wake_at[:16]}Z"
+                        )
                         orch._record_event("sleep", final_goal.sleep_reason)
                         self._persist_goal(final_goal)
                         await self._notify_goal_status(final_goal)
@@ -1932,7 +1955,7 @@ class GoalManager:
                     extra_usd = round(min(2.0, max(0.05, remaining_usd)), 4)
                     lessons_msg = (
                         "\nLeçons déjà apprises :\n"
-                        + "\n".join(f"- {l}" for l in mc.lessons[-10:])
+                        + "\n".join(f"- {lesson}" for lesson in mc.lessons[-10:])
                         if mc.lessons
                         else ""
                     )
@@ -2046,7 +2069,13 @@ class GoalManager:
             self._persist_goal(record)
             return record
 
-        if resume and record.status in ("paused", "paused_budget", "waiting_user", "sleeping", "failed"):
+        if resume and record.status in (
+            "paused",
+            "paused_budget",
+            "waiting_user",
+            "sleeping",
+            "failed",
+        ):
             record.status = "running"
             record.pause_reason = None
             record.wake_at = None
@@ -2098,9 +2127,7 @@ class GoalManager:
             self._persist_goal(record)
         return record
 
-    def persist_goal_scope(
-        self, goal_id: str | None, scope: GoalAutonomyScope
-    ) -> None:
+    def persist_goal_scope(self, goal_id: str | None, scope: GoalAutonomyScope) -> None:
         if not goal_id:
             return
         record = self.get_goal(goal_id)
@@ -2116,9 +2143,7 @@ class GoalManager:
                 stopped.append(gid)
         return stopped
 
-    def submit_goal_secret(
-        self, goal_id: str, req: GoalSecretSubmitRequest
-    ) -> GoalRecord | None:
+    def submit_goal_secret(self, goal_id: str, req: GoalSecretSubmitRequest) -> GoalRecord | None:
         record = self.get_goal(goal_id)
         if not record:
             return None

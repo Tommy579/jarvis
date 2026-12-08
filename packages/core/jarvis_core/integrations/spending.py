@@ -25,7 +25,9 @@ SPENDING_LEDGER_SETTING_KEY = "spending_ledger"
 
 class SpendRequestArgs(BaseModel):
     amount_eur: float = Field(gt=0.0, le=10000.0, description="Montant de la depense en EUR.")
-    merchant: str = Field(min_length=1, max_length=200, description="Nom du marchand ou fournisseur.")
+    merchant: str = Field(
+        min_length=1, max_length=200, description="Nom du marchand ou fournisseur."
+    )
     purpose: str = Field(min_length=1, max_length=500, description="Objet precis de la depense.")
 
 

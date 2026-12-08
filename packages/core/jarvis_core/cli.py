@@ -429,7 +429,9 @@ def main(argv: list[str] | None = None) -> int:
     mission_p = sub.add_parser("mission", help="Lance des missions autonomes preconfigurees")
     mission_sub = mission_p.add_subparsers(dest="mission_action", required=True)
     earn_p = mission_sub.add_parser("earn", help="Lance la mission 'gagne 1 EUR'")
-    earn_p.add_argument("--max-spend-eur", type=float, default=0.0, help="Plafond de depense en EUR")
+    earn_p.add_argument(
+        "--max-spend-eur", type=float, default=0.0, help="Plafond de depense en EUR"
+    )
     earn_p.add_argument(
         "--stop-loss-usd", type=float, default=15.0, help="Stop-loss LLM cumulé en USD"
     )

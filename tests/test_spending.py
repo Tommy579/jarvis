@@ -4,14 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from jarvis_shared.models import RiskLevel, ToolCall
-from jarvis_shared.rest_models import GoalAutonomyScope
-from pydantic import ValidationError
-
 from jarvis_core.agent.orchestrator import GoalManager
 from jarvis_core.integrations.spending import (
     LedgerOnlyProvider,
@@ -27,12 +22,17 @@ from jarvis_core.tools.autonomy import (
     scoped_goal_autonomy,
 )
 from jarvis_core.tools.registry import ToolRegistry
+from jarvis_shared.models import RiskLevel, ToolCall
+from jarvis_shared.rest_models import GoalAutonomyScope
+from pydantic import ValidationError
 
 
 def test_spend_money_is_never_auto_approved_without_scope() -> None:
     assert "spend_money" in NEVER_AUTO_APPROVE_TOOLS
     policy = AutonomyPolicy(mode="autonomous")
-    assert policy.should_auto_approve("spend_money", RiskLevel.SENSITIVE, autonomous_run=True) is False
+    assert (
+        policy.should_auto_approve("spend_money", RiskLevel.SENSITIVE, autonomous_run=True) is False
+    )
 
     scope = GoalAutonomyScope(extra_auto_approve_tools=["spend_money"], max_spend_eur=5.0)
     with scoped_goal_autonomy(scope):
@@ -89,7 +89,6 @@ async def test_spend_money_refuses_missing_scope_zero_cap_and_emergency_stop(
 @pytest.mark.asyncio
 async def test_spend_money_concurrent_calls_atomic_and_persisted(tmp_path: Path) -> None:
     db = MemoryDatabase(tmp_path / "spend_atomic.db")
-    provider = LedgerOnlyProvider(database=db)
     policy = AutonomyPolicy(mode="autonomous")
 
     class _SlowProvider(LedgerOnlyProvider):
@@ -169,7 +168,9 @@ async def test_spend_money_concurrent_calls_atomic_and_persisted(tmp_path: Path)
         )
 
     ok_count = sum(1 for r in results if isinstance(r.output, dict) and r.output.get("ok") is True)
-    fail_count = sum(1 for r in results if isinstance(r.output, dict) and r.output.get("ok") is False)
+    fail_count = sum(
+        1 for r in results if isinstance(r.output, dict) and r.output.get("ok") is False
+    )
     assert ok_count == 2
     assert fail_count == 1
     assert scope.spent_eur == 4.0

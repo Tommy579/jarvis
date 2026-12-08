@@ -9,13 +9,6 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from jarvis_shared.models import StreamDelta, ToolCall, Usage
-from jarvis_shared.rest_models import (
-    GoalAutonomyScope,
-    MissionConfig,
-    RevenueOracleConfig,
-)
-
 from jarvis_core.agent.orchestrator import GoalManager
 from jarvis_core.integrations.revenue_oracle import RevenueOracle
 from jarvis_core.llm.base import BudgetExceededError
@@ -25,12 +18,20 @@ from jarvis_core.security import SecretStore
 from jarvis_core.tools.autonomy import AutonomyPolicy
 from jarvis_core.tools.registry import ToolRegistry
 from jarvis_core.vault import SecretVault
+from jarvis_shared.models import StreamDelta, ToolCall, Usage
+from jarvis_shared.rest_models import (
+    GoalAutonomyScope,
+    MissionConfig,
+    RevenueOracleConfig,
+)
 
 
 class _PersistentRouter:
     """Router LLM scripte avec suivi des prompts de reprise et simulation de BudgetExceededError."""
 
-    def __init__(self, turns: list[list[ToolCall] | Exception], *, cost_per_call: float = 0.0) -> None:
+    def __init__(
+        self, turns: list[list[ToolCall] | Exception], *, cost_per_call: float = 0.0
+    ) -> None:
         self._turns = list(turns)
         self.calls = 0
         self.cost_per_call = cost_per_call
@@ -76,7 +77,9 @@ def _make_manager(
     channels: dict[str, Any] | None = None,
 ) -> tuple[GoalManager, MemoryDatabase, RevenueOracle]:
     db = MemoryDatabase(tmp_path / "persistent.db")
-    store = SecretStore(service_name=f"jarvis-p-{tmp_path.name}", credentials_dir=tmp_path / "creds")
+    store = SecretStore(
+        service_name=f"jarvis-p-{tmp_path.name}", credentials_dir=tmp_path / "creds"
+    )
     vault = SecretVault(store, database=db)
     rev = oracle or RevenueOracle(store, secret_vault=vault, database=db)
     pol = policy or AutonomyPolicy(mode="autonomous")
@@ -182,7 +185,12 @@ async def test_persistent_mission_abandoned_on_stop_loss_and_notifies(tmp_path: 
                         "title": "Offre",
                         "success_criteria": ["1 EUR"],
                         "subtasks": [
-                            {"id": "s1", "title": "Test", "instructions": "Test", "role_profile": "general"}
+                            {
+                                "id": "s1",
+                                "title": "Test",
+                                "instructions": "Test",
+                                "role_profile": "general",
+                            }
                         ],
                     },
                 )
@@ -226,7 +234,12 @@ async def test_persistent_mission_abandoned_on_max_wall_days(tmp_path: Path) -> 
                         "title": "Offre",
                         "success_criteria": ["1 EUR"],
                         "subtasks": [
-                            {"id": "s1", "title": "Test", "instructions": "Test", "role_profile": "general"}
+                            {
+                                "id": "s1",
+                                "title": "Test",
+                                "instructions": "Test",
+                                "role_profile": "general",
+                            }
                         ],
                     },
                 )

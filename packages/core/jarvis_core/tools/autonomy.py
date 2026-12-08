@@ -67,6 +67,7 @@ def check_and_record_spend(
     scope.spent_eur = round(scope.spent_eur + amount_eur, 4)
     return True, None
 
+
 AUTONOMY_SETTING_KEY = "autonomy_policy"
 
 DEFAULT_BLOCKED_DOMAINS: tuple[str, ...] = (

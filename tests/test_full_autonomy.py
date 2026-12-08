@@ -10,6 +10,18 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from jarvis_core.agent.orchestrator import GoalManager
+from jarvis_core.integrations.revenue_oracle import RevenueOracle
+from jarvis_core.llm.catalog import ModelSelectionCatalog
+from jarvis_core.memory.schema import MemoryDatabase
+from jarvis_core.security import SecretStore
+from jarvis_core.tools.autonomy import (
+    AutonomyPolicy,
+    check_and_record_spend,
+    scoped_goal_autonomy,
+)
+from jarvis_core.tools.registry import ToolRegistry, ToolSpec
+from jarvis_core.vault import SecretVault, VaultToolkit
 from jarvis_shared.models import (
     RiskLevel,
     StreamDelta,
@@ -23,19 +35,6 @@ from jarvis_shared.rest_models import (
 )
 from pydantic import BaseModel
 
-from jarvis_core.agent.orchestrator import GoalManager
-from jarvis_core.integrations.revenue_oracle import RevenueOracle
-from jarvis_core.llm.catalog import ModelSelectionCatalog
-from jarvis_core.memory.schema import MemoryDatabase
-from jarvis_core.security import SecretStore
-from jarvis_core.tools.autonomy import (
-    AutonomyPolicy,
-    check_and_record_spend,
-    scoped_goal_autonomy,
-)
-from jarvis_core.tools.registry import ToolRegistry, ToolSpec
-from jarvis_core.vault import SecretVault, VaultToolkit
-
 
 class _DummyFillArgs(BaseModel):
     value: str
@@ -47,7 +46,9 @@ class _DummyWriteArgs(BaseModel):
 
 def _make_vault(tmp_path: Path) -> tuple[SecretVault, MemoryDatabase]:
     db = MemoryDatabase(tmp_path / "vault_test.db")
-    store = SecretStore(service_name=f"jarvis-test-{tmp_path.name}", credentials_dir=tmp_path / "creds")
+    store = SecretStore(
+        service_name=f"jarvis-test-{tmp_path.name}", credentials_dir=tmp_path / "creds"
+    )
     vault = SecretVault(store, database=db)
     return vault, db
 
@@ -119,7 +120,9 @@ async def test_scoped_goal_autonomy_and_spend_cap() -> None:
     # Hors scope : stripe.com est bloque, write_file n'est jamais auto-approuve
     ok_out, _ = policy.check_url_allowed("https://dashboard.stripe.com/payouts")
     assert ok_out is False
-    assert policy.should_auto_approve("write_file", RiskLevel.SENSITIVE, autonomous_run=True) is False
+    assert (
+        policy.should_auto_approve("write_file", RiskLevel.SENSITIVE, autonomous_run=True) is False
+    )
 
     scope = GoalAutonomyScope(
         unblock_domains=["stripe.com"],
@@ -129,13 +132,21 @@ async def test_scoped_goal_autonomy_and_spend_cap() -> None:
     with scoped_goal_autonomy(scope):
         ok_in, err_in = policy.check_url_allowed("https://dashboard.stripe.com/payouts")
         assert ok_in is True, err_in
-        assert policy.should_auto_approve("write_file", RiskLevel.SENSITIVE, autonomous_run=True) is True
-        assert policy.can_bypass_untrusted_guard("mail_send", RiskLevel.SENSITIVE, autonomous_run=True) is True
+        assert (
+            policy.should_auto_approve("write_file", RiskLevel.SENSITIVE, autonomous_run=True)
+            is True
+        )
+        assert (
+            policy.can_bypass_untrusted_guard("mail_send", RiskLevel.SENSITIVE, autonomous_run=True)
+            is True
+        )
 
     # Hors contexte : les garde-fous globaux restent intacts
     ok_after, _ = policy.check_url_allowed("https://dashboard.stripe.com/payouts")
     assert ok_after is False
-    assert policy.should_auto_approve("write_file", RiskLevel.SENSITIVE, autonomous_run=True) is False
+    assert (
+        policy.should_auto_approve("write_file", RiskLevel.SENSITIVE, autonomous_run=True) is False
+    )
 
     # Plafond de depense
     ok_s1, _ = check_and_record_spend(scope, 3.5)
@@ -169,7 +180,9 @@ async def test_revenue_oracle_stripe_polar_and_ledger(tmp_path: Path) -> None:
     mock_client = MagicMock()
     mock_client.get = AsyncMock(side_effect=_mock_get)
 
-    oracle = RevenueOracle(vault.secret_store, secret_vault=vault, database=db, http_client=mock_client)
+    oracle = RevenueOracle(
+        vault.secret_store, secret_vault=vault, database=db, http_client=mock_client
+    )
     oracle.record_manual_payment(1.25, source="virement", reference="REF-01", goal_id="g1")
 
     cfg = RevenueOracleConfig(
