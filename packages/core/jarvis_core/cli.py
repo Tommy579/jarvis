@@ -300,6 +300,7 @@ def _run_mission_earn_cmd(args: argparse.Namespace) -> int:
         "max_wall_days": int(args.max_wall_days) if args.max_wall_days is not None else None,
         "target_eur": float(args.target_eur),
         "tools": tools,
+        "allow_shell": bool(getattr(args, "allow_shell", False)),
     }
     try:
         resp = httpx.post(
@@ -443,6 +444,11 @@ def main(argv: list[str] | None = None) -> int:
         "--tools",
         default=None,
         help="Liste d'outils auto-approuves separes par virgule",
+    )
+    earn_p.add_argument(
+        "--allow-shell",
+        action="store_true",
+        help="Autorise write_file/run_command en mode auto-approuve (exige JARVIS_SANDBOXED=1)",
     )
     earn_p.add_argument(
         "--api-url",

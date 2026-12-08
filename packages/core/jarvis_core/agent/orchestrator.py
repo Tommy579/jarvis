@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from jarvis_shared.models import (
@@ -1312,8 +1314,17 @@ class GoalOrchestrator:
         self.goal.orchestrator_model = orch_model
         self._emit_goal()
 
+        mission_wd: Path | None = None
+        if self.goal.mission_config is not None and self.goal.mission_config.kind == "earn":
+            base_data = Path(
+                os.environ.get("JARVIS_DATA_DIR", str(Path.home() / ".local" / "share" / "jarvis"))
+            ).expanduser()
+            mission_wd = (base_data / "missions" / self.goal.id).resolve()
+
         try:
-            with scoped_goal_autonomy(self.goal.autonomy_scope, goal_id=self.goal.id):
+            with scoped_goal_autonomy(
+                self.goal.autonomy_scope, goal_id=self.goal.id, mission_workdir=mission_wd
+            ):
                 while (
                     self.max_orchestrator_steps is None
                     or self.max_orchestrator_steps <= 0

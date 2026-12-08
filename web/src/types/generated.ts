@@ -670,6 +670,10 @@ export interface RevenueOracleConfig {
   currency: string;
   providers: ("stripe" | "polar" | "manual_ledger")[];
   baseline_eur: number;
+  since: string | null;
+  self_emails: string[];
+  self_card_fingerprints: string[];
+  require_payout: boolean;
   last_observed_eur: number;
   last_checked_at: string | null;
   achieved: boolean;
@@ -688,7 +692,9 @@ export interface GoalWakeRequest {
 }
 
 export interface MissionConfig {
+  kind: "general" | "earn";
   persistent: boolean;
+  user_paused: boolean;
   stop_loss_usd: number | null;
   max_wall_days: number | null;
   lessons: string[];
@@ -700,7 +706,11 @@ export interface EarnMissionCreate {
   max_wall_days: number | null;
   target_eur: number;
   tools: string[] | null;
+  allow_shell: boolean;
   unblock_domains: string[] | null;
+  self_emails: string[];
+  self_card_fingerprints: string[];
+  require_payout: boolean;
   extra_instructions: string;
   orchestrator_model: string | null;
   notify_on_finish: boolean;

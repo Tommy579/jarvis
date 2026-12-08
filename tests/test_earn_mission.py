@@ -42,6 +42,8 @@ async def test_build_earn_mission_defaults_and_live_baseline() -> None:
     assert goal_req.autonomy_scope is not None
     assert goal_req.autonomy_scope.max_spend_eur == 0.0
     assert goal_req.autonomy_scope.extra_auto_approve_tools == list(DEFAULT_EARN_AUTO_APPROVE_TOOLS)
+    assert "write_file" not in goal_req.autonomy_scope.extra_auto_approve_tools
+    assert "run_command" not in goal_req.autonomy_scope.extra_auto_approve_tools
     assert "tiktok_publish_video" not in goal_req.autonomy_scope.extra_auto_approve_tools
     assert goal_req.autonomy_scope.unblock_domains == list(DEFAULT_EARN_UNBLOCK_DOMAINS)
 
@@ -120,7 +122,7 @@ def test_api_missions_earn_requires_auth_and_launches_goal(
         body = resp.json()
         assert body["id"] == "goal_earn_1"
         assert captured["autonomy_scope"].max_spend_eur == 2.5
-        assert captured["autonomy_scope"].extra_auto_approve_tools == ["write_file", "mail_send"]
+        assert captured["autonomy_scope"].extra_auto_approve_tools == ["mail_send"]
         assert captured["mission_config"].persistent is True
         assert captured["mission_config"].stop_loss_usd == 12.0
         assert captured["revenue_oracle"].providers == ["stripe", "polar"]

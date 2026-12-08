@@ -1,0 +1,44 @@
+services:
+  jarvis-mission:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: jarvis:2.0.0
+    container_name: jarvis-mission
+    restart: unless-stopped
+    # Aucun env_file .env : les secrets sont lus exclusivement via Docker secrets
+    # montes dans CREDENTIALS_DIRECTORY (hors workdir de mission).
+    environment:
+      JARVIS_DATA_DIR: /data
+      JARVIS_SANDBOXED: "1"
+      CREDENTIALS_DIRECTORY: /run/credentials/jarvis-core.service
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ${JARVIS_MISSION_DATA_HOST:-${HOME}/jarvis-mission-data}:/data
+    secrets:
+      - source: jarvis_api_token
+        target: /run/credentials/jarvis-core.service/JARVIS_API_TOKEN
+      - source: openrouter_api_key
+        target: /run/credentials/jarvis-core.service/OPENROUTER_API_KEY
+      - source: gemini_api_key
+        target: /run/credentials/jarvis-core.service/GEMINI_API_KEY
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+      - /data/missions:size=512m,mode=0750
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cpus: "2.0"
+    mem_limit: 2g
+    pids_limit: 256
+
+secrets:
+  jarvis_api_token:
+    file: ${JARVIS_SECRETS_DIR:-./secrets}/JARVIS_API_TOKEN
+  openrouter_api_key:
+    file: ${JARVIS_SECRETS_DIR:-./secrets}/OPENROUTER_API_KEY
+  gemini_api_key:
+    file: ${JARVIS_SECRETS_DIR:-./secrets}/GEMINI_API_KEY

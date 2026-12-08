@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any, Literal
 
 from jarvis_shared.rest_models import (
@@ -12,11 +13,10 @@ from jarvis_shared.rest_models import (
 )
 
 DEFAULT_EARN_AUTO_APPROVE_TOOLS: tuple[str, ...] = (
-    "write_file",
-    "run_command",
     "mail_send",
     "browser_upload_file",
 )
+DEFAULT_EARN_SHELL_TOOLS: tuple[str, ...] = ("write_file", "run_command")
 DEFAULT_EARN_UNBLOCK_DOMAINS: tuple[str, ...] = ("stripe.com", "polar.sh")
 LIVE_REVENUE_PROVIDERS: tuple[Literal["stripe", "polar"], ...] = ("stripe", "polar")
 
@@ -29,17 +29,29 @@ async def build_earn_mission(
     max_wall_days: int | None = 7,
     target_eur: float = 1.0,
     tools: list[str] | None = None,
+    allow_shell: bool = False,
     unblock_domains: list[str] | None = None,
+    self_emails: list[str] | None = None,
+    self_card_fingerprints: list[str] | None = None,
+    require_payout: bool = False,
     extra_instructions: str = "",
     orchestrator_model: str | None = None,
     notify_on_finish: bool = True,
 ) -> GoalCreate:
     """Construit un GoalCreate complet pour la mission autonome 'gagne 1 EUR'."""
-    selected_tools = [
-        t.strip()
-        for t in (tools if tools is not None else DEFAULT_EARN_AUTO_APPROVE_TOOLS)
-        if t.strip()
-    ]
+    is_sandboxed = os.environ.get("JARVIS_SANDBOXED", "").strip() == "1"
+    if allow_shell and not is_sandboxed:
+        raise PermissionError(
+            "allow_shell=True exige un environnement isole (JARVIS_SANDBOXED=1, docker-compose.mission.yml)."
+        )
+
+    base_tools = tools if tools is not None else list(DEFAULT_EARN_AUTO_APPROVE_TOOLS)
+    if allow_shell:
+        selected_tools = list(dict.fromkeys([*base_tools, *DEFAULT_EARN_SHELL_TOOLS]))
+    else:
+        selected_tools = [
+            t.strip() for t in base_tools if t.strip() and t.strip() not in DEFAULT_EARN_SHELL_TOOLS
+        ]
     selected_domains = [
         d.strip().lower()
         for d in (unblock_domains if unblock_domains is not None else DEFAULT_EARN_UNBLOCK_DOMAINS)
@@ -68,6 +80,7 @@ async def build_earn_mission(
         baseline_eur=baseline_eur,
     )
     mission_cfg = MissionConfig(
+        kind="earn",
         persistent=True,
         stop_loss_usd=stop_loss_usd,
         max_wall_days=max_wall_days,

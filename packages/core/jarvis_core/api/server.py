@@ -4942,19 +4942,23 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     async def create_earn_mission_endpoint(payload: EarnMissionCreate) -> GoalRecord:
         runtime = core_state.ensure_runtime()
         assert runtime.goal_manager is not None
-        goal_req = await build_earn_mission(
-            revenue_oracle=runtime.revenue_oracle,
-            max_spend_eur=payload.max_spend_eur,
-            stop_loss_usd=payload.stop_loss_usd,
-            max_wall_days=payload.max_wall_days,
-            target_eur=payload.target_eur,
-            tools=payload.tools,
-            unblock_domains=payload.unblock_domains,
-            extra_instructions=payload.extra_instructions,
-            orchestrator_model=payload.orchestrator_model,
-            notify_on_finish=payload.notify_on_finish,
-        )
         try:
+            goal_req = await build_earn_mission(
+                revenue_oracle=runtime.revenue_oracle,
+                max_spend_eur=payload.max_spend_eur,
+                stop_loss_usd=payload.stop_loss_usd,
+                max_wall_days=payload.max_wall_days,
+                target_eur=payload.target_eur,
+                tools=payload.tools,
+                allow_shell=payload.allow_shell,
+                unblock_domains=payload.unblock_domains,
+                self_emails=payload.self_emails,
+                self_card_fingerprints=payload.self_card_fingerprints,
+                require_payout=payload.require_payout,
+                extra_instructions=payload.extra_instructions,
+                orchestrator_model=payload.orchestrator_model,
+                notify_on_finish=payload.notify_on_finish,
+            )
             return runtime.goal_manager.start_goal(
                 goal_text=goal_req.goal,
                 max_cost_usd=goal_req.max_cost_usd,
@@ -4965,7 +4969,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 revenue_oracle=goal_req.revenue_oracle,
                 mission_config=goal_req.mission_config,
             )
-        except RuntimeError as exc:
+        except (PermissionError, RuntimeError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @application.get("/api/goals/{goal_id}", response_model=GoalRecord)

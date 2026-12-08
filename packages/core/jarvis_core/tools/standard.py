@@ -20,7 +20,13 @@ from jarvis_shared.rest_models import FactCreate, SensitivityLevel
 from pydantic import BaseModel, Field
 
 from ..memory.schema import MemoryDatabase
-from .autonomy import AutonomyPolicy, validate_http_target_host
+from .autonomy import (
+    ACTIVE_GOAL_ID,
+    ACTIVE_GOAL_SCOPE,
+    ACTIVE_MISSION_WORKDIR,
+    AutonomyPolicy,
+    validate_http_target_host,
+)
 
 
 def extract_clean_html_text(raw_html: str, max_chars: int = 8000) -> str:
@@ -38,8 +44,13 @@ def default_workdir() -> Path:
 
     Ne jamais retomber sur `/` : un chemin relatif comme `server.py` atterrissait
     a la racine du disque, donc « Permission denied » et l'agent ne pouvait plus
-    modifier son propre code. Priorite : JARVIS_WORKDIR, puis la racine du depot.
+    modifier son propre code. Priorite : ACTIVE_MISSION_WORKDIR, JARVIS_WORKDIR,
+    puis la racine du depot.
     """
+    mission_wd = ACTIVE_MISSION_WORKDIR.get()
+    if mission_wd is not None:
+        mission_wd.mkdir(parents=True, exist_ok=True)
+        return mission_wd.resolve()
     raw = os.environ.get("JARVIS_WORKDIR", "").strip()
     if raw:
         return Path(raw).expanduser().resolve()
@@ -49,6 +60,23 @@ def default_workdir() -> Path:
         return resolve_base_root().resolve()
     except Exception:  # noqa: BLE001 - repli si la ressource n'est pas disponible
         return Path.cwd().resolve()
+
+
+def _enforce_mission_workdir(target: Path) -> str | None:
+    """Refuse tout acces en ecriture ou execution hors du workdir isole d'une mission earn."""
+    mission_wd = ACTIVE_MISSION_WORKDIR.get()
+    if mission_wd is None:
+        return None
+    root = mission_wd.resolve()
+    try:
+        resolved = target.resolve()
+    except OSError:
+        resolved = target
+    if resolved == root or resolved.is_relative_to(root):
+        return None
+    return (
+        f"Acces refuse hors du dossier de mission isole '{root}' (cible demandee : '{resolved}')."
+    )
 
 
 def resolve_workdir_path(raw: str) -> Path:
@@ -230,6 +258,22 @@ _DANGEROUS_COMMAND_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         ),
         "commande destructive encapsulee dans un interpreteur (-c/-e)",
     ),
+    (
+        re.compile(r"(?<![A-Za-z0-9_-])\.env(?:\.[A-Za-z0-9_.-]+)?(?![A-Za-z0-9_-])"),
+        "acces a un fichier .env interdit depuis run_command",
+    ),
+    (
+        re.compile(r"/proc/(?:self|\d+)/environ\b"),
+        "lecture de /proc/*/environ interdite",
+    ),
+    (
+        re.compile(r"\bCREDENTIALS_DIRECTORY\b|/run/credentials/"),
+        "acces au repertoire de secrets CREDENTIALS_DIRECTORY interdit",
+    ),
+    (
+        re.compile(r"\bjarvis\.db(?:-(?:wal|shm))?\b", re.IGNORECASE),
+        "acces direct a la base SQLite jarvis.db interdit",
+    ),
 ]
 
 _SHELL_META_RE = re.compile(r"[|&;<>()$`\"'*?\n\r~#={}\[\]!\\]")
@@ -356,6 +400,31 @@ def is_dangerous_command(command: str, cwd: str | None = None) -> str | None:
             text,
         ):
             return "suppression recursive relative depuis un repertoire critique"
+
+    # Blocage meilleur effort des chemins prives Jarvis (donnees, coffre, config) et CREDENTIALS_DIRECTORY
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    if cred_dir and cred_dir in text:
+        return "acces au repertoire de secrets CREDENTIALS_DIRECTORY interdit"
+    for raw_tok in re.findall(r"""(?:~|/|\./|\.\./)[^\s;|&"'`<>()]+""", text):
+        try:
+            cand = Path(raw_tok).expanduser()
+            if not cand.is_absolute():
+                base = resolve_workdir_path(cwd) if cwd else default_workdir()
+                cand = base / cand
+            if _is_jarvis_private_path(cand.resolve()):
+                return f"acces au dossier prive Jarvis interdit ({raw_tok})"
+        except Exception:
+            continue
+
+    # En contexte de mission/objectif autonome, bloquer les appels vers l'API locale du core
+    if ACTIVE_GOAL_SCOPE.get() is not None or ACTIVE_GOAL_ID.get() is not None:
+        api_port = os.environ.get("JARVIS_PORT", "8765").strip() or "8765"
+        if re.search(
+            rf"(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):(?:8765|{re.escape(api_port)})\b",
+            text,
+            re.IGNORECASE,
+        ):
+            return "appel reseau vers l'API locale Jarvis interdit en contexte de mission"
     return None
 
 
@@ -718,6 +787,9 @@ class StandardToolkit:
     async def write_file(self, args: WriteFileArgs) -> dict[str, Any]:
         def _sync_write() -> dict[str, Any]:
             path = resolve_workdir_path(args.file_path)
+            mission_err = _enforce_mission_workdir(path)
+            if mission_err:
+                return {"ok": False, "path": str(path), "error": mission_err}
             if is_sensitive_system_path(path):
                 return {
                     "ok": False,
@@ -750,6 +822,9 @@ class StandardToolkit:
 
         def _sync_edit() -> dict[str, Any]:
             path = resolve_workdir_path(args.file_path)
+            mission_err = _enforce_mission_workdir(path)
+            if mission_err:
+                return {"ok": False, "path": str(path), "error": mission_err}
             if is_sensitive_system_path(path):
                 return {
                     "ok": False,
@@ -909,10 +984,20 @@ class StandardToolkit:
 
     async def run_command(self, args: RunCommandArgs) -> dict[str, Any]:
         work_dir = resolve_workdir_path(args.cwd) if args.cwd else default_workdir()
+        mission_err = _enforce_mission_workdir(work_dir)
+        if mission_err:
+            return {"ok": False, "error": mission_err}
         if not work_dir.is_dir():
             return {"ok": False, "error": f"Repertoire introuvable : {work_dir}"}
 
         cmd_to_run = args.command
+        danger_reason = is_dangerous_command(cmd_to_run, args.cwd)
+        if danger_reason:
+            return {
+                "ok": False,
+                "cwd": str(work_dir),
+                "error": f"Commande refusee pour raisons de securite : {danger_reason}.",
+            }
         uses_sudo = bool(re.search(r"(?:^|[;&|]\s*|\s)sudo\b", cmd_to_run))
         if uses_sudo and not re.search(r"\bsudo\s+-n\b", cmd_to_run):
             check = await asyncio.create_subprocess_exec(

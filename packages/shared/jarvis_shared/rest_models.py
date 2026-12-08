@@ -462,6 +462,10 @@ class RevenueOracleConfig(BaseModel):
     currency: str = "EUR"
     providers: list[RevenueProviderLiteral] = Field(default_factory=_default_revenue_providers)
     baseline_eur: float = 0.0
+    since: str | None = None
+    self_emails: list[str] = Field(default_factory=list)
+    self_card_fingerprints: list[str] = Field(default_factory=list)
+    require_payout: bool = False
     last_observed_eur: float = 0.0
     last_checked_at: str | None = None
     achieved: bool = False
@@ -480,7 +484,9 @@ class GoalWakeRequest(BaseModel):
 
 
 class MissionConfig(BaseModel):
+    kind: Literal["general", "earn"] = "general"
     persistent: bool = False
+    user_paused: bool = False
     stop_loss_usd: float | None = Field(default=None, gt=0.0, le=500.0)
     max_wall_days: int | None = Field(default=None, ge=1, le=365)
     lessons: list[str] = Field(default_factory=list)
@@ -492,7 +498,11 @@ class EarnMissionCreate(BaseModel):
     max_wall_days: int | None = Field(default=7, ge=1, le=365)
     target_eur: float = Field(default=1.0, gt=0.0, le=100000.0)
     tools: list[str] | None = None
+    allow_shell: bool = False
     unblock_domains: list[str] | None = None
+    self_emails: list[str] = Field(default_factory=list)
+    self_card_fingerprints: list[str] = Field(default_factory=list)
+    require_payout: bool = False
     extra_instructions: str = Field(default="", max_length=2000)
     orchestrator_model: str | None = None
     notify_on_finish: bool = True

@@ -7,6 +7,7 @@ import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Iterator, Literal
 from urllib.parse import urlparse
 
@@ -18,6 +19,7 @@ from ..security import is_forbidden_ip_address, validate_http_target_host
 __all__ = [
     "ACTIVE_GOAL_ID",
     "ACTIVE_GOAL_SCOPE",
+    "ACTIVE_MISSION_WORKDIR",
     "AUTONOMY_SETTING_KEY",
     "AutonomyPolicy",
     "DEFAULT_BLOCKED_DOMAINS",
@@ -33,18 +35,26 @@ ACTIVE_GOAL_SCOPE: ContextVar[GoalAutonomyScope | None] = ContextVar(
     "jarvis_active_goal_scope", default=None
 )
 ACTIVE_GOAL_ID: ContextVar[str | None] = ContextVar("jarvis_active_goal_id", default=None)
+ACTIVE_MISSION_WORKDIR: ContextVar[Path | None] = ContextVar(
+    "jarvis_active_mission_workdir", default=None
+)
 
 
 @contextmanager
 def scoped_goal_autonomy(
-    scope: GoalAutonomyScope | None, *, goal_id: str | None = None
+    scope: GoalAutonomyScope | None,
+    *,
+    goal_id: str | None = None,
+    mission_workdir: Path | None = None,
 ) -> Iterator[None]:
     """Active temporairement une portee d'autonomie scopee pour l'objectif courant."""
     scope_token = ACTIVE_GOAL_SCOPE.set(scope)
     id_token = ACTIVE_GOAL_ID.set(goal_id)
+    wd_token = ACTIVE_MISSION_WORKDIR.set(mission_workdir)
     try:
         yield
     finally:
+        ACTIVE_MISSION_WORKDIR.reset(wd_token)
         ACTIVE_GOAL_ID.reset(id_token)
         ACTIVE_GOAL_SCOPE.reset(scope_token)
 
