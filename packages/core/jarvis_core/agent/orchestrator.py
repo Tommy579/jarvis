@@ -257,6 +257,7 @@ class GoalOrchestrator:
         self._last_worker_finish_seq = 0
         self._last_verification_seq = 0
         self._seq_counter = 0
+        self._hit_daily_budget = False
 
         ask_terminal_approval, _ = extract_ask_flag(goal.goal)
         self.supervisor = SubagentSupervisor(
@@ -1061,11 +1062,23 @@ class GoalOrchestrator:
         async def _pivot_strategy(reason: str, new_direction: str) -> dict[str, Any]:
             if self.supervisor.active_runs():
                 await self.supervisor.stop_all()
+            old_titles = [
+                s.title for s in self.goal.subtasks if s.status not in ("completed", "skipped")
+            ]
             self.goal.pivot_count += 1
             for sub in self.goal.subtasks:
                 if sub.status not in ("completed", "skipped"):
                     sub.status = "skipped"
                     sub.updated_at = utc_now_iso()
+            lesson = f"Pivot #{self.goal.pivot_count} : {reason}"
+            if old_titles:
+                lesson += f" (echec sur {', '.join(old_titles[:3])})"
+            lesson += f" -> {new_direction}"
+            if self.goal.mission_config is None:
+                self.goal.mission_config = MissionConfig()
+            self.goal.mission_config.lessons.append(lesson[:300])
+            if len(self.goal.mission_config.lessons) > 30:
+                self.goal.mission_config.lessons = self.goal.mission_config.lessons[-30:]
             self.goal.current_phase = f"Pivot stratégique #{self.goal.pivot_count}"
             self._record_event(
                 "pivot",
@@ -1519,6 +1532,7 @@ class GoalOrchestrator:
             return self.goal
         except BudgetExceededError as exc:
             await self.supervisor.stop_all()
+            self._hit_daily_budget = True
             self.goal.status = "paused_budget"
             self.goal.current_phase = "Plafond journalier atteint"
             self.goal.pause_reason = str(exc)
@@ -1680,9 +1694,12 @@ class GoalManager:
         if goal.status == "completed":
             icon = "🎯"
             urgency = UrgencyLevel.IMPORTANT
-        elif goal.status in ("waiting_user", "paused_budget", "paused"):
+        elif goal.status in ("waiting_user", "paused_budget", "paused", "sleeping"):
             icon = "⏸️"
             urgency = UrgencyLevel.IMPORTANT
+        elif goal.status == "abandoned":
+            icon = "🛑"
+            urgency = UrgencyLevel.URGENT
         elif goal.status == "cancelled":
             icon = "🛑"
             urgency = UrgencyLevel.NORMAL
@@ -1806,13 +1823,20 @@ class GoalManager:
 
         initial_msgs: list[Message] | None = None
         if resume_context:
+            lessons_txt = ""
+            if record.mission_config and record.mission_config.lessons:
+                bullets = "\n".join(f"- {item}" for item in record.mission_config.lessons[-15:])
+                lessons_txt = (
+                    f"\n\nLeçons des stratégies déjà tentées (ne pas répéter) :\n{bullets}"
+                )
             initial_msgs = [
                 Message(role=Role.SYSTEM, content=orch._orchestrator_system_prompt()),
                 Message(
                     role=Role.USER,
                     content=(
                         f"Reprise de l'objectif :\n{record.goal}\n\n"
-                        f"État actuel des sous-tâches :\n{json.dumps(orch._summarize_state(), ensure_ascii=False)}\n\n"
+                        f"État actuel des sous-tâches :\n{json.dumps(orch._summarize_state(), ensure_ascii=False)}"
+                        f"{lessons_txt}\n\n"
                         f"Nouvelle consigne / reprise :\n{resume_context}"
                     ),
                 ),
@@ -1827,6 +1851,106 @@ class GoalManager:
                 if final_goal.status == "completed":
                     self._recovery_attempted.discard(record.id)
                     await self._notify_goal_status(final_goal)
+                    return
+
+                mc = final_goal.mission_config
+                oracle_done = bool(
+                    final_goal.revenue_oracle is not None and final_goal.revenue_oracle.achieved
+                )
+                if (
+                    mc is not None
+                    and mc.persistent
+                    and not oracle_done
+                    and final_goal.status in ("paused_budget", "paused")
+                ):
+                    if self.policy.emergency_stop:
+                        await self._notify_goal_status(final_goal)
+                        return
+
+                    stop_loss_hit = (
+                        mc.stop_loss_usd is not None
+                        and final_goal.cost_usd >= float(mc.stop_loss_usd)
+                    )
+                    wall_expired = False
+                    if mc.max_wall_days is not None:
+                        try:
+                            created_dt = datetime.fromisoformat(final_goal.created_at)
+                            if (datetime.now(timezone.utc) - created_dt) >= timedelta(
+                                days=int(mc.max_wall_days)
+                            ):
+                                wall_expired = True
+                        except Exception:
+                            wall_expired = False
+
+                    if stop_loss_hit or wall_expired:
+                        reason_label = (
+                            f"Stop-loss atteint (${final_goal.cost_usd:.4f} / ${mc.stop_loss_usd:.2f})"
+                            if stop_loss_hit
+                            else f"Échéance maximale atteinte ({mc.max_wall_days} jours)"
+                        )
+                        spent_eur = (
+                            final_goal.autonomy_scope.spent_eur
+                            if final_goal.autonomy_scope is not None
+                            else 0.0
+                        )
+                        lessons_summary = (
+                            "; ".join(mc.lessons[-5:]) if mc.lessons else "aucune leçon enregistrée"
+                        )
+                        final_goal.status = "abandoned"
+                        final_goal.current_phase = "Mission abandonnée"
+                        final_goal.finished_at = utc_now_iso()
+                        final_goal.final_summary = (
+                            f"{reason_label}. Coût LLM : ${final_goal.cost_usd:.4f} | "
+                            f"Dépenses : {spent_eur:.2f} EUR | Leçons : {lessons_summary}"
+                        )
+                        orch._record_event("error", final_goal.final_summary)
+                        self._persist_goal(final_goal)
+                        await self._notify_goal_status(final_goal)
+                        return
+
+                    if orch._hit_daily_budget:
+                        now_utc = datetime.now(timezone.utc)
+                        next_wake = (now_utc + timedelta(days=1)).replace(
+                            hour=0, minute=5, second=0, microsecond=0
+                        )
+                        final_goal.status = "sleeping"
+                        final_goal.wake_at = next_wake.isoformat()
+                        final_goal.sleep_reason = (
+                            "Plafond journalier LLM atteint — reprise automatique demain."
+                        )
+                        final_goal.current_phase = f"Veille plafond journalier jusqu'à {final_goal.wake_at[:16]}Z"
+                        orch._record_event("sleep", final_goal.sleep_reason)
+                        self._persist_goal(final_goal)
+                        await self._notify_goal_status(final_goal)
+                        return
+
+                    remaining_usd = (
+                        float(mc.stop_loss_usd) - final_goal.cost_usd
+                        if mc.stop_loss_usd is not None
+                        else 2.0
+                    )
+                    extra_usd = round(min(2.0, max(0.05, remaining_usd)), 4)
+                    lessons_msg = (
+                        "\nLeçons déjà apprises :\n"
+                        + "\n".join(f"- {l}" for l in mc.lessons[-10:])
+                        if mc.lessons
+                        else ""
+                    )
+                    resume_msg = (
+                        "Mission persistante : l'objectif financier n'est pas encore atteint. "
+                        "Appelle `pivot_strategy` pour proposer une NOUVELLE approche différente des essais précédents."
+                        f"{lessons_msg}"
+                    )
+                    if self._bg_tasks.get(record.id) is current_task:
+                        self._bg_tasks.pop(record.id, None)
+                    if self._orchestrators.get(record.id) is orch:
+                        self._orchestrators.pop(record.id, None)
+                    self.steer_goal(
+                        final_goal.id,
+                        resume_msg,
+                        resume=True,
+                        extra_budget_usd=extra_usd,
+                    )
                     return
 
                 if final_goal.status == "failed" and not self.policy.emergency_stop:

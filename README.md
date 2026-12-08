@@ -105,6 +105,7 @@ leurs seules dependances declarees, puis `jarvis_core.api.server` doit s'importe
 | Mises à jour | notifiées, non automatiques | `/api/updates/check` + carte « Version et sauvegardes » |
 | Sauvegardes | prêt | API `sqlite3.backup`, rotation, restauration refusée sous un serveur actif |
 | Diagnostic | prêt | `jarvis doctor`, rotation des journaux, `/api/version` |
+| Mission persistante (`earn`) | prêt | `jarvis mission earn`, `POST /api/missions/earn`, stop-loss USD, `spend_money` plafonné (`LedgerOnlyProvider`) |
 | Sécurité | auditée | 28 constats corrigés, CI `security` (bandit, pip-audit, npm audit) |
 | Intégrité des releases | SHA-256 | `SHA256SUMS` joint à chaque release, vérifié à l'installation |
 | Conteneur | prêt | image non-root, healthcheck, compose loopback |
@@ -144,3 +145,20 @@ jarvis doctor                # python, venv, .env, cles, base, disque, port, int
 
 Les journaux vivent dans `~/.local/state/jarvis/` (`launch.log`, `jarvis-core.log`) et sont
 rotationnes a 5 Mo par le lanceur, pour ne pas grossir indefiniment.
+
+## Mission persistante
+
+JARVIS permet de lancer côté humain une mission autonome orientée revenu (« gagne 1 € ») avec
+droits scopés, coffre-fort de secrets (`{{vault:CLE}}`), dépenses plafonnées (`spend_money` via
+`LedgerOnlyProvider` en attente d'un fournisseur de carte dédié) et reprise automatique jusqu'à
+validation de l'oracle financier live (`stripe`, `polar`) ou atteinte du stop-loss :
+
+```bash
+jarvis mission earn --max-spend-eur 0 --stop-loss-usd 15
+```
+
+- L'agent ne peut jamais s'accorder de droits (`autonomy_scope` et `mission_config` restent
+  exclusivement côté humain via CLI ou `POST /api/missions/earn`).
+- En cas de secret manquant (mot de passe, IBAN, KYC), la mission passe en `waiting_user` sans
+  relance automatique jusqu'à votre réponse.
+- `emergency_stop` interrompt immédiatement l'exécution, les relances et les dépenses.

@@ -2,6 +2,22 @@
 
 Format inspire de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
 
+## [Non publie]
+
+### Ajoute
+
+- **Preset de mission `earn`** (`jarvis_core.missions.build_earn_mission`, CLI `jarvis mission earn`,
+  endpoint `POST /api/missions/earn`) : configure côté humain uniquement les droits scopés
+  (`write_file`, `run_command`, `mail_send`, `browser_upload_file`, déblocage `stripe.com`/`polar.sh`),
+  l'oracle financier live (`stripe`, `polar`) et le mode persistant.
+- **Outil `spend_money` plafonné** (`jarvis_core.integrations.spending`) : dépense en EUR bornée
+  atomiquement par `GoalAutonomyScope.max_spend_eur` avec verrou par objectif, persistance
+  SQLite de `spent_eur` et fournisseur `LedgerOnlyProvider` sans exposition de carte au LLM.
+- **Mode mission persistante avec stop-loss** (`MissionConfig`) : relance automatique après
+  `paused_budget`/`paused` avec injection des `lessons` issues de `pivot_strategy`, mise en veille
+  au lendemain en cas de plafond journalier LLM, abandon propre (`abandoned`) sur `stop_loss_usd`
+  ou `max_wall_days`, et attente stricte sur `waiting_user` / `emergency_stop`.
+
 ## [2.0.2] - 2026-11-27
 
 ### Corrige (sécurité)
