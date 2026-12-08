@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -229,7 +228,9 @@ def test_tiktok_connector_upload_draft_publish_status_and_ssrf(
             return None
 
         async def put(self, url: str, content: bytes = b"", headers: Any = None) -> httpx.Response:
-            uploaded_chunks.append({"url": url, "size": len(content), "headers": dict(headers or {})})
+            uploaded_chunks.append(
+                {"url": url, "size": len(content), "headers": dict(headers or {})}
+            )
             return httpx.Response(201, request=httpx.Request("PUT", url))
 
     monkeypatch.setattr(connector, "_oauth_request", fake_oauth_request)
@@ -238,7 +239,10 @@ def test_tiktok_connector_upload_draft_publish_status_and_ssrf(
     draft_res = asyncio.run(connector.upload_video_draft(video_path=str(video_file)))
     assert draft_res == {"ok": True, "mode": "inbox_draft", "publish_id": "v_inbox~1"}
     assert len(uploaded_chunks) == 1
-    assert uploaded_chunks[0]["headers"]["Content-Range"] == f"bytes 0-{len(video_bytes) - 1}/{len(video_bytes)}"
+    assert (
+        uploaded_chunks[0]["headers"]["Content-Range"]
+        == f"bytes 0-{len(video_bytes) - 1}/{len(video_bytes)}"
+    )
     assert uploaded_chunks[0]["headers"]["Content-Type"] == "video/mp4"
 
     pub_res = asyncio.run(

@@ -28,7 +28,7 @@ _BROWSER_PROFILE_SYSTEM_APPEND = (
     "3. Si `challenge_detected` est vrai dans `browser_snapshot`, une vérification humaine ou anti-bot bloque l'écran : signale le blocage sans boucler.\n"
     "4. `browser_snapshot` lit déjà tout le DOM : ne boucle JAMAIS sur `browser_scroll` + `browser_snapshot` si `at_bottom` ou `moved=false`. Si `has_more: true`, rappelle `browser_snapshot` avec `offset: <next_offset>`.\n"
     "5. Regroupe plusieurs appels `browser_fill` / `browser_select` / `browser_click` / `browser_drag` indépendants dans le MÊME tour (en parallèle), puis fais un seul `browser_snapshot` après le lot.\n"
-    "6. Si Chrome/Chromium n'est pas joignable sur CDP, tente `browser_launch`. Pour une web-app installée (`.desktop`), appelle `browser_launch(app=\"...\")`.\n"
+    '6. Si Chrome/Chromium n\'est pas joignable sur CDP, tente `browser_launch`. Pour une web-app installée (`.desktop`), appelle `browser_launch(app="...")`.\n'
     "7. `browser_fill` relit la valeur : si `verified` est faux ou nul, relis via `browser_snapshot` sans re-remplir à l'aveugle, et vérifie chaque soumission via `browser_snapshot`.\n"
     "8. Si un même média vidéo/audio revient plusieurs fois, n'appelle `browser_analyze_media` qu'UNE SEULE fois et réutilise l'analyse."
 )
@@ -359,9 +359,9 @@ class SubagentSupervisor:
                 provider_name = (
                     prof.provider if prof else ("openrouter" if "/" in model_id else "gemini")
                 )
-                fallback_override = [
-                    m for _, m in candidates if m != model_id
-                ] or [m for m in hocs_route.fallback if m != model_id]
+                fallback_override = [m for _, m in candidates if m != model_id] or [
+                    m for m in hocs_route.fallback if m != model_id
+                ]
             elif candidates:
                 provider_name = candidates[0][0].name
                 model_id = candidates[0][1]
@@ -383,13 +383,11 @@ class SubagentSupervisor:
             loop_role_name = "hocs"
         elif norm_profile == "browser":
             browser_route = self.router.get_role_route("browser")
-            model_id = (
-                self.catalog.resolve_model(
-                    requested_model or browser_route.model,
-                    role_profile=role_profile,
-                    require_vision=True,
-                    router=self.router,
-                )
+            model_id = self.catalog.resolve_model(
+                requested_model or browser_route.model,
+                role_profile=role_profile,
+                require_vision=True,
+                router=self.router,
             )
             prof = self.catalog.get(model_id)
             provider_name = (

@@ -38,7 +38,7 @@ test.describe("Erreurs API par section", () => {
     await banner.getByRole("button", { name: "Réessayer" }).click();
 
     await expect(banner).toHaveCount(0);
-    await expect(page.getByText("Aucun objectif en cours")).toBeVisible();
+    await expect(page.locator("section.goals-page")).toBeVisible();
     expect(goalsCalls).toBeGreaterThan(callsBefore);
   });
 

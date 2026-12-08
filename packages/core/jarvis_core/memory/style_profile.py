@@ -117,12 +117,7 @@ _FRANGLAIS_TERMS = {
 }
 
 _EMOJI_RE = re.compile(
-    "["
-    "\U0001f300-\U0001f64f"
-    "\U0001f680-\U0001f6ff"
-    "\U0001f900-\U0001f9ff"
-    "\u2600-\u27bf"
-    "]+",
+    "[\U0001f300-\U0001f64f\U0001f680-\U0001f6ff\U0001f900-\U0001f9ff\u2600-\u27bf]+",
     flags=re.UNICODE,
 )
 
@@ -202,9 +197,7 @@ class StyleProfileStore:
 
         alpha_chars = [ch for ch in cleaned if ch.isalpha()]
         is_lowercase = (
-            1.0
-            if (not alpha_chars or sum(1 for ch in alpha_chars if ch.isupper()) <= 0)
-            else 0.0
+            1.0 if (not alpha_chars or sum(1 for ch in alpha_chars if ch.isupper()) <= 0) else 0.0
         )
         has_exclam = 1.0 if ("!" in cleaned or "?" in cleaned) else 0.0
         franglais_hits = sum(1 for w in words if w in _FRANGLAIS_TERMS)
@@ -221,9 +214,7 @@ class StyleProfileStore:
             if pat.search(cleaned):
                 casual_counts[term] = int(casual_counts.get(term, 0)) + 1
         if len(casual_counts) > 20:
-            casual_counts = dict(
-                sorted(casual_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:20]
-            )
+            casual_counts = dict(sorted(casual_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:20])
         profile["casual_counts"] = casual_counts
 
         emoji_counts: dict[str, int] = dict(profile.get("emoji_counts") or {})
@@ -231,9 +222,7 @@ class StyleProfileStore:
             for ch in match:
                 emoji_counts[ch] = int(emoji_counts.get(ch, 0)) + 1
         if len(emoji_counts) > 8:
-            emoji_counts = dict(
-                sorted(emoji_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
-            )
+            emoji_counts = dict(sorted(emoji_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8])
         profile["emoji_counts"] = emoji_counts
 
         samples = list(profile.get("recent_samples") or [])

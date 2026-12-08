@@ -17,7 +17,7 @@ from jarvis_core.memory.storage import MemoryStorage
 from jarvis_core.memory.style_profile import MAX_PROMPT_CHARS, StyleProfileStore
 from jarvis_core.memory.wiki import MarkdownWiki
 from jarvis_core.tools.registry import ToolRegistry
-from jarvis_shared.models import Message, Role, StreamDelta, Usage
+from jarvis_shared.models import StreamDelta, Usage
 
 
 def test_style_profile_store_toggle_and_budget(tmp_path: Path) -> None:

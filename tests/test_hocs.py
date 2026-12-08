@@ -73,9 +73,7 @@ async def test_gemini_404_propagates_to_router_hocs_fallback(
         name = "openrouter"
         api_key = "test-or-key"
 
-        async def complete(
-            self, model: str, messages: list[Message], **_: Any
-        ) -> StreamDelta:
+        async def complete(self, model: str, messages: list[Message], **_: Any) -> StreamDelta:
             called_models.append(("openrouter", model))
             return StreamDelta(
                 text='{"verdict":"PASS","missing_or_broken":[],"clean_message":"OR OK."}',
@@ -252,9 +250,7 @@ async def test_supervisor_hocs_profile_disallows_write_and_uses_hocs_route() -> 
         name = "gemini"
         api_key = "k"
 
-        async def complete(
-            self, model: str, messages: list[Message], **_: Any
-        ) -> StreamDelta:
+        async def complete(self, model: str, messages: list[Message], **_: Any) -> StreamDelta:
             seen_prompts.append((model, messages[0].content))
             return StreamDelta(
                 text='{"verdict":"PASS","missing_or_broken":[],"clean_message":"Parfait."}',
@@ -404,7 +400,9 @@ def test_sanitize_pushed_message_single_sentence_greeting_and_preamble_urls() ->
     assert "http://127.0.0.1:8765" in s4
 
 
-def test_hocs_readonly_shell_strict_allowlist_blocks_subshells_wrappers_and_combined_flags() -> None:
+def test_hocs_readonly_shell_strict_allowlist_blocks_subshells_wrappers_and_combined_flags() -> (
+    None
+):
     for allowed in (
         "ls -la",
         "ss -tulpn",
@@ -487,9 +485,7 @@ async def test_hocs_three_step_fallback_neon_argon_deepseek_never_downgrades_to_
         name = "openrouter"
         api_key = "test-or-key"
 
-        async def complete(
-            self, model: str, messages: list[Message], **_: Any
-        ) -> StreamDelta:
+        async def complete(self, model: str, messages: list[Message], **_: Any) -> StreamDelta:
             called.append(("openrouter", model))
             return StreamDelta(
                 text='{"verdict":"PASS","missing_or_broken":[],"clean_message":"DeepSeek HOCS OK."}',
@@ -634,6 +630,3 @@ def test_parse_hocs_verdict_handles_escaped_quotes_and_braces_in_json() -> None:
     verdict = parse_hocs_verdict(raw)
     assert verdict.passed is False
     assert verdict.missing_or_broken == ['Sortie reçue: "erreur {inattendue"']
-
-
-

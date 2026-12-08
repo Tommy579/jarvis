@@ -14,12 +14,14 @@ import yaml
 
 class SkillValidationError(ValueError):
     """Levée lorsqu'un skill ne respecte pas les critères de validation requis."""
+
     pass
 
 
 @dataclass
 class Skill:
     """Représente un skill Jarvis chargé et validé."""
+
     name: str
     description: str
     path: Path

@@ -526,9 +526,7 @@ class AgentLoop:
                     if txt:
                         lines.append(f"{m.role.value}: {' '.join(txt.split())[:400]}")
                     if m.tool_calls:
-                        lines.append(
-                            "tool_calls: " + ", ".join(tc.name for tc in m.tool_calls[:8])
-                        )
+                        lines.append("tool_calls: " + ", ".join(tc.name for tc in m.tool_calls[:8]))
                 transcript = "\n".join(lines)[-12000:]
                 if transcript:
                     prompt_msgs = [
@@ -726,12 +724,8 @@ class AgentLoop:
 
                 ok = bool(res.get("ok"))
                 usage_raw = res.get(TOOL_USAGE_KEY)
-                cost = (
-                    float(usage_raw.get("cost_usd", 0.0)) if isinstance(usage_raw, dict) else 0.0
-                )
-                model_used = (
-                    str(usage_raw.get("model", "")) if isinstance(usage_raw, dict) else ""
-                )
+                cost = float(usage_raw.get("cost_usd", 0.0)) if isinstance(usage_raw, dict) else 0.0
+                model_used = str(usage_raw.get("model", "")) if isinstance(usage_raw, dict) else ""
                 self._background_subagent_results.append(
                     {
                         "subagent_id": sub_id,
@@ -837,18 +831,12 @@ class AgentLoop:
                 try:
                     res = await _execute_subagent(task_item, role, None)
                 except Exception as exc:
-                    await _emit_general_subagent_status(
-                        sub_id, task_item, "failed", error=str(exc)
-                    )
+                    await _emit_general_subagent_status(sub_id, task_item, "failed", error=str(exc))
                     raise
                 ok = bool(res.get("ok"))
                 usage_raw = res.get(TOOL_USAGE_KEY)
-                cost = (
-                    float(usage_raw.get("cost_usd", 0.0)) if isinstance(usage_raw, dict) else 0.0
-                )
-                model_used = (
-                    str(usage_raw.get("model", "")) if isinstance(usage_raw, dict) else ""
-                )
+                cost = float(usage_raw.get("cost_usd", 0.0)) if isinstance(usage_raw, dict) else 0.0
+                model_used = str(usage_raw.get("model", "")) if isinstance(usage_raw, dict) else ""
                 await _emit_general_subagent_status(
                     sub_id,
                     task_item,
@@ -1325,7 +1313,10 @@ class AgentLoop:
                             async for delta in self.router.stream(**stream_kwargs):
                                 if on_heartbeat is not None:
                                     now_hb = time.monotonic()
-                                    if now_hb - last_stream_hb_mono >= self.STREAM_HEARTBEAT_INTERVAL_S:
+                                    if (
+                                        now_hb - last_stream_hb_mono
+                                        >= self.STREAM_HEARTBEAT_INTERVAL_S
+                                    ):
                                         last_stream_hb_mono = now_hb
                                         await self._maybe_call(
                                             on_heartbeat,

@@ -104,15 +104,16 @@ def resolve_heartbeat_env(env: HeartbeatEnv | None = None) -> HeartbeatEnvConfig
     repo_path = resolve_heartbeat_repo_path()
     repo_env = _read_repo_env_fallback(repo_path) if target == "prod" else {}
 
-    default_url = "http://127.0.0.1:4321" if target == "local" else repo_env.get("PUBLIC_SITE_URL", "")
+    default_url = (
+        "http://127.0.0.1:4321" if target == "local" else repo_env.get("PUBLIC_SITE_URL", "")
+    )
     site_url = os.environ.get(f"{prefix}URL", default_url).strip().rstrip("/")
     supabase_url = (
         os.environ.get(f"{prefix}SUPABASE_URL", "").strip()
         or repo_env.get("PUBLIC_SUPABASE_URL", "")
     ).rstrip("/")
-    supabase_key = (
-        os.environ.get(f"{prefix}SUPABASE_SERVICE_KEY", "").strip()
-        or repo_env.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    supabase_key = os.environ.get(f"{prefix}SUPABASE_SERVICE_KEY", "").strip() or repo_env.get(
+        "SUPABASE_SERVICE_ROLE_KEY", ""
     )
 
     raw_price = os.environ.get("HEARTBEAT_PRO_PRICE_EUR", "9").strip()
@@ -263,217 +264,6 @@ class HeartbeatConnector:
             if should_close:
                 await client.aclose()
 
-    async def get_railway_status(
-        self,
-        env: HeartbeatEnv | None = None,
-        *,
-        hours: int = 24,
-    ) -> dict[str, Any]:
-        """Lit le statut Railway (deploiements, trafic HTTP, metriques) et la sonde web."""
-        cfg = resolve_heartbeat_env(env)
-        health = await self.check_health(cfg.env)
-        if not cfg.has_railway:
-            return {
-                "ok": bool(health.get("ok")),
-                "env": cfg.env,
-                "railway_configured": False,
-                "site_url": cfg.site_url or None,
-                "health": health,
-                "note": "Definir HEARTBEAT_RAILWAY_TOKEN dans .env pour les metriques Railway.",
-            }
-
-        client, should_close = self._get_client()
-        try:
-            # 1. Tente d'abord un Project-Access-Token (qui connait directement projectId/environmentId)
-            pt_resp = await client.post(
-                "https://backboard.railway.app/graphql/v2",
-                headers={
-                    "Project-Access-Token": cfg.railway_token,
-                    "Content-Type": "application/json",
-                },
-                json={"query": "{ projectToken { projectId environmentId } }"},
-            )
-            pt_data = (pt_resp.json() or {}).get("data") or {}
-            pt_info = pt_data.get("projectToken")
-            if isinstance(pt_info, dict) and pt_info.get("projectId"):
-                headers = {
-                    "Project-Access-Token": cfg.railway_token,
-                    "Content-Type": "application/json",
-                }
-                project_id = str(pt_info["projectId"])
-                env_id = str(pt_info.get("environmentId") or cfg.railway_env_id or "")
-            else:
-                headers = {
-                    "Authorization": f"Bearer {cfg.railway_token}",
-                    "Content-Type": "application/json",
-                }
-                project_id = cfg.railway_project_id
-                env_id = cfg.railway_env_id
-
-            if not project_id:
-                return {
-                    "ok": False,
-                    "env": cfg.env,
-                    "railway_configured": True,
-                    "error": "HEARTBEAT_RAILWAY_PROJECT_ID manquant pour ce token compte Railway.",
-                    "health": health,
-                }
-
-            gql = """
-            query($projectId: String!, $envId: String) {
-              project(id: $projectId) {
-                id
-                name
-                services {
-                  edges {
-                    node {
-                      id
-                      name
-                    }
-                  }
-                }
-              }
-              deployments(first: 10, input: { projectId: $projectId, environmentId: $envId }) {
-                edges {
-                  node {
-                    id
-                    status
-                    createdAt
-                    serviceId
-                    staticUrl
-                  }
-                }
-              }
-            }
-            """
-            resp = await client.post(
-                "https://backboard.railway.app/graphql/v2",
-                headers=headers,
-                json={
-                    "query": gql,
-                    "variables": {"projectId": project_id, "envId": env_id or None},
-                },
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-            if payload.get("errors") and not (payload.get("data") or {}).get("project"):
-                return {
-                    "ok": False,
-                    "env": cfg.env,
-                    "railway_configured": True,
-                    "error": str(payload["errors"][0].get("message") or payload["errors"]),
-                    "health": health,
-                }
-            data = payload.get("data") or {}
-            proj = data.get("project") or {}
-            deps_by_service: dict[str, list[dict[str, Any]]] = {}
-            for edge in (data.get("deployments") or {}).get("edges") or []:
-                dnode = edge.get("node") or {}
-                sid = str(dnode.get("serviceId") or "")
-                deps_by_service.setdefault(sid, []).append(dnode)
-
-            services: list[dict[str, Any]] = []
-            for edge in (proj.get("services") or {}).get("edges") or []:
-                snode = edge.get("node") or {}
-                sid = str(snode.get("id") or "")
-                services.append(
-                    {
-                        "id": sid,
-                        "name": snode.get("name"),
-                        "latest_deployments": deps_by_service.get(sid, [])[:3],
-                    }
-                )
-            return {
-                "ok": True,
-                "env": cfg.env,
-                "railway_configured": True,
-                "project": {"id": proj.get("id"), "name": proj.get("name")},
-                "environment_id": env_id or None,
-                "services": services,
-                "health": health,
-                "window_hours": hours,
-            }
-        except Exception as exc:
-            return {
-                "ok": False,
-                "env": cfg.env,
-                "railway_configured": True,
-                "error": str(exc),
-                "health": health,
-            }
-        finally:
-            if should_close:
-                await client.aclose()
-
-    async def get_polar_metrics(
-        self,
-        env: HeartbeatEnv | None = None,
-        *,
-        days: int = 7,
-    ) -> dict[str, Any]:
-        """Lit les abonnes, commandes et revenus Polar (Portal) + Supabase."""
-        cfg = resolve_heartbeat_env(env)
-        kpis = await self.get_business_kpis(cfg.env, days=days)
-        base_out: dict[str, Any] = {
-            "ok": bool(kpis.get("ok")) or bool(cfg.polar_access_token),
-            "env": cfg.env,
-            "polar_configured": cfg.has_polar,
-            "polar_api_configured": bool(cfg.polar_access_token),
-            "polar_org_slug": cfg.polar_org_slug or None,
-            "polar_product_id": cfg.polar_product_id or None,
-            "supabase_kpis": kpis,
-        }
-        if not cfg.polar_access_token:
-            return base_out
-
-        api_base = (
-            "https://sandbox-api.polar.sh/v1"
-            if cfg.polar_server == "sandbox"
-            else "https://api.polar.sh/v1"
-        )
-        headers = {"Authorization": f"Bearer {cfg.polar_access_token}"}
-        client, should_close = self._get_client()
-        try:
-            subs_resp, orders_resp = await asyncio.gather(
-                client.get(f"{api_base}/subscriptions/", headers=headers, params={"limit": 100}),
-                client.get(f"{api_base}/orders/", headers=headers, params={"limit": 100}),
-            )
-            subs_resp.raise_for_status()
-            orders_resp.raise_for_status()
-            subs_items = (subs_resp.json() or {}).get("items") or []
-            orders_items = (orders_resp.json() or {}).get("items") or []
-
-            cutoff = _iso_utc(_utc_now() - timedelta(days=max(1, days)))
-            active_subs = [s for s in subs_items if s.get("status") in ("active", "trialing")]
-            new_subs = [s for s in subs_items if str(s.get("created_at") or "") >= cutoff]
-            recent_orders = [o for o in orders_items if str(o.get("created_at") or "") >= cutoff]
-            revenue_cents = sum(int(o.get("total_amount") or o.get("amount") or 0) for o in recent_orders)
-
-            base_out["polar"] = {
-                "total_subscriptions": len(subs_items),
-                "active_subscriptions": len(active_subs),
-                "new_subscriptions_window": len(new_subs),
-                "recent_orders_count": len(recent_orders),
-                "recent_revenue_eur": round(revenue_cents / 100.0, 2),
-                "latest_orders": [
-                    {
-                        "id": o.get("id"),
-                        "created_at": o.get("created_at"),
-                        "amount_eur": round(int(o.get("total_amount") or o.get("amount") or 0) / 100.0, 2),
-                        "status": o.get("status"),
-                    }
-                    for o in recent_orders[:5]
-                ],
-            }
-            base_out["ok"] = True
-            return base_out
-        except Exception as exc:
-            base_out["polar_error"] = str(exc)
-            return base_out
-        finally:
-            if should_close:
-                await client.aclose()
-
     async def _pg_patch(
         self,
         cfg: HeartbeatEnvConfig,
@@ -505,217 +295,6 @@ class HeartbeatConnector:
             if should_close:
                 await client.aclose()
 
-    async def get_railway_status(
-        self,
-        env: HeartbeatEnv | None = None,
-        *,
-        hours: int = 24,
-    ) -> dict[str, Any]:
-        """Lit le statut Railway (deploiements, trafic HTTP, metriques) et la sonde web."""
-        cfg = resolve_heartbeat_env(env)
-        health = await self.check_health(cfg.env)
-        if not cfg.has_railway:
-            return {
-                "ok": bool(health.get("ok")),
-                "env": cfg.env,
-                "railway_configured": False,
-                "site_url": cfg.site_url or None,
-                "health": health,
-                "note": "Definir HEARTBEAT_RAILWAY_TOKEN dans .env pour les metriques Railway.",
-            }
-
-        client, should_close = self._get_client()
-        try:
-            # 1. Tente d'abord un Project-Access-Token (qui connait directement projectId/environmentId)
-            pt_resp = await client.post(
-                "https://backboard.railway.app/graphql/v2",
-                headers={
-                    "Project-Access-Token": cfg.railway_token,
-                    "Content-Type": "application/json",
-                },
-                json={"query": "{ projectToken { projectId environmentId } }"},
-            )
-            pt_data = (pt_resp.json() or {}).get("data") or {}
-            pt_info = pt_data.get("projectToken")
-            if isinstance(pt_info, dict) and pt_info.get("projectId"):
-                headers = {
-                    "Project-Access-Token": cfg.railway_token,
-                    "Content-Type": "application/json",
-                }
-                project_id = str(pt_info["projectId"])
-                env_id = str(pt_info.get("environmentId") or cfg.railway_env_id or "")
-            else:
-                headers = {
-                    "Authorization": f"Bearer {cfg.railway_token}",
-                    "Content-Type": "application/json",
-                }
-                project_id = cfg.railway_project_id
-                env_id = cfg.railway_env_id
-
-            if not project_id:
-                return {
-                    "ok": False,
-                    "env": cfg.env,
-                    "railway_configured": True,
-                    "error": "HEARTBEAT_RAILWAY_PROJECT_ID manquant pour ce token compte Railway.",
-                    "health": health,
-                }
-
-            gql = """
-            query($projectId: String!, $envId: String) {
-              project(id: $projectId) {
-                id
-                name
-                services {
-                  edges {
-                    node {
-                      id
-                      name
-                    }
-                  }
-                }
-              }
-              deployments(first: 10, input: { projectId: $projectId, environmentId: $envId }) {
-                edges {
-                  node {
-                    id
-                    status
-                    createdAt
-                    serviceId
-                    staticUrl
-                  }
-                }
-              }
-            }
-            """
-            resp = await client.post(
-                "https://backboard.railway.app/graphql/v2",
-                headers=headers,
-                json={
-                    "query": gql,
-                    "variables": {"projectId": project_id, "envId": env_id or None},
-                },
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-            if payload.get("errors") and not (payload.get("data") or {}).get("project"):
-                return {
-                    "ok": False,
-                    "env": cfg.env,
-                    "railway_configured": True,
-                    "error": str(payload["errors"][0].get("message") or payload["errors"]),
-                    "health": health,
-                }
-            data = payload.get("data") or {}
-            proj = data.get("project") or {}
-            deps_by_service: dict[str, list[dict[str, Any]]] = {}
-            for edge in (data.get("deployments") or {}).get("edges") or []:
-                dnode = edge.get("node") or {}
-                sid = str(dnode.get("serviceId") or "")
-                deps_by_service.setdefault(sid, []).append(dnode)
-
-            services: list[dict[str, Any]] = []
-            for edge in (proj.get("services") or {}).get("edges") or []:
-                snode = edge.get("node") or {}
-                sid = str(snode.get("id") or "")
-                services.append(
-                    {
-                        "id": sid,
-                        "name": snode.get("name"),
-                        "latest_deployments": deps_by_service.get(sid, [])[:3],
-                    }
-                )
-            return {
-                "ok": True,
-                "env": cfg.env,
-                "railway_configured": True,
-                "project": {"id": proj.get("id"), "name": proj.get("name")},
-                "environment_id": env_id or None,
-                "services": services,
-                "health": health,
-                "window_hours": hours,
-            }
-        except Exception as exc:
-            return {
-                "ok": False,
-                "env": cfg.env,
-                "railway_configured": True,
-                "error": str(exc),
-                "health": health,
-            }
-        finally:
-            if should_close:
-                await client.aclose()
-
-    async def get_polar_metrics(
-        self,
-        env: HeartbeatEnv | None = None,
-        *,
-        days: int = 7,
-    ) -> dict[str, Any]:
-        """Lit les abonnes, commandes et revenus Polar (Portal) + Supabase."""
-        cfg = resolve_heartbeat_env(env)
-        kpis = await self.get_business_kpis(cfg.env, days=days)
-        base_out: dict[str, Any] = {
-            "ok": bool(kpis.get("ok")) or bool(cfg.polar_access_token),
-            "env": cfg.env,
-            "polar_configured": cfg.has_polar,
-            "polar_api_configured": bool(cfg.polar_access_token),
-            "polar_org_slug": cfg.polar_org_slug or None,
-            "polar_product_id": cfg.polar_product_id or None,
-            "supabase_kpis": kpis,
-        }
-        if not cfg.polar_access_token:
-            return base_out
-
-        api_base = (
-            "https://sandbox-api.polar.sh/v1"
-            if cfg.polar_server == "sandbox"
-            else "https://api.polar.sh/v1"
-        )
-        headers = {"Authorization": f"Bearer {cfg.polar_access_token}"}
-        client, should_close = self._get_client()
-        try:
-            subs_resp, orders_resp = await asyncio.gather(
-                client.get(f"{api_base}/subscriptions/", headers=headers, params={"limit": 100}),
-                client.get(f"{api_base}/orders/", headers=headers, params={"limit": 100}),
-            )
-            subs_resp.raise_for_status()
-            orders_resp.raise_for_status()
-            subs_items = (subs_resp.json() or {}).get("items") or []
-            orders_items = (orders_resp.json() or {}).get("items") or []
-
-            cutoff = _iso_utc(_utc_now() - timedelta(days=max(1, days)))
-            active_subs = [s for s in subs_items if s.get("status") in ("active", "trialing")]
-            new_subs = [s for s in subs_items if str(s.get("created_at") or "") >= cutoff]
-            recent_orders = [o for o in orders_items if str(o.get("created_at") or "") >= cutoff]
-            revenue_cents = sum(int(o.get("total_amount") or o.get("amount") or 0) for o in recent_orders)
-
-            base_out["polar"] = {
-                "total_subscriptions": len(subs_items),
-                "active_subscriptions": len(active_subs),
-                "new_subscriptions_window": len(new_subs),
-                "recent_orders_count": len(recent_orders),
-                "recent_revenue_eur": round(revenue_cents / 100.0, 2),
-                "latest_orders": [
-                    {
-                        "id": o.get("id"),
-                        "created_at": o.get("created_at"),
-                        "amount_eur": round(int(o.get("total_amount") or o.get("amount") or 0) / 100.0, 2),
-                        "status": o.get("status"),
-                    }
-                    for o in recent_orders[:5]
-                ],
-            }
-            base_out["ok"] = True
-            return base_out
-        except Exception as exc:
-            base_out["polar_error"] = str(exc)
-            return base_out
-        finally:
-            if should_close:
-                await client.aclose()
-
     async def check_health(self, env: HeartbeatEnv | None = None) -> dict[str, Any]:
         """Verifie la sante de l'application web (/api/health), de Supabase et du worker."""
         cfg = resolve_heartbeat_env(env)
@@ -734,7 +313,11 @@ class HeartbeatConnector:
             try:
                 resp = await client.get(f"{cfg.site_url}/api/health")
                 latency_ms = int((time.monotonic() - t0) * 1000)
-                body = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+                body = (
+                    resp.json()
+                    if resp.headers.get("content-type", "").startswith("application/json")
+                    else {}
+                )
                 web_ok = resp.status_code == 200 and bool(body.get("ok", True))
                 web_status = {
                     "checked": True,
@@ -1060,7 +643,11 @@ class HeartbeatConnector:
     ) -> dict[str, Any]:
         cfg = resolve_heartbeat_env(env)
         if not cfg.has_supabase:
-            return {"ok": False, "env": cfg.env, "error": f"Supabase non configure pour '{cfg.env}'."}
+            return {
+                "ok": False,
+                "env": cfg.env,
+                "error": f"Supabase non configure pour '{cfg.env}'.",
+            }
         params: dict[str, str] = {
             "select": "id,monitor_id,kind,started_at,resolved_at,duration_sec,cause,notified_at,recovery_notified_at,monitors(name,slug,kind,state)",
             "order": "started_at.desc",
@@ -1082,7 +669,11 @@ class HeartbeatConnector:
     ) -> dict[str, Any]:
         cfg = resolve_heartbeat_env(env)
         if not cfg.has_supabase:
-            return {"ok": False, "env": cfg.env, "error": f"Supabase non configure pour '{cfg.env}'."}
+            return {
+                "ok": False,
+                "env": cfg.env,
+                "error": f"Supabase non configure pour '{cfg.env}'.",
+            }
         params = {
             "select": "id,monitor_id,incident_id,kind,status,attempts,last_error,next_attempt_at,claimed_at,created_at",
             "status": "in.(failed,sending)",
@@ -1105,7 +696,11 @@ class HeartbeatConnector:
         """Remet des notifications en echec a l'etat pending pour un nouvel envoi par le worker."""
         cfg = resolve_heartbeat_env(env)
         if not cfg.has_supabase:
-            return {"ok": False, "env": cfg.env, "error": f"Supabase non configure pour '{cfg.env}'."}
+            return {
+                "ok": False,
+                "env": cfg.env,
+                "error": f"Supabase non configure pour '{cfg.env}'.",
+            }
 
         try:
             if notification_ids:
@@ -1160,7 +755,11 @@ class HeartbeatConnector:
         """Met en pause ou reprend un monitor Heartbeat."""
         cfg = resolve_heartbeat_env(env)
         if not cfg.has_supabase:
-            return {"ok": False, "env": cfg.env, "error": f"Supabase non configure pour '{cfg.env}'."}
+            return {
+                "ok": False,
+                "env": cfg.env,
+                "error": f"Supabase non configure pour '{cfg.env}'.",
+            }
         try:
             safe_id = _validate_uuid(monitor_id)
             updated = await self._pg_patch(
@@ -1450,7 +1049,9 @@ class HeartbeatConnector:
             active_subs = [s for s in subs_items if s.get("status") in ("active", "trialing")]
             new_subs = [s for s in subs_items if str(s.get("created_at") or "") >= cutoff]
             recent_orders = [o for o in orders_items if str(o.get("created_at") or "") >= cutoff]
-            revenue_cents = sum(int(o.get("total_amount") or o.get("amount") or 0) for o in recent_orders)
+            revenue_cents = sum(
+                int(o.get("total_amount") or o.get("amount") or 0) for o in recent_orders
+            )
 
             base_out["polar"] = {
                 "total_subscriptions": len(subs_items),
@@ -1462,7 +1063,9 @@ class HeartbeatConnector:
                     {
                         "id": o.get("id"),
                         "created_at": o.get("created_at"),
-                        "amount_eur": round(int(o.get("total_amount") or o.get("amount") or 0) / 100.0, 2),
+                        "amount_eur": round(
+                            int(o.get("total_amount") or o.get("amount") or 0) / 100.0, 2
+                        ),
                         "status": o.get("status"),
                     }
                     for o in recent_orders[:5]
@@ -1514,7 +1117,9 @@ def verify_heartbeat_signature(
     if abs(current - timestamp) > tolerance_sec:
         return False, "timestamp_out_of_tolerance"
 
-    body_text = raw_body.decode("utf-8", errors="strict") if isinstance(raw_body, bytes) else raw_body
+    body_text = (
+        raw_body.decode("utf-8", errors="strict") if isinstance(raw_body, bytes) else raw_body
+    )
     expected = hmac.new(
         secret.encode("utf-8"),
         f"{timestamp}.{body_text}".encode("utf-8"),

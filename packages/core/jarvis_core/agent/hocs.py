@@ -40,7 +40,7 @@ HOCS_SYSTEM_APPEND: Final[str] = (
     "```json\n"
     '{"verdict": "PASS", "missing_or_broken": [], "clean_message": "Message net et factuel en 1 à 3 phrases."}\n'
     "```\n"
-    "(ou `\"verdict\": \"FAIL\"` avec `\"missing_or_broken\": [\"...\"]` et `\"clean_message\": \"\"`)."
+    '(ou `"verdict": "FAIL"` avec `"missing_or_broken": ["..."]` et `"clean_message": ""`).'
 )
 
 _ALLOWED_READONLY_BINARIES: Final[frozenset[str]] = frozenset(
@@ -160,9 +160,7 @@ _ENV_ASSIGN_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _OUTER_UNTRUSTED_RE: Final[re.Pattern[str]] = re.compile(
     r"^\s*<untrusted\b[^>]*>(.*)</untrusted>\s*$", re.DOTALL | re.IGNORECASE
 )
-_ANY_UNTRUSTED_TAG_RE: Final[re.Pattern[str]] = re.compile(
-    r"</?untrusted\b[^>]*>", re.IGNORECASE
-)
+_ANY_UNTRUSTED_TAG_RE: Final[re.Pattern[str]] = re.compile(r"</?untrusted\b[^>]*>", re.IGNORECASE)
 _FENCED_JSON_RE: Final[re.Pattern[str]] = re.compile(
     r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE
 )
@@ -440,7 +438,10 @@ def _validate_tokens(tokens: list[str]) -> tuple[bool, str | None]:
                         method = rest[j + 1].upper() if j + 1 < len(rest) else ""
                         j += 2
                     if method not in ("GET", "HEAD"):
-                        return False, f"Méthode HTTP `curl --request {method}` interdite en lecture seule."
+                        return (
+                            False,
+                            f"Méthode HTTP `curl --request {method}` interdite en lecture seule.",
+                        )
                     continue
             elif tok.startswith("-") and len(tok) > 1:
                 short_chars = tok[1:]
@@ -481,7 +482,10 @@ def _validate_tokens(tokens: list[str]) -> tuple[bool, str | None]:
             if mod in _ALLOWED_PYTHON_MODULES:
                 return True, None
             return False, f"Module `python -m {mod}` non autorisé en lecture seule."
-        return False, "Exécution directe de script Python interdite (utilise `pytest` ou `python -m py_compile`)."
+        return (
+            False,
+            "Exécution directe de script Python interdite (utilise `pytest` ou `python -m py_compile`).",
+        )
 
     if exe == "cargo":
         non_flags = [t for t in rest if not t.startswith("-")]
@@ -639,9 +643,7 @@ def build_hocs_dossier(goal: GoalRecord, candidate_summary: str) -> str:
                             tools_used.append(t_str)
 
         raw_worker = (
-            sub.result
-            or (sub.runs[-1].result_summary if sub.runs else "")
-            or (sub.error or "")
+            sub.result or (sub.runs[-1].result_summary if sub.runs else "") or (sub.error or "")
         )
         latest_summary = _ANY_UNTRUSTED_TAG_RE.sub("", raw_worker).strip()[:900]
         subtask_blocks.append(
@@ -769,9 +771,7 @@ def parse_hocs_verdict(raw_output: str, fallback_summary: str = "") -> HocsVerdi
             missing = [_ANY_UNTRUSTED_TAG_RE.sub("", raw_missing).strip()]
 
         raw_clean = str(parsed.get("clean_message") or "").strip()
-        clean_msg = sanitize_pushed_message(
-            raw_clean or (fallback_summary if passed else "")
-        )
+        clean_msg = sanitize_pushed_message(raw_clean or (fallback_summary if passed else ""))
         if not passed and not missing:
             missing = [clean_msg or "Objectif incomplet ou vérification HOCS en échec."]
         return HocsVerdict(
@@ -801,9 +801,7 @@ def parse_hocs_verdict(raw_output: str, fallback_summary: str = "") -> HocsVerdi
         )
 
     missing_lines = [
-        line.lstrip("-*• ").strip()
-        for line in stripped_body.splitlines()
-        if line.strip()
+        line.lstrip("-*• ").strip() for line in stripped_body.splitlines() if line.strip()
     ]
     if not missing_lines:
         missing_lines = ["Le HOCS n'a pas pu confirmer la réussite complète de l'objectif."]

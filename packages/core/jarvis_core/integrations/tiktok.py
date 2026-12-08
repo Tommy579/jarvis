@@ -244,9 +244,7 @@ class TikTokIntegration(BaseIntegration):
         video_url: str | None = None,
     ) -> dict[str, Any]:
         """Envoie une video dans les brouillons (inbox) du compte TikTok."""
-        source_info, file_meta = self._build_source_info(
-            video_path=video_path, video_url=video_url
-        )
+        source_info, file_meta = self._build_source_info(video_path=video_path, video_url=video_url)
         resp = await self._oauth_request(
             "POST",
             f"{_TIKTOK_API_BASE}/post/publish/inbox/video/init/",
@@ -287,9 +285,7 @@ class TikTokIntegration(BaseIntegration):
                 f"privacy_level invalide ({privacy_level}). "
                 f"Attendu : {', '.join(sorted(_ALLOWED_PRIVACY_LEVELS))}."
             )
-        source_info, file_meta = self._build_source_info(
-            video_path=video_path, video_url=video_url
-        )
+        source_info, file_meta = self._build_source_info(video_path=video_path, video_url=video_url)
         post_info: dict[str, Any] = {
             "title": (title or "").strip()[:2200],
             "privacy_level": privacy_level,

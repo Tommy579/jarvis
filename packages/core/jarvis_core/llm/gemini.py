@@ -333,7 +333,11 @@ class GeminiProvider(LLMProvider):
 
     @staticmethod
     def _format_orphaned_tool_result(tr: Any) -> str:
-        raw = tr.output if isinstance(tr.output, str) else json.dumps(tr.output, ensure_ascii=False, default=str)
+        raw = (
+            tr.output
+            if isinstance(tr.output, str)
+            else json.dumps(tr.output, ensure_ascii=False, default=str)
+        )
         snippet = raw if len(raw) <= 1200 else raw[:1200] + "…"
         return f"[Résultat outil précédent ({tr.name})] {snippet}"
 
@@ -379,9 +383,19 @@ class GeminiProvider(LLMProvider):
                 continue
 
             if msg.role == Role.TOOL:
-                can_emit_fn_response = bool(msg.tool_results) and bool(contents) and (
-                    (contents[-1]["role"] == "model" and self._has_part_key(contents[-1], "function_call"))
-                    or (contents[-1]["role"] == "user" and self._has_part_key(contents[-1], "function_response"))
+                can_emit_fn_response = (
+                    bool(msg.tool_results)
+                    and bool(contents)
+                    and (
+                        (
+                            contents[-1]["role"] == "model"
+                            and self._has_part_key(contents[-1], "function_call")
+                        )
+                        or (
+                            contents[-1]["role"] == "user"
+                            and self._has_part_key(contents[-1], "function_response")
+                        )
+                    )
                 )
                 if can_emit_fn_response:
                     fn_parts: list[Any] = [
@@ -397,7 +411,9 @@ class GeminiProvider(LLMProvider):
                         }
                         for tr in msg.tool_results
                     ]
-                    if contents[-1]["role"] == "user" and self._has_part_key(contents[-1], "function_response"):
+                    if contents[-1]["role"] == "user" and self._has_part_key(
+                        contents[-1], "function_response"
+                    ):
                         contents[-1]["parts"].extend(fn_parts)
                     else:
                         contents.append({"role": "user", "parts": fn_parts})
@@ -446,23 +462,37 @@ class GeminiProvider(LLMProvider):
                             }
                         }
                         sig = self._thought_signatures.get(tc.id)
-                        fc_part["thought_signature"] = sig if sig else self._FALLBACK_THOUGHT_SIGNATURE
+                        fc_part["thought_signature"] = (
+                            sig if sig else self._FALLBACK_THOUGHT_SIGNATURE
+                        )
                         parts.append(fc_part)
 
             if not parts:
                 continue
 
             if role == "user":
-                if contents and contents[-1]["role"] == "model" and self._has_part_key(contents[-1], "function_call"):
+                if (
+                    contents
+                    and contents[-1]["role"] == "model"
+                    and self._has_part_key(contents[-1], "function_call")
+                ):
                     synth_resp = self._synthetic_missing_tool_responses(contents[-1])
                     if synth_resp is not None:
                         contents.append(synth_resp)
                         contents.append({"role": "model", "parts": [{"text": "Bien reçu."}]})
-                elif contents and contents[-1]["role"] == "user" and self._has_part_key(contents[-1], "function_response"):
+                elif (
+                    contents
+                    and contents[-1]["role"] == "user"
+                    and self._has_part_key(contents[-1], "function_response")
+                ):
                     # Ne jamais fusionner un message utilisateur texte/image dans un tour function_response.
                     contents.append({"role": "model", "parts": [{"text": "Bien reçu."}]})
 
-                if contents and contents[-1]["role"] == "user" and not self._has_part_key(contents[-1], "function_response"):
+                if (
+                    contents
+                    and contents[-1]["role"] == "user"
+                    and not self._has_part_key(contents[-1], "function_response")
+                ):
                     contents[-1]["parts"].extend(parts)
                 else:
                     contents.append({"role": "user", "parts": parts})
@@ -497,9 +527,7 @@ class GeminiProvider(LLMProvider):
             # c'est AgentLoop qui controle les permissions niveaux 0..3.
             config["automatic_function_calling"] = {"disable": True}
         effective_thinking = (
-            thinking_mode
-            if thinking_mode is not None
-            else getattr(self, "thinking_mode", "auto")
+            thinking_mode if thinking_mode is not None else getattr(self, "thinking_mode", "auto")
         )
         # Borner le mode "auto" a 1024 tokens pour eviter des reflexions illimitees (30-40s).
         thinking_budgets = {
@@ -510,9 +538,7 @@ class GeminiProvider(LLMProvider):
             "high": 16384,
         }
         if effective_thinking in thinking_budgets:
-            config["thinking_config"] = {
-                "thinking_budget": thinking_budgets[effective_thinking]
-            }
+            config["thinking_config"] = {"thinking_budget": thinking_budgets[effective_thinking]}
         effective_model = self._resolve_vertex_model(model) if self.vertexai else model
         return effective_model, contents, config
 

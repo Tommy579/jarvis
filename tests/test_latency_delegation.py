@@ -214,4 +214,3 @@ async def test_delegate_subagents_is_non_blocking_by_default() -> None:
     completed = [p for et, p in events if et == "goal.subagent" and p.get("status") == "completed"]
     assert len(running) == 2
     assert len(completed) == 2
-

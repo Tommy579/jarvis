@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-
 from jarvis_core.agent.loop import AgentLoop
 from jarvis_core.api.server import JarvisCoreState, create_app
 from jarvis_core.llm.gemini import GeminiProvider
@@ -180,7 +179,9 @@ async def test_intraturn_compaction_shrinks_previous_tool_outputs(tmp_path: Path
         def is_role_provider_trusted_for_highly_private(self, _role: str) -> bool:
             return False
 
-        async def stream(self, *, role: str, messages: list[Message], **kwargs: Any) -> AsyncIterator[StreamDelta]:
+        async def stream(
+            self, *, role: str, messages: list[Message], **kwargs: Any
+        ) -> AsyncIterator[StreamDelta]:
             _ = (role, kwargs)
             lengths = [
                 len(str(tr.output))
@@ -193,7 +194,9 @@ async def test_intraturn_compaction_shrinks_previous_tool_outputs(tmp_path: Path
             if step <= 2:
                 yield StreamDelta(
                     text="",
-                    tool_calls=[ToolCall(id=f"tc_{step}", name="big_tool", arguments={"idx": step})],
+                    tool_calls=[
+                        ToolCall(id=f"tc_{step}", name="big_tool", arguments={"idx": step})
+                    ],
                     usage=Usage(model="fake", provider="fake", tokens_in=500, tokens_out=10),
                 )
             else:

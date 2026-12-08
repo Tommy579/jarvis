@@ -273,9 +273,7 @@ class LLMRouter:
 
     def get_role_route(self, role_name: str) -> RoleRoute:
         return (
-            self.roles.get(role_name)
-            or DEFAULT_ROLE_ROUTES.get(role_name)
-            or self.roles["agent"]
+            self.roles.get(role_name) or DEFAULT_ROLE_ROUTES.get(role_name) or self.roles["agent"]
         )
 
     @staticmethod
@@ -412,8 +410,8 @@ class LLMRouter:
             token in msg
             for token in (
                 "(402)",
-                "code\":402",
-                "code\": 402",
+                'code":402',
+                'code": 402',
                 "requires more credits",
                 "insufficient credits",
                 "openrouter_credits",
@@ -479,9 +477,7 @@ class LLMRouter:
                     "exhausted": exhausted,
                     "available": available,
                     "credits_remaining_usd": None,
-                    "models_count": sum(
-                        1 for c in self.capabilities.values() if c.provider == pid
-                    ),
+                    "models_count": sum(1 for c in self.capabilities.values() if c.provider == pid),
                     "detail": detail,
                 }
             )
@@ -736,7 +732,8 @@ class LLMRouter:
                         self._openrouter_fallback_slugs(route.fallback)
                         if provider.name == "openrouter"
                         else (
-                            [m for p, m in candidates if p.name == "gemini" and m != model_id] or None
+                            [m for p, m in candidates if p.name == "gemini" and m != model_id]
+                            or None
                             if provider.name == "gemini"
                             else None
                         )
@@ -848,7 +845,8 @@ class LLMRouter:
                         self._openrouter_fallback_slugs(route.fallback)
                         if provider.name == "openrouter"
                         else (
-                            [m for p, m in candidates if p.name == "gemini" and m != model_id] or None
+                            [m for p, m in candidates if p.name == "gemini" and m != model_id]
+                            or None
                             if provider.name == "gemini"
                             else None
                         )

@@ -36,6 +36,7 @@ from jarvis_shared.models import (
     ToolCall,
     Usage,
 )
+from jarvis_shared.rest_models import GoalRecord
 from pydantic import BaseModel
 
 
@@ -1317,7 +1318,11 @@ async def test_complete_goal_hocs_rejects_incomplete_work_then_passes_after_fix(
                         ],
                     ),
                     Usage(
-                        model=model, provider="openrouter", tokens_in=15, tokens_out=15, cost_usd=0.0001
+                        model=model,
+                        provider="openrouter",
+                        tokens_in=15,
+                        tokens_out=15,
+                        cost_usd=0.0001,
                     ),
                 )
             if _has_active_runs_in_last_tool(messages):
@@ -1334,11 +1339,19 @@ async def test_complete_goal_hocs_rejects_incomplete_work_then_passes_after_fix(
                         ],
                     ),
                     Usage(
-                        model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                        model=model,
+                        provider="openrouter",
+                        tokens_in=10,
+                        tokens_out=10,
+                        cost_usd=0.0001,
                     ),
                 )
             last_outs = _tool_outputs(messages)
-            if last_outs and isinstance(last_outs[-1], dict) and last_outs[-1].get("passed") is False:
+            if (
+                last_outs
+                and isinstance(last_outs[-1], dict)
+                and last_outs[-1].get("passed") is False
+            ):
                 if not fix_done:
                     fix_done = True
                     return (
@@ -1382,7 +1395,9 @@ async def test_complete_goal_hocs_rejects_incomplete_work_then_passes_after_fix(
                         )
                     ],
                 ),
-                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                Usage(
+                    model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                ),
             )
 
         if "PROFIL: HOCS" in sys_txt:
@@ -1478,12 +1493,20 @@ async def test_complete_goal_hocs_circuit_breaker_pauses_after_three_rejections(
                             ToolCall(
                                 id="m1",
                                 name="mark_subtask",
-                                arguments={"subtask_id": "s1", "status": "completed", "summary": "Fait"},
+                                arguments={
+                                    "subtask_id": "s1",
+                                    "status": "completed",
+                                    "summary": "Fait",
+                                },
                             ),
                         ],
                     ),
                     Usage(
-                        model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                        model=model,
+                        provider="openrouter",
+                        tokens_in=10,
+                        tokens_out=10,
+                        cost_usd=0.0001,
                     ),
                 )
             return (
@@ -1498,7 +1521,9 @@ async def test_complete_goal_hocs_circuit_breaker_pauses_after_three_rejections(
                         )
                     ],
                 ),
-                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                Usage(
+                    model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                ),
             )
 
         if "PROFIL: HOCS" in sys_txt:
@@ -1667,7 +1692,11 @@ async def test_complete_goal_runs_hocs_even_when_allowed_models_restricted(
                         ],
                     ),
                     Usage(
-                        model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                        model=model,
+                        provider="openrouter",
+                        tokens_in=10,
+                        tokens_out=10,
+                        cost_usd=0.0001,
                     ),
                 )
             if _has_active_runs_in_last_tool(messages):
@@ -1684,7 +1713,11 @@ async def test_complete_goal_runs_hocs_even_when_allowed_models_restricted(
                         ],
                     ),
                     Usage(
-                        model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                        model=model,
+                        provider="openrouter",
+                        tokens_in=10,
+                        tokens_out=10,
+                        cost_usd=0.0001,
                     ),
                 )
             return (
@@ -1699,7 +1732,9 @@ async def test_complete_goal_runs_hocs_even_when_allowed_models_restricted(
                         )
                     ],
                 ),
-                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                Usage(
+                    model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                ),
             )
 
         if "PROFIL: HOCS" in sys_txt:
@@ -1802,7 +1837,13 @@ async def test_start_goals_launches_multiple_orchestrators_in_parallel(tmp_path:
                             )
                         ],
                     ),
-                    Usage(model=model, provider="openrouter", tokens_in=5, tokens_out=5, cost_usd=0.0001),
+                    Usage(
+                        model=model,
+                        provider="openrouter",
+                        tokens_in=5,
+                        tokens_out=5,
+                        cost_usd=0.0001,
+                    ),
                 )
             if len(outputs) == 1:
                 return (
@@ -1817,7 +1858,13 @@ async def test_start_goals_launches_multiple_orchestrators_in_parallel(tmp_path:
                             )
                         ],
                     ),
-                    Usage(model=model, provider="openrouter", tokens_in=5, tokens_out=5, cost_usd=0.0001),
+                    Usage(
+                        model=model,
+                        provider="openrouter",
+                        tokens_in=5,
+                        tokens_out=5,
+                        cost_usd=0.0001,
+                    ),
                 )
             return (
                 Message(
@@ -1831,7 +1878,9 @@ async def test_start_goals_launches_multiple_orchestrators_in_parallel(tmp_path:
                         )
                     ],
                 ),
-                Usage(model=model, provider="openrouter", tokens_in=5, tokens_out=5, cost_usd=0.0001),
+                Usage(
+                    model=model, provider="openrouter", tokens_in=5, tokens_out=5, cost_usd=0.0001
+                ),
             )
         return (
             Message(
@@ -1894,18 +1943,19 @@ async def test_start_goals_launches_multiple_orchestrators_in_parallel(tmp_path:
 async def test_gemini_never_ends_with_model_turn() -> None:
     """GeminiProvider.complete garantit que contents ne se termine jamais par un tour 'model'."""
     from types import SimpleNamespace
+
     from jarvis_core.llm.gemini import GeminiProvider
 
     captured_contents: list[list[dict[str, Any]]] = []
 
     class _FakeModels:
-        def generate_content(self, *, model: str, contents: list[dict[str, Any]], config: Any) -> Any:
+        def generate_content(
+            self, *, model: str, contents: list[dict[str, Any]], config: Any
+        ) -> Any:
             captured_contents.append(contents)
             return SimpleNamespace(
                 candidates=[
-                    SimpleNamespace(
-                        content=SimpleNamespace(parts=[SimpleNamespace(text="OK")])
-                    )
+                    SimpleNamespace(content=SimpleNamespace(parts=[SimpleNamespace(text="OK")]))
                 ],
                 usage_metadata=SimpleNamespace(
                     prompt_token_count=5, candidates_token_count=2, cached_content_token_count=0
@@ -1955,7 +2005,9 @@ async def test_gemini_never_ends_with_model_turn() -> None:
             Message(
                 role=Role.ASSISTANT,
                 content="",
-                tool_calls=[ToolCall(id="tc2", name="delegate_subagents", arguments={"tasks": ["a", "b"]})],
+                tool_calls=[
+                    ToolCall(id="tc2", name="delegate_subagents", arguments={"tasks": ["a", "b"]})
+                ],
             ),
         ],
     )
@@ -1968,9 +2020,7 @@ async def test_goal_manager_auto_restart_and_recovery_escalation(tmp_path: Path)
     from jarvis_core.attention.engine import AttentionDecision
     from jarvis_shared.models import NotificationRecord
 
-    catalog = ModelSelectionCatalog(
-        allowed_override=["gemini-4-argon", "gemini-4-carbon"]
-    )
+    catalog = ModelSelectionCatalog(allowed_override=["gemini-4-argon", "gemini-4-carbon"])
 
     attempts = 0
 
@@ -1990,7 +2040,9 @@ async def test_goal_manager_auto_restart_and_recovery_escalation(tmp_path: Path)
         if "SOUS-AGENT AUTONOME" in sys_txt:
             return (
                 Message(role=Role.ASSISTANT, content="Sous-tâche terminée."),
-                Usage(model=model, provider="openrouter", tokens_in=5, tokens_out=5, cost_usd=0.0001),
+                Usage(
+                    model=model, provider="openrouter", tokens_in=5, tokens_out=5, cost_usd=0.0001
+                ),
             )
         attempts += 1
         if attempts <= 2:
@@ -2020,7 +2072,9 @@ async def test_goal_manager_auto_restart_and_recovery_escalation(tmp_path: Path)
                         )
                     ],
                 ),
-                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                Usage(
+                    model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                ),
             )
         last_trs = next(
             (m.tool_results for m in reversed(messages) if getattr(m, "tool_results", None)),
@@ -2042,7 +2096,9 @@ async def test_goal_manager_auto_restart_and_recovery_escalation(tmp_path: Path)
                         )
                     ],
                 ),
-                Usage(model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001),
+                Usage(
+                    model=model, provider="openrouter", tokens_in=10, tokens_out=10, cost_usd=0.0001
+                ),
             )
         return (
             Message(
@@ -2101,7 +2157,9 @@ async def test_goal_manager_auto_restart_and_recovery_escalation(tmp_path: Path)
 
     prov_fail = _ScriptedGoalProvider(_always_fail)
     _, router_fail, _, _ = _make_db_and_router(tmp_path / "fail_case", prov_fail)
-    alert_q2: asyncio.Queue[tuple[NotificationRecord, AttentionDecision]] = asyncio.Queue(maxsize=10)
+    alert_q2: asyncio.Queue[tuple[NotificationRecord, AttentionDecision]] = asyncio.Queue(
+        maxsize=10
+    )
     recovery_calls2: list[tuple[str, str]] = []
 
     async def _recovery_fail(goal: GoalRecord, err: str) -> bool:
@@ -2134,6 +2192,3 @@ async def test_goal_manager_auto_restart_and_recovery_escalation(tmp_path: Path)
     assert not alert_q2.empty()
     notif, _ = alert_q2.get_nowait()
     assert "Erreur persistante Gemini 400" in notif.message
-
-
-

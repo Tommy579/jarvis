@@ -220,7 +220,9 @@ async def test_agent_loop_closes_history_after_error_following_tool_call(tmp_pat
             return False
 
         def get_role_route(self, role: str) -> RoleRoute:
-            return RoleRoute(role_name=role, model="deepseek/deepseek-v4.1-flash-1017", provider="openrouter")
+            return RoleRoute(
+                role_name=role, model="deepseek/deepseek-v4.1-flash-1017", provider="openrouter"
+            )
 
         async def stream(self, **kwargs: Any) -> AsyncIterator[StreamDelta]:
             nonlocal step
@@ -324,7 +326,9 @@ async def test_router_stream_error_preserves_primary_and_fallback_causes() -> No
     )
 
     with pytest.raises(ProviderError) as exc_info:
-        async for _ in router.stream(role="agent", messages=[Message(role=Role.USER, content="hi")]):
+        async for _ in router.stream(
+            role="agent", messages=[Message(role=Role.USER, content="hi")]
+        ):
             pass
 
     err_str = str(exc_info.value)

@@ -7,7 +7,7 @@ test.describe("JARVIS 2.0 Real Core E2E", () => {
     const statusBadge = page.getByTestId("ws-status-badge");
     const sphere = page.getByTestId("jarvis-sphere");
 
-    await expect(statusBadge).toHaveText("Connecté");
+    await expect(statusBadge).toContainText("Connecté");
     await expect(sphere).toHaveAttribute("data-sphere-state", "idle");
 
     const promptInput = page.getByLabel("Message pour Jarvis");

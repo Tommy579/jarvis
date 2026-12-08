@@ -78,7 +78,9 @@ class TikTokUploadDraftArgs(BaseModel):
 
 
 class TikTokPublishVideoArgs(BaseModel):
-    title: str = Field(..., min_length=1, max_length=2200, description="Legende / description avec hashtags.")
+    title: str = Field(
+        ..., min_length=1, max_length=2200, description="Legende / description avec hashtags."
+    )
     privacy_level: Literal[
         "SELF_ONLY",
         "MUTUAL_FOLLOW_FRIENDS",
@@ -109,7 +111,9 @@ class TikTokPublishVideoArgs(BaseModel):
 
 
 class TikTokPublishStatusArgs(BaseModel):
-    publish_id: str = Field(..., min_length=1, description="Identifiant publish_id retourne par TikTok.")
+    publish_id: str = Field(
+        ..., min_length=1, description="Identifiant publish_id retourne par TikTok."
+    )
 
 
 class IntegrationToolkit:
@@ -264,7 +268,10 @@ class IntegrationToolkit:
     async def tiktok_creator_info(self, _args: TikTokCreatorInfoArgs) -> dict[str, Any]:
         connector = self._get_tiktok_connector()
         if connector is None:
-            return {"ok": False, "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations)."}
+            return {
+                "ok": False,
+                "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations).",
+            }
         try:
             return await connector.get_creator_info()
         except Exception as exc:
@@ -273,7 +280,10 @@ class IntegrationToolkit:
     async def tiktok_upload_draft(self, args: TikTokUploadDraftArgs) -> dict[str, Any]:
         connector = self._get_tiktok_connector()
         if connector is None:
-            return {"ok": False, "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations)."}
+            return {
+                "ok": False,
+                "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations).",
+            }
         try:
             return await connector.upload_video_draft(
                 video_path=args.video_path,
@@ -285,7 +295,10 @@ class IntegrationToolkit:
     async def tiktok_publish_video(self, args: TikTokPublishVideoArgs) -> dict[str, Any]:
         connector = self._get_tiktok_connector()
         if connector is None:
-            return {"ok": False, "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations)."}
+            return {
+                "ok": False,
+                "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations).",
+            }
         try:
             return await connector.publish_video(
                 title=args.title,
@@ -304,7 +317,10 @@ class IntegrationToolkit:
     async def tiktok_publish_status(self, args: TikTokPublishStatusArgs) -> dict[str, Any]:
         connector = self._get_tiktok_connector()
         if connector is None:
-            return {"ok": False, "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations)."}
+            return {
+                "ok": False,
+                "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations).",
+            }
         try:
             return await connector.fetch_publish_status(args.publish_id)
         except Exception as exc:

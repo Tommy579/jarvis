@@ -120,9 +120,7 @@ class RevenueOracle:
                 )
             else:
                 async with httpx.AsyncClient(timeout=15.0) as client:
-                    resp = await client.get(
-                        "https://api.stripe.com/v1/balance", headers=headers
-                    )
+                    resp = await client.get("https://api.stripe.com/v1/balance", headers=headers)
             resp.raise_for_status()
             payload = resp.json()
         except Exception as exc:
@@ -220,9 +218,9 @@ class RevenueOracleToolkit:
         self.oracle = oracle
 
     async def check_revenue_balance(self, args: CheckRevenueBalanceArgs) -> dict[str, Any]:
-        valid_provs = [
-            p for p in args.providers if p in ("stripe", "polar", "manual_ledger")
-        ] or ["manual_ledger"]
+        valid_provs = [p for p in args.providers if p in ("stripe", "polar", "manual_ledger")] or [
+            "manual_ledger"
+        ]
         cfg = RevenueOracleConfig(
             target_eur=args.target_eur,
             providers=valid_provs,  # type: ignore[arg-type]

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from pathlib import Path
 from typing import Any
 
 from jarvis_core.agent.loop import AgentLoop
@@ -128,7 +127,9 @@ async def test_agent_loop_refreshes_heartbeat_during_streaming(monkeypatch: Any)
     monkeypatch.setattr(AgentLoop, "STREAM_HEARTBEAT_INTERVAL_S", 0.005)
 
     beats: list[dict[str, Any]] = []
-    loop = AgentLoop(router=_SlowHeartbeatRouter(chunk_delay=0.01, total_chunks=3), tool_registry=ToolRegistry())
+    loop = AgentLoop(
+        router=_SlowHeartbeatRouter(chunk_delay=0.01, total_chunks=3), tool_registry=ToolRegistry()
+    )
     res = await loop.run_turn(
         user_input="Test heartbeat",
         channel="subagent",

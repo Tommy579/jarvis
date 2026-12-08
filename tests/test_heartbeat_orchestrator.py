@@ -64,63 +64,151 @@ async def test_heartbeat_connector_health_ops_kpis_and_writes(
         if request.method == "GET" and "/rest/v1/notifications" in url:
             if "status=eq.sending" in url:
                 return httpx.Response(
-                    200, json=[{"id": "11111111-1111-1111-1111-111111111111", "claimed_at": "2026-12-02T10:00:00Z"}]
+                    200,
+                    json=[
+                        {
+                            "id": "11111111-1111-1111-1111-111111111111",
+                            "claimed_at": "2026-12-02T10:00:00Z",
+                        }
+                    ],
                 )
             if "status=eq.failed" in url:
-                return httpx.Response(
-                    200, json=[{"id": "22222222-2222-2222-2222-222222222222"}]
-                )
+                return httpx.Response(200, json=[{"id": "22222222-2222-2222-2222-222222222222"}])
             return httpx.Response(
                 200,
                 json=[
-                    {"id": "22222222-2222-2222-2222-222222222222", "kind": "down", "status": "failed", "attempts": 5, "last_error": "timeout"},
-                    {"id": "33333333-3333-3333-3333-333333333333", "kind": "down", "status": "sent", "attempts": 1},
+                    {
+                        "id": "22222222-2222-2222-2222-222222222222",
+                        "kind": "down",
+                        "status": "failed",
+                        "attempts": 5,
+                        "last_error": "timeout",
+                    },
+                    {
+                        "id": "33333333-3333-3333-3333-333333333333",
+                        "kind": "down",
+                        "status": "sent",
+                        "attempts": 1,
+                    },
                 ],
             )
         if request.method == "GET" and "/rest/v1/monitors" in url:
             return httpx.Response(
                 200,
                 json=[
-                    {"id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "name": "Backup DB", "slug": "backup-db", "kind": "ping", "state": "DOWN", "paused": False, "needs_review": False, "consecutive_failures": 3},
-                    {"id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "name": "API Ping", "slug": "api-ping", "kind": "http", "state": "UP", "paused": False, "needs_review": True, "consecutive_failures": 0},
+                    {
+                        "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                        "name": "Backup DB",
+                        "slug": "backup-db",
+                        "kind": "ping",
+                        "state": "DOWN",
+                        "paused": False,
+                        "needs_review": False,
+                        "consecutive_failures": 3,
+                    },
+                    {
+                        "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                        "name": "API Ping",
+                        "slug": "api-ping",
+                        "kind": "http",
+                        "state": "UP",
+                        "paused": False,
+                        "needs_review": True,
+                        "consecutive_failures": 0,
+                    },
                 ],
             )
         if request.method == "GET" and "/rest/v1/incidents" in url:
             if "resolved_at=is.null" in url:
                 return httpx.Response(
                     200,
-                    json=[{"id": "inc-1", "monitor_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "kind": "down", "started_at": "2026-12-02T17:00:00Z", "cause": "no_ping"}],
+                    json=[
+                        {
+                            "id": "inc-1",
+                            "monitor_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                            "kind": "down",
+                            "started_at": "2026-12-02T17:00:00Z",
+                            "cause": "no_ping",
+                        }
+                    ],
                 )
             return httpx.Response(
                 200,
                 json=[
-                    {"id": "inc-1", "kind": "down", "started_at": "2026-12-02T17:00:00Z", "resolved_at": None, "duration_sec": None},
-                    {"id": "inc-2", "kind": "down", "started_at": "2026-12-02T14:00:00Z", "resolved_at": "2026-12-02T14:05:00Z", "duration_sec": 300},
+                    {
+                        "id": "inc-1",
+                        "kind": "down",
+                        "started_at": "2026-12-02T17:00:00Z",
+                        "resolved_at": None,
+                        "duration_sec": None,
+                    },
+                    {
+                        "id": "inc-2",
+                        "kind": "down",
+                        "started_at": "2026-12-02T14:00:00Z",
+                        "resolved_at": "2026-12-02T14:05:00Z",
+                        "duration_sec": 300,
+                    },
                 ],
             )
         if request.method == "GET" and "/rest/v1/users_profiles" in url:
             return httpx.Response(
                 200,
                 json=[
-                    {"id": "u1", "email": "alice@example.com", "plan": "pro", "subscription_status": "active", "created_at": "2026-12-02T18:00:00Z"},
-                    {"id": "u2", "email": "bob@example.com", "plan": "pro", "subscription_status": "past_due", "current_period_end": "2026-12-05T00:00:00Z", "created_at": "2026-11-01T10:00:00Z"},
-                    {"id": "u3", "email": "carol@example.com", "plan": "free", "subscription_status": "inactive", "created_at": "2026-11-28T10:00:00Z"},
+                    {
+                        "id": "u1",
+                        "email": "alice@example.com",
+                        "plan": "pro",
+                        "subscription_status": "active",
+                        "created_at": "2026-12-02T18:00:00Z",
+                    },
+                    {
+                        "id": "u2",
+                        "email": "bob@example.com",
+                        "plan": "pro",
+                        "subscription_status": "past_due",
+                        "current_period_end": "2026-12-05T00:00:00Z",
+                        "created_at": "2026-11-01T10:00:00Z",
+                    },
+                    {
+                        "id": "u3",
+                        "email": "carol@example.com",
+                        "plan": "free",
+                        "subscription_status": "inactive",
+                        "created_at": "2026-11-28T10:00:00Z",
+                    },
                 ],
             )
         if request.method == "GET" and "/rest/v1/billing_events" in url:
             return httpx.Response(
                 200,
-                json=[{"event_id": "evt_1", "event_type": "invoice.payment_failed", "user_id": "u2", "received_at": "2026-12-02T12:00:00Z"}],
+                json=[
+                    {
+                        "event_id": "evt_1",
+                        "event_type": "invoice.payment_failed",
+                        "user_id": "u2",
+                        "received_at": "2026-12-02T12:00:00Z",
+                    }
+                ],
             )
         if request.method == "PATCH":
             payload = json.loads(request.content.decode("utf-8"))
             patched_calls.append((url, payload))
             if "/rest/v1/notifications" in url:
-                return httpx.Response(200, json=[{"id": "22222222-2222-2222-2222-222222222222", "status": "pending"}])
+                return httpx.Response(
+                    200, json=[{"id": "22222222-2222-2222-2222-222222222222", "status": "pending"}]
+                )
             if "/rest/v1/monitors" in url:
                 return httpx.Response(
                     200,
-                    json=[{"id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "name": "Backup DB", "paused": True, "state": "DOWN"}],
+                    json=[
+                        {
+                            "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                            "name": "Backup DB",
+                            "paused": True,
+                            "state": "DOWN",
+                        }
+                    ],
                 )
         return httpx.Response(404, json={"error": f"unhandled {request.method} {url}"})
 
@@ -189,11 +277,12 @@ def test_verify_heartbeat_signature_and_event_formatting() -> None:
     now = 1_764_700_000
     valid_sig = _sign(secret, now, body)
     assert verify_heartbeat_signature(secret, valid_sig, body, now_sec=now) == (True, "ok")
-    assert verify_heartbeat_signature(secret, _sign("wrong", now, body), body, now_sec=now)[0] is False
     assert (
-        verify_heartbeat_signature(secret, _sign(secret, now - 600, body), body, now_sec=now)
-        == (False, "timestamp_out_of_tolerance")
+        verify_heartbeat_signature(secret, _sign("wrong", now, body), body, now_sec=now)[0] is False
     )
+    assert verify_heartbeat_signature(
+        secret, _sign(secret, now - 600, body), body, now_sec=now
+    ) == (False, "timestamp_out_of_tolerance")
 
     ev_type, summary, dedup = format_heartbeat_webhook_event(
         "down", json.loads(body), delivery_id="notif-42"

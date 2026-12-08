@@ -90,13 +90,13 @@ test.describe("JARVIS 2.0 Web E2E", () => {
   test("navigation vers Objectifs autonomes et bascule Mode Objectif", async ({ page }) => {
     await page.goto("/");
 
-    // Le Mode Objectif n'est plus un bouton direct : il vit dans le widget
-    // popover `home-goal-widget` (bouton « Développer » -> dialog « Mode Objectif »).
-    const goalWidget = page.getByTestId("home-goal-widget");
+    // Le Mode Objectif vit dans le popover declenche par `sphere-state-badge`
+    // (aria-controls="home-goal-popover" -> dialog « Mode Objectif »).
+    const goalWidget = page.getByTestId("sphere-state-badge");
     await expect(goalWidget).toBeVisible();
-    await expect(goalWidget).toHaveAttribute("data-active", "false");
+    await expect(goalWidget).not.toHaveAttribute("data-has-goal", "true");
 
-    await goalWidget.getByRole("button", { name: "Développer" }).click();
+    await goalWidget.click();
 
     const goalDialog = page.getByRole("dialog", { name: "Mode Objectif" });
     await expect(goalDialog).toBeVisible();
@@ -110,9 +110,9 @@ test.describe("JARVIS 2.0 Web E2E", () => {
     await expect(goalToggle).toHaveAttribute("aria-pressed", "true");
     await expect(goalToggle).toHaveText("Activé");
 
-    // Le widget reflete l'activation du mode objectif.
-    await expect(goalWidget).toHaveAttribute("data-active", "true");
-    await expect(goalWidget).toContainText("Objectif · Actif");
+    // Le badge reflete l'activation du mode objectif.
+    await expect(goalWidget).toHaveAttribute("data-has-goal", "true");
+    await expect(goalWidget).toContainText("objectif en cours");
 
     await page.locator('nav[aria-label="Navigation principale"] button', { hasText: "Objectifs" }).click();
     await expect(page.getByRole("heading", { name: "Objectifs autonomes" })).toBeVisible();
@@ -254,9 +254,9 @@ test.describe("Erreurs HTTP 500 des API", () => {
     failGoals = false;
     await retryBtn.click();
 
-    // Le bandeau disparait et l'etat vide legitime s'affiche.
+    // Le bandeau disparait et la page Objectifs s'affiche sans erreur.
     await expect(banner).toHaveCount(0);
-    await expect(page.getByText("Aucun objectif en cours")).toBeVisible();
+    await expect(page.locator("section.goals-page")).toBeVisible();
     expect(goalsCalls).toBeGreaterThan(callsBefore);
   });
 

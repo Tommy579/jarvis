@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-
 from jarvis_core.api.server import JarvisCoreState, create_app
 from jarvis_core.llm.catalog import ModelSelectionCatalog
 

@@ -156,9 +156,7 @@ class HeartbeatToolkit:
         )
         return {**res, "reason": args.reason}
 
-    async def heartbeat_restart_service(
-        self, args: HeartbeatRestartServiceArgs
-    ) -> dict[str, Any]:
+    async def heartbeat_restart_service(self, args: HeartbeatRestartServiceArgs) -> dict[str, Any]:
         res = await self.connector.restart_service(args.env, service=args.service)
         return {**res, "reason": args.reason}
 

@@ -341,4 +341,3 @@ def test_ws_voice_turn_marks_tts_streamed_and_never_duplicates(
             assert done_text["payload"].get("tts_streamed") is False
             assert [e for e in text_events if e["type"] == "tts.chunk"] == []
             assert synthesized == []
-

@@ -25,7 +25,6 @@ from ..notifications.policy import PolicyStore
 from ..security import wrap_untrusted_content
 from .presence import PresenceDetector, PresenceSnapshot
 
-
 BRIEFING_EVENT_TYPES: frozenset[str] = frozenset(
     {
         "routine.morning_briefing",

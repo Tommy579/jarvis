@@ -94,14 +94,9 @@ from jarvis_shared.version import app_version
 from jarvis_shared.ws_protocol import ClientWsEvent, SensorName
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-
-class UpdateSubagentModelsRequest(BaseModel):
-    models: list[str]
-
 from ..agent.heartbeat_orchestrator import HeartbeatDomain, HeartbeatOrchestrator
 from ..audio_ducking import SystemAudioDucker
 from ..autostart import get_autostart_status, set_autostart_enabled
-from ..missions import build_earn_mission
 from ..backup import (
     BackupError,
     backup_database,
@@ -161,6 +156,7 @@ from ..memory.import_legacy import import_legacy_profile
 from ..memory.schema import MemoryDatabase, utc_now_iso
 from ..memory.storage import MemoryStorage
 from ..memory.style_profile import StyleProfileStore
+from ..missions import build_earn_mission
 from ..notifications.policy import PolicyStore
 from ..onboarding.service import OnboardingService
 from ..resources import (
@@ -173,7 +169,6 @@ from ..resources import (
     resolve_web_dist as _resolve_web_dist,
 )
 from ..runtime import JarvisRuntime, build_runtime
-from ..skills import get_default_skills_dir, load_skills
 from ..scheduler.briefings import (
     agenda_from_events,
     build_evening_review,
@@ -191,10 +186,15 @@ from ..security import (
     verify_action_token,
     verify_session_cookie,
 )
+from ..skills import get_default_skills_dir, load_skills
 from ..updates import check_for_update
 from ..voice_profiles import VoiceProfileStore, decode_audio_to_16k
 
 logger = logging.getLogger(__name__)
+
+
+class UpdateSubagentModelsRequest(BaseModel):
+    models: list[str]
 
 
 class _SentenceTtsStreamer:
@@ -678,9 +678,7 @@ class JarvisCoreState:
             self.blacklist = default_blacklist
 
         if not self._is_isolated_test and not self.blacklist.global_paused:
-            cam_sensor = next(
-                (s for s in self.blacklist.sensors if s.sensor == "camera"), None
-            )
+            cam_sensor = next((s for s in self.blacklist.sensors if s.sensor == "camera"), None)
             if cam_sensor is not None and not cam_sensor.paused:
                 ok, cam_detail = self.camera.start()
                 if ok:
@@ -2115,7 +2113,9 @@ def _current_activity(core_state: JarvisCoreState) -> dict[str, Any]:
             tasks = []
     bg_subagents = [
         t
-        for t in (getattr(getattr(rt, "agent", None), "_background_subagent_tasks", {}) or {}).values()
+        for t in (
+            getattr(getattr(rt, "agent", None), "_background_subagent_tasks", {}) or {}
+        ).values()
         if not t.done()
     ]
     parts: list[str] = []
@@ -2208,18 +2208,11 @@ def _tg_format_skills(core_state: JarvisCoreState, query: str = "") -> str:
 
     q = (query or "").strip().lower()
     if q:
-        matches = [
-            s
-            for s in skills_list
-            if q in s.name.lower() or q in s.description.lower()
-        ]
+        matches = [s for s in skills_list if q in s.name.lower() or q in s.description.lower()]
         if not matches:
             return f"🧩 Skills & Outils — aucun skill ne correspond à « {query.strip()} » ({len(skills_list)} skill(s) chargé(s))."
         shown = matches[:15]
-        lines = [
-            f"- {s.name} : {s.description.splitlines()[0][:90]}"
-            for s in shown
-        ]
+        lines = [f"- {s.name} : {s.description.splitlines()[0][:90]}" for s in shown]
         extra = f"\n(+{len(matches) - len(shown)} autre(s))" if len(matches) > len(shown) else ""
         return (
             f"🧩 Skills & Outils — {len(matches)} résultat(s) pour « {query.strip()} » :\n"
@@ -2291,7 +2284,9 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
         cleared = core_state.db.clear_messages()
         if rt is not None and getattr(rt, "agent", None) is not None:
             rt.agent.clear_history()
-        return f"🧹 Nouvelle conversation démarrée ({cleared} message(s) effacé(s) et contexte vidé)."
+        return (
+            f"🧹 Nouvelle conversation démarrée ({cleared} message(s) effacé(s) et contexte vidé)."
+        )
     if cmd in ("context", "ctx"):
         runtime = core_state.ensure_runtime()
         info = await asyncio.to_thread(runtime.agent.inspect_context, "telegram")
@@ -3038,7 +3033,10 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     def clear_messages() -> dict[str, int]:
         core_state.close_visual_artifact(reason="conversation_cleared")
         context_cleared = 0
-        if core_state.runtime is not None and getattr(core_state.runtime, "agent", None) is not None:
+        if (
+            core_state.runtime is not None
+            and getattr(core_state.runtime, "agent", None) is not None
+        ):
             context_cleared = core_state.runtime.agent.clear_history()
         return {"cleared": core_state.db.clear_messages(), "context_cleared": context_cleared}
 
@@ -3493,7 +3491,10 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             if callable(fetch_credits):
                 try:
                     credit_info = await asyncio.wait_for(fetch_credits(), timeout=5.0)
-                    if isinstance(credit_info, dict) and credit_info.get("remaining_usd") is not None:
+                    if (
+                        isinstance(credit_info, dict)
+                        and credit_info.get("remaining_usd") is not None
+                    ):
                         rem = float(credit_info["remaining_usd"])
                         by_id["openrouter"]["credits_remaining_usd"] = rem
                         by_id["openrouter"]["detail"] = (
@@ -3508,7 +3509,9 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 if isinstance(caps, dict) and caps:
                     runtime.router.capabilities.update(caps)
                     by_id["openrouter"]["models_count"] = sum(
-                        1 for c in runtime.router.capabilities.values() if c.provider == "openrouter"
+                        1
+                        for c in runtime.router.capabilities.values()
+                        if c.provider == "openrouter"
                     )
             except Exception:
                 pass
@@ -4139,9 +4142,8 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="Un objet JSON est attendu.")
 
-        event_kind = (
-            request.headers.get("x-heartbeat-event", "").strip()
-            or str(body.get("event") or "down")
+        event_kind = request.headers.get("x-heartbeat-event", "").strip() or str(
+            body.get("event") or "down"
         )
         delivery_id = request.headers.get("x-heartbeat-delivery", "").strip() or None
         event_type, summary, dedup_key = format_heartbeat_webhook_event(
@@ -5257,6 +5259,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             tts.start()
             cancelled = False
             try:
+
                 async def _on_tool_call(tc: Any, risk_val: int) -> None:
                     if voice:
                         tts.flush()

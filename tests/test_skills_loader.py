@@ -11,7 +11,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "packages" / "core"))
 
-from jarvis_core.skills import (
+from jarvis_core.skills import (  # noqa: E402
     Skill,
     SkillValidationError,
     discover_skills,
@@ -265,9 +265,9 @@ def test_no_out_of_scope_skills() -> None:
 
     hermes_skills = _walk_skill_dir_names(Path.home() / ".hermes" / "skills")
     if hermes_skills:
-        in_scope = _walk_skill_dir_names(Path.home() / ".agents" / "skills") | _walk_skill_dir_names(
-            Path.home() / ".gemini"
-        )
+        in_scope = _walk_skill_dir_names(
+            Path.home() / ".agents" / "skills"
+        ) | _walk_skill_dir_names(Path.home() / ".gemini")
         hermes_only = hermes_skills - in_scope
         leaked_hermes = actual_dirs & hermes_only
         assert not leaked_hermes, (
@@ -293,7 +293,9 @@ def test_load_invalid_skill_variants(tmp_path: Path, bad_content: str) -> None:
         load_skill(skill_dir)
 
 
-def test_runtime_and_telegram_skills_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_runtime_and_telegram_skills_wiring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Vérifie le branchement du chargeur de skills dans JarvisRuntime et _tg_format_skills."""
     from jarvis_core.api.server import JarvisCoreState, _tg_format_skills
 

@@ -19,7 +19,18 @@ def test_usage_summary_periods_and_dynamic_providers(tmp_path: Path) -> None:
         conn.execute(
             "INSERT INTO llm_calls (id, ts, role, model, tokens_in, tokens_out, cost, latency_ms, provider, cached_tokens) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ("c2", today_iso, "coder", "deepseek/deepseek-v4.1-flash-1017", 400, 100, 0.01, 80.0, "openrouter", 0),
+            (
+                "c2",
+                today_iso,
+                "coder",
+                "deepseek/deepseek-v4.1-flash-1017",
+                400,
+                100,
+                0.01,
+                80.0,
+                "openrouter",
+                0,
+            ),
         )
         conn.execute(
             "INSERT INTO llm_calls (id, ts, role, model, tokens_in, tokens_out, cost, latency_ms, provider, cached_tokens) "

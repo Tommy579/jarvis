@@ -8,7 +8,7 @@ from typing import Any
 
 from jarvis_shared.models import RiskLevel, utc_now_iso
 from jarvis_shared.rest_models import SecretCategory, VaultSecretMetadata
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from jarvis_core.security import SecretStore
 from jarvis_core.tools.registry import ToolSpec
@@ -56,9 +56,7 @@ class SecretVault:
         if self.database is None or not hasattr(self.database, "set_setting"):
             return
         payload = {k: v.model_dump() for k, v in self._metadata.items()}
-        self.database.set_setting(
-            VAULT_INDEX_SETTING_KEY, json.dumps(payload, ensure_ascii=False)
-        )
+        self.database.set_setting(VAULT_INDEX_SETTING_KEY, json.dumps(payload, ensure_ascii=False))
 
     def put_secret(
         self,
