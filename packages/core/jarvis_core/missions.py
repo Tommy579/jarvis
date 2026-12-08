@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Literal
+from typing import Any
 
+from jarvis_shared.models import utc_now_iso
 from jarvis_shared.rest_models import (
     GoalAutonomyScope,
     GoalCreate,
@@ -54,9 +55,7 @@ async def preflight_earn(
         baseline_eur=0.0,
     )
     res = await revenue_oracle.check(probe_cfg)
-    active: list[RevenueProviderLiteral] = [
-        p for p in requested if p in (res.sources or {})
-    ]
+    active: list[RevenueProviderLiteral] = [p for p in requested if p in (res.sources or {})]
     if not active:
         missing: list[str] = []
         errs = list(res.errors or [])
@@ -127,6 +126,7 @@ async def build_earn_mission(
         target_eur=float(target_eur),
         providers=providers,
         baseline_eur=baseline_eur,
+        since=utc_now_iso(),
         self_emails=list(self_emails or []),
         self_card_fingerprints=list(self_card_fingerprints or []),
         require_payout=bool(require_payout),

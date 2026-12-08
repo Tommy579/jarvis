@@ -154,11 +154,14 @@ droits scopés, coffre-fort de secrets (`{{vault:CLE}}`), dépenses plafonnées 
 validation de l'oracle financier live (`stripe`, `polar`) ou atteinte du stop-loss :
 
 ```bash
+# Sans ecriture/shell auto-approuves (mode par defaut)
 jarvis mission earn --max-spend-eur 0 --stop-loss-usd 15
+
+# Avec --allow-shell dans le conteneur isole (docker-compose.mission.yml, JARVIS_SANDBOXED=1)
+jarvis mission earn --allow-shell --max-spend-eur 0 --stop-loss-usd 15 --self-email moi@exemple.fr
 ```
 
-- L'agent ne peut jamais s'accorder de droits (`autonomy_scope` et `mission_config` restent
-  exclusivement côté humain via CLI ou `POST /api/missions/earn`).
-- En cas de secret manquant (mot de passe, IBAN, KYC), la mission passe en `waiting_user` sans
-  relance automatique jusqu'à votre réponse.
-- `emergency_stop` interrompt immédiatement l'exécution, les relances et les dépenses.
+- **Isolation** : une mission `earn` exécute ses fichiers et commandes dans `<JARVIS_DATA_DIR>/missions/<goal_id>/`, jamais à la racine du dépôt. `write_file` et `run_command` ne sont auto-approuvés qu'avec `--allow-shell` **et** `JARVIS_SANDBOXED=1` (voir [docs/MISSION_SANDBOX.md](docs/MISSION_SANDBOX.md) et [docker-compose.mission.yml](docker-compose.mission.yml)).
+- **Dépenses (`spend_money`)** : `LedgerOnlyProvider` enregistre les demandes en statut `pending` (`paid=False`, sans exposer de carte au LLM) et notifie Tom pour paiement et confirmation (`POST /api/spending/{ref}/confirm` ou `/reject` qui restitue le plafond).
+- **Oracle financier durci** : requiert au moins un provider live au lancement (`STRIPE_API_KEY` `sk_live_` ou `POLAR_ACCESS_TOKEN`), mesure uniquement les encaissements nets créés depuis `since` (hors remboursements, litiges, `self_emails` et `self_card_fingerprints`), expose `collected_eur` et `paid_out_eur` (note : Stripe peut retarder les premiers versements bancaires de plusieurs jours si `--require-payout` est activé) et signale toute anomalie dans `suspicious`.
+- **Pause et arrêt** : une pause utilisateur (`user_paused`) n'est jamais relancée automatiquement, `waiting_user` attend Tom (mot de passe, IBAN, KYC) et `emergency_stop` interrompt tout immédiatement.

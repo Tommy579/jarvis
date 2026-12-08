@@ -8,9 +8,6 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
-from jarvis_shared.models import utc_now_iso
-from jarvis_shared.rest_models import GoalAutonomyScope, GoalRecord
-
 from jarvis_core.api.server import JarvisCoreState, create_app
 from jarvis_core.tools.autonomy import scoped_goal_autonomy
 from jarvis_core.tools.standard import (
@@ -21,6 +18,8 @@ from jarvis_core.tools.standard import (
     default_workdir,
     is_dangerous_command,
 )
+from jarvis_shared.models import utc_now_iso
+from jarvis_shared.rest_models import GoalAutonomyScope, GoalRecord
 
 
 @pytest.mark.parametrize(
@@ -29,7 +28,7 @@ from jarvis_core.tools.standard import (
         "cat .env",
         "cat ./.env",
         "grep TOKEN .env",
-        'python -c "open(\'.env\').read()"',
+        "python -c \"open('.env').read()\"",
         "cat .env.production",
         "cat /proc/self/environ",
         "cat /proc/1/environ",

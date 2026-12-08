@@ -851,14 +851,27 @@ class GoalOrchestrator:
                     ),
                 }
             if self.goal.revenue_oracle is not None and self.revenue_oracle is not None:
+                is_earn = (
+                    self.goal.mission_config is not None and self.goal.mission_config.kind == "earn"
+                )
                 rev_res = await self.revenue_oracle.check(
-                    self.goal.revenue_oracle, goal_id=self.goal.id
+                    self.goal.revenue_oracle, goal_id=self.goal.id, earn_mode=is_earn
+                )
+                susp_note = (
+                    f" | Signaux suspects : {'; '.join(rev_res.suspicious)}"
+                    if getattr(rev_res, "suspicious", None)
+                    else ""
                 )
                 self._record_event(
                     "revenue_check",
-                    f"Oracle financier : {rev_res.delta_eur:.2f} EUR / {rev_res.target_eur:.2f} EUR (atteint={rev_res.achieved}).",
+                    f"Oracle financier : {rev_res.delta_eur:.2f} EUR / {rev_res.target_eur:.2f} EUR (atteint={rev_res.achieved}){susp_note}.",
                     metadata=rev_res.model_dump(),
                 )
+                if getattr(rev_res, "suspicious", None):
+                    final_summary = (
+                        f"{final_summary}\n\n⚠️ Signaux oracle à vérifier : "
+                        + "; ".join(rev_res.suspicious)
+                    )
                 self._emit_goal()
                 if not rev_res.achieved:
                     return {
@@ -1134,11 +1147,19 @@ class GoalOrchestrator:
             if self.revenue_oracle is None:
                 return {"ok": False, "error": "Oracle financier non configuré."}
             cfg = self.goal.revenue_oracle or RevenueOracleConfig()
-            res = await self.revenue_oracle.check(cfg, goal_id=self.goal.id)
+            is_earn = (
+                self.goal.mission_config is not None and self.goal.mission_config.kind == "earn"
+            )
+            res = await self.revenue_oracle.check(cfg, goal_id=self.goal.id, earn_mode=is_earn)
             self.goal.revenue_oracle = cfg
+            susp_note = (
+                f" | Signaux suspects : {'; '.join(res.suspicious)}"
+                if getattr(res, "suspicious", None)
+                else ""
+            )
             self._record_event(
                 "revenue_check",
-                f"Vérification revenus : {res.delta_eur:.2f} EUR / {res.target_eur:.2f} EUR (atteint={res.achieved}).",
+                f"Vérification revenus : {res.delta_eur:.2f} EUR / {res.target_eur:.2f} EUR (atteint={res.achieved}){susp_note}.",
                 metadata=res.model_dump(),
             )
             self._emit_goal()
@@ -2033,7 +2054,9 @@ class GoalManager:
         if mc.max_wall_days is not None:
             try:
                 created_dt = datetime.fromisoformat(goal.created_at)
-                if (datetime.now(timezone.utc) - created_dt) >= timedelta(days=int(mc.max_wall_days)):
+                if (datetime.now(timezone.utc) - created_dt) >= timedelta(
+                    days=int(mc.max_wall_days)
+                ):
                     return f"Échéance maximale atteinte ({mc.max_wall_days} jours)"
             except Exception:
                 pass
@@ -2227,7 +2250,10 @@ class GoalManager:
                     continue
             msg = "Échéance de veille atteinte. Vérifie l'état actuel et poursuis l'objectif."
             if goal.revenue_oracle is not None and self.revenue_oracle is not None:
-                rev_res = await self.revenue_oracle.check(goal.revenue_oracle, goal_id=gid)
+                is_earn = goal.mission_config is not None and goal.mission_config.kind == "earn"
+                rev_res = await self.revenue_oracle.check(
+                    goal.revenue_oracle, goal_id=gid, earn_mode=is_earn
+                )
                 self._persist_goal(goal)
                 if rev_res.achieved:
                     msg = (

@@ -11,7 +11,6 @@ import httpx
 
 from ..memory.schema import MemoryDatabase
 from ..security import redact_sensitive_text, validate_http_target_host
-from ..tools.standard import default_workdir
 from .base import (
     BaseIntegration,
     build_tiktok_oauth_authorize_url,
@@ -81,6 +80,8 @@ def _validate_local_video(video_path: str) -> tuple[Path, int, str]:
         raise ValueError("Chemin de fichier video requis.")
     candidate = Path(raw).expanduser()
     if not candidate.is_absolute():
+        from ..tools.standard import default_workdir
+
         candidate = default_workdir() / candidate
     resolved = candidate.resolve()
     if not resolved.is_file():

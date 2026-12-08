@@ -201,7 +201,10 @@ async def test_preflight_earn_zero_one_and_two_providers(
             ok=False,
             total_eur=0.0,
             sources={},
-            errors=["STRIPE_API_KEY absent du coffre-fort.", "POLAR_ACCESS_TOKEN absent du coffre-fort."],
+            errors=[
+                "STRIPE_API_KEY absent du coffre-fort.",
+                "POLAR_ACCESS_TOKEN absent du coffre-fort.",
+            ],
         )
 
     oracle_none.check = _check_none

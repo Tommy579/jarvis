@@ -17,6 +17,19 @@ Format inspire de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
   `paused_budget`/`paused` avec injection des `lessons` issues de `pivot_strategy`, mise en veille
   au lendemain en cas de plafond journalier LLM, abandon propre (`abandoned`) sur `stop_loss_usd`
   ou `max_wall_days`, et attente stricte sur `waiting_user` / `emergency_stop`.
+- **Isolation et durcissement `earn`** :
+  - Workdir isolé par mission (`<JARVIS_DATA_DIR>/missions/<goal_id>/`), filtrage meilleur effort de
+    `run_command` (`.env*`, `/proc/*/environ`, `CREDENTIALS_DIRECTORY`, dossiers privés Jarvis,
+    API locale `127.0.0.1:8765`), garde `--allow-shell` exigeant `JARVIS_SANDBOXED=1`, profil
+    `docker-compose.mission.yml` et documentation `docs/MISSION_SANDBOX.md`.
+  - Correction de la pause utilisateur (`user_paused`) jamais relancée automatiquement, contrôle de
+    `max_wall_days` / `stop_loss_usd` dans `tick_sleeping_goals`, sonde `preflight_earn` au lancement
+    (409 si aucun oracle live ne répond), et `spend_money` honnête (`status="pending_human_payment"`,
+    `paid=False`, notification unique à Tom, endpoints `GET /api/spending`, `POST /api/spending/{ref}/confirm`
+    et `/reject`).
+  - Oracle financier durci : clés `sk_live_` et `livemode=true` obligatoires, encaissements nets
+    depuis `since` (pagination `charges`, `payouts`, Polar `orders`), exclusion des auto-paiements
+    (`self_emails`, `self_card_fingerprints` masqués), mode `require_payout` et signaux `suspicious`.
 
 ## [2.0.2] - 2026-11-27
 

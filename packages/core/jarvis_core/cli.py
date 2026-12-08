@@ -301,6 +301,9 @@ def _run_mission_earn_cmd(args: argparse.Namespace) -> int:
         "target_eur": float(args.target_eur),
         "tools": tools,
         "allow_shell": bool(getattr(args, "allow_shell", False)),
+        "self_emails": list(getattr(args, "self_email", None) or []),
+        "self_card_fingerprints": list(getattr(args, "self_card_fingerprint", None) or []),
+        "require_payout": bool(getattr(args, "require_payout", False)),
     }
     try:
         resp = httpx.post(
@@ -449,6 +452,23 @@ def main(argv: list[str] | None = None) -> int:
         "--allow-shell",
         action="store_true",
         help="Autorise write_file/run_command en mode auto-approuve (exige JARVIS_SANDBOXED=1)",
+    )
+    earn_p.add_argument(
+        "--self-email",
+        action="append",
+        default=[],
+        help="Email personnel a exclure des encaissements (repeter si plusieurs)",
+    )
+    earn_p.add_argument(
+        "--self-card-fingerprint",
+        action="append",
+        default=[],
+        help="Empreinte de carte personnelle Stripe a exclure",
+    )
+    earn_p.add_argument(
+        "--require-payout",
+        action="store_true",
+        help="Exige un payout bancaire paye (pas seulement un encaissement Stripe)",
     )
     earn_p.add_argument(
         "--api-url",

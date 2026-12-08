@@ -19,6 +19,7 @@ from jarvis_shared.models import (
     ModelCapabilities,
     NotificationRecord,
     StreamDelta,
+    UrgencyLevel,
     Usage,
 )
 
@@ -571,6 +572,7 @@ def build_runtime(
         revenue_oracle=revenue_oracle,
     )
     GoalToolkit(goal_manager).register_all(registry)
+
     def _notify_pending_spend(entry: dict[str, Any]) -> None:
         ref = str(entry.get("reference") or "")
         amt = float(entry.get("amount_eur") or 0.0)

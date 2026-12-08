@@ -160,20 +160,42 @@ async def test_scoped_goal_autonomy_and_spend_cap() -> None:
 @pytest.mark.asyncio
 async def test_revenue_oracle_stripe_polar_and_ledger(tmp_path: Path) -> None:
     vault, db = _make_vault(tmp_path)
-    vault.put_secret("stripe_api_key", "sk_test_123", category="api_key")
+    vault.put_secret("stripe_api_key", "sk_live_123", category="api_key")
     vault.put_secret("polar_access_token", "polar_tok_456", category="api_key")
 
     async def _mock_get(url: str, **kwargs: Any) -> MagicMock:
         resp = MagicMock()
         resp.raise_for_status = MagicMock()
-        if "stripe.com" in url:
+        if "/v1/charges" in url:
             resp.json.return_value = {
-                "available": [{"amount": 150, "currency": "eur"}],
-                "pending": [{"amount": 50, "currency": "eur"}],
+                "data": [
+                    {
+                        "id": "ch_1",
+                        "livemode": True,
+                        "status": "succeeded",
+                        "currency": "eur",
+                        "amount": 220,
+                        "amount_refunded": 0,
+                        "disputed": False,
+                        "balance_transaction": {"net": 200},
+                        "billing_details": {"email": "client@example.com"},
+                    }
+                ],
+                "has_more": False,
             }
+        elif "/v1/payouts" in url:
+            resp.json.return_value = {"data": [], "has_more": False}
         else:
             resp.json.return_value = {
-                "items": [{"status": "paid", "currency": "eur", "net_amount": 300}]
+                "items": [
+                    {
+                        "id": "ord_1",
+                        "paid": True,
+                        "status": "paid",
+                        "currency": "eur",
+                        "net_amount": 300,
+                    }
+                ]
             }
         return resp
 
