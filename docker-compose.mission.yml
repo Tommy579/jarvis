@@ -13,6 +13,8 @@ services:
     volumes:
       - jarvis_missions_data:/data/missions
       - jarvis_sandbox_sock:/run/jarvis-sandbox
+    networks:
+      - sandbox_egress
     read_only: true
     tmpfs:
       - /tmp:size=128m,mode=1777
@@ -47,6 +49,8 @@ services:
       - ${JARVIS_MISSION_DATA_HOST:-${HOME}/jarvis-mission-data}:/data
       - jarvis_missions_data:/data/missions
       - jarvis_sandbox_sock:/run/jarvis-sandbox
+    networks:
+      - core_net
     secrets:
       - source: openrouter_api_key
         target: /run/credentials/jarvis-core.service/OPENROUTER_API_KEY
@@ -66,6 +70,10 @@ services:
 volumes:
   jarvis_missions_data:
   jarvis_sandbox_sock:
+
+networks:
+  sandbox_egress:
+  core_net:
 
 secrets:
   openrouter_api_key:

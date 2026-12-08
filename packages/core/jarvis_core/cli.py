@@ -481,6 +481,74 @@ def main(argv: list[str] | None = None) -> int:
         help="URL de l'API jarvis-core",
     )
 
+    init_sb_p = mission_sub.add_parser(
+        "init-sandbox", help="Initialise le jeton client, .env.mission et ./secrets/"
+    )
+    init_sb_p.add_argument("--env-file", default=None, help="Chemin du fichier .env.mission")
+    init_sb_p.add_argument("--token-path", default=None, help="Chemin du jeton client hote")
+    init_sb_p.add_argument(
+        "--skip-docker-check", action="store_true", help="Ignore la verification Docker"
+    )
+
+    preflight_p = mission_sub.add_parser(
+        "preflight", help="Execute le smoke test Docker reel sur docker-compose.mission.yml"
+    )
+    preflight_p.add_argument(
+        "--compose-file", default=None, help="Fichier docker-compose.mission.yml"
+    )
+    preflight_p.add_argument("--env-file", default=None, help="Chemin du fichier .env.mission")
+    preflight_p.add_argument("--token-path", default=None, help="Chemin du jeton client hote")
+    preflight_p.add_argument(
+        "--api-url",
+        default=os.environ.get("JARVIS_API_URL", "http://127.0.0.1:8765"),
+        help="URL de l'API jarvis-core",
+    )
+    preflight_p.add_argument(
+        "--teardown",
+        action="store_true",
+        help="Arrete la stack Docker compose apres la fin du preflight",
+    )
+
+    launch_p = mission_sub.add_parser(
+        "launch", help="Execute preflight puis lance une mission earn isolee"
+    )
+    launch_p.add_argument("--strategy-file", default=None, help="Fichier de strategie a injecter")
+    launch_p.add_argument("--instructions", default=None, help="Instructions de strategie inline")
+    launch_p.add_argument(
+        "--max-spend-eur", type=float, default=0.0, help="Plafond de depense en EUR"
+    )
+    launch_p.add_argument(
+        "--stop-loss-usd", type=float, default=5.0, help="Stop-loss LLM cumule en USD"
+    )
+    launch_p.add_argument("--target-eur", type=float, default=1.0, help="Gain cible en EUR")
+    launch_p.add_argument(
+        "--max-wall-days", type=int, default=7, help="Duree maximale en jours calendaires"
+    )
+    launch_p.add_argument(
+        "--self-email",
+        action="append",
+        default=[],
+        help="Email personnel a exclure des encaissements",
+    )
+    launch_p.add_argument(
+        "--no-allow-shell",
+        action="store_true",
+        help="Desactive write_file/run_command en mode auto-approuve",
+    )
+    launch_p.add_argument(
+        "--skip-preflight",
+        action="store_true",
+        help="Saute la verification preflight avant le lancement",
+    )
+    launch_p.add_argument("--compose-file", default=None, help="Fichier docker-compose")
+    launch_p.add_argument("--env-file", default=None, help="Fichier .env.mission")
+    launch_p.add_argument("--token-path", default=None, help="Chemin du jeton client hote")
+    launch_p.add_argument(
+        "--api-url",
+        default=os.environ.get("JARVIS_API_URL", "http://127.0.0.1:8765"),
+        help="URL de l'API jarvis-core",
+    )
+
     args = parser.parse_args(argv)
     if args.command == "eval":
         return asyncio.run(_run_eval_cmd(save=bool(args.save), scenario_id=args.scenario))
@@ -498,6 +566,43 @@ def main(argv: list[str] | None = None) -> int:
         return _run_doctor_cmd(args)
     if args.command == "mission" and args.mission_action == "earn":
         return _run_mission_earn_cmd(args)
+    if args.command == "mission" and args.mission_action == "init-sandbox":
+        from jarvis_core.mission_cli import DEFAULT_CLIENT_TOKEN_PATH, run_init_sandbox
+
+        return run_init_sandbox(
+            token_path=Path(args.token_path) if args.token_path else DEFAULT_CLIENT_TOKEN_PATH,
+            env_file=Path(args.env_file) if args.env_file else None,
+            skip_docker_check=bool(args.skip_docker_check),
+        )
+    if args.command == "mission" and args.mission_action == "preflight":
+        from jarvis_core.mission_cli import DEFAULT_CLIENT_TOKEN_PATH, run_preflight
+
+        report = run_preflight(
+            compose_file=Path(args.compose_file) if args.compose_file else None,
+            env_file=Path(args.env_file) if args.env_file else None,
+            token_path=Path(args.token_path) if args.token_path else DEFAULT_CLIENT_TOKEN_PATH,
+            api_url=str(args.api_url),
+            teardown=bool(args.teardown),
+        )
+        return 0 if report.passed else 1
+    if args.command == "mission" and args.mission_action == "launch":
+        from jarvis_core.mission_cli import DEFAULT_CLIENT_TOKEN_PATH, run_launch
+
+        return run_launch(
+            strategy_file=Path(args.strategy_file) if args.strategy_file else None,
+            instructions=args.instructions,
+            max_spend_eur=float(args.max_spend_eur),
+            stop_loss_usd=float(args.stop_loss_usd),
+            target_eur=float(args.target_eur),
+            max_wall_days=int(args.max_wall_days),
+            self_emails=list(args.self_email or []),
+            allow_shell=not bool(args.no_allow_shell),
+            skip_preflight=bool(args.skip_preflight),
+            compose_file=Path(args.compose_file) if args.compose_file else None,
+            env_file=Path(args.env_file) if args.env_file else None,
+            token_path=Path(args.token_path) if args.token_path else DEFAULT_CLIENT_TOKEN_PATH,
+            api_url=str(args.api_url),
+        )
     return 0
 
 

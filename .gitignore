@@ -46,6 +46,7 @@ ENV/
 .env
 .env.*
 !.env.example
+secrets/
 *.db
 *.db-wal
 *.db-shm

@@ -1,6 +1,6 @@
 # Makefile pour JARVIS 2.0 (Open Mind Interface)
 
-.PHONY: install install-full run dev-core dev-web test test-cov test-e2e test-browser lint typecheck security format codegen-types release clean
+.PHONY: install install-full run dev-core dev-web test test-cov test-e2e test-browser lint typecheck security format codegen-types release clean mission-init mission-preflight mission-launch
 
 ifeq ($(OS),Windows_NT)
 VENV_BIN := .venv\Scripts
@@ -90,3 +90,15 @@ format:
 clean:
 	@echo "Nettoyage des dossiers de build..."
 	$(RM) build dist web/dist packages/*/build packages/*/*.egg-info
+
+mission-init:
+	@echo "Initialisation de l'environnement Mission Sandbox..."
+	PYTHONPATH=packages/shared:packages/core:packages/desktop:. $(PYTHON) -m jarvis_core.cli mission init-sandbox
+
+mission-preflight:
+	@echo "Verification bout-en-bout Docker Mission Sandbox..."
+	PYTHONPATH=packages/shared:packages/core:packages/desktop:. $(PYTHON) -m jarvis_core.cli mission preflight
+
+mission-launch:
+	@echo "Lancement de la mission autonome isolee (preflight + earn)..."
+	PYTHONPATH=packages/shared:packages/core:packages/desktop:. $(PYTHON) -m jarvis_core.cli mission launch --strategy-file config/mission_earn_default.txt
