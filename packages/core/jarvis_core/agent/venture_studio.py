@@ -7,7 +7,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 
 class VentureState(str, Enum):
@@ -42,7 +42,13 @@ class VentureStudioManager:
         self.db_path = db_path
         # Pour :memory:, on garde une connexion partagée
         self._conn: sqlite3.Connection | None = None
+        self.revenue_oracle: Any = None  # Oracle pour le revenu (mock ou réel)
         self._init_db()
+
+    @property
+    def db(self) -> Optional[sqlite3.Connection]:
+        """Propriété de compatibilité pour le moteur de tests."""
+        return self._get_conn()
 
     def _get_conn(self) -> sqlite3.Connection:
         """Retourne la connexion SQLite, la créant si nécessaire."""
@@ -146,3 +152,61 @@ class VentureStudioManager:
             (state_enum.value, now, venture_id),
         )
         conn.commit()
+
+    async def evaluate_and_pivot(self) -> Dict[str, Any]:
+        """Évalue toutes les ventures actives et applique une logique de pivot/arrêt.
+
+        Règles :
+        - Si revenue == 0 : marque comme "failed" ou "pivoted"
+        - Si revenue > 0 : garde "running" ou passe à "completed" si cible atteinte
+        """
+        conn = self._get_conn()
+        cursor = conn.cursor()
+
+        # Sélectionner toutes les ventures (planning ou running)
+        cursor.execute(
+            "SELECT id, name, strategy, target_revenue_cents, state, created_at, updated_at FROM ventures WHERE state IN ('planning', 'running')"
+        )
+        rows = cursor.fetchall()
+
+        result = {
+            "evaluated": len(rows),
+            "pivoted": 0,
+            "stopped": 0,
+        }
+
+        now = datetime.now(timezone.utc).timestamp()
+
+        for row in rows:
+            venture_id, name, strategy, target_revenue_cents, state_str, created_at, updated_at = row
+
+            # Obtenir le revenu via l'oracle si présent
+            revenue = 0
+            if self.revenue_oracle is not None:
+                try:
+                    if hasattr(self.revenue_oracle, 'get_revenue'):
+                        val = self.revenue_oracle.get_revenue(venture_id)
+                        if hasattr(val, '__await__'):
+                            revenue = await val
+                        else:
+                            revenue = val
+                except Exception:
+                    revenue = 0
+
+            # Calculer la nouvelle décision d'état
+            if revenue == 0:
+                # Échec/Pivot si aucun revenu généré
+                new_state = VentureState.failed
+                result["stopped"] += 1
+            elif revenue >= target_revenue_cents:
+                new_state = VentureState.completed
+            else:
+                new_state = VentureState.running
+
+            cursor.execute(
+                "UPDATE ventures SET state = ?, updated_at = ? WHERE id = ?",
+                (new_state.value, now, venture_id),
+            )
+
+        conn.commit()
+        return result
