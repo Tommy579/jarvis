@@ -1,4 +1,29 @@
 services:
+  mission-sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile.sandbox
+    image: jarvis-mission-sandbox:2.0.0
+    container_name: jarvis-mission-sandbox
+    restart: unless-stopped
+    # ZERO secret dans l'environnement et aucun montage du code source Jarvis ou de .env.
+    environment:
+      JARVIS_SANDBOX_MISSIONS_ROOT: /data/missions
+      JARVIS_SANDBOX_SOCKET: /run/jarvis-sandbox/sandbox.sock
+    volumes:
+      - jarvis_missions_data:/data/missions
+      - jarvis_sandbox_sock:/run/jarvis-sandbox
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cpus: "1.0"
+    mem_limit: 512m
+    pids_limit: 128
+
   jarvis-mission:
     build:
       context: .
@@ -6,19 +31,23 @@ services:
     image: jarvis:2.0.0
     container_name: jarvis-mission
     restart: unless-stopped
-    # Aucun env_file .env : les secrets sont lus exclusivement via Docker secrets
-    # montes dans CREDENTIALS_DIRECTORY (hors workdir de mission).
+    depends_on:
+      - mission-sandbox
+    # Aucun env_file .env ni JARVIS_API_TOKEN en clair :
+    # uniquement le condensat SHA-256 (JARVIS_API_TOKEN_HASH) et Docker secrets:.
     environment:
       JARVIS_DATA_DIR: /data
       JARVIS_SANDBOXED: "1"
+      JARVIS_SANDBOX_URL: unix:///run/jarvis-sandbox/sandbox.sock
+      JARVIS_API_TOKEN_HASH: ${JARVIS_API_TOKEN_HASH:?Definissez JARVIS_API_TOKEN_HASH (SHA-256 hex du token)}
       CREDENTIALS_DIRECTORY: /run/credentials/jarvis-core.service
     ports:
       - "127.0.0.1:8765:8765"
     volumes:
       - ${JARVIS_MISSION_DATA_HOST:-${HOME}/jarvis-mission-data}:/data
+      - jarvis_missions_data:/data/missions
+      - jarvis_sandbox_sock:/run/jarvis-sandbox
     secrets:
-      - source: jarvis_api_token
-        target: /run/credentials/jarvis-core.service/JARVIS_API_TOKEN
       - source: openrouter_api_key
         target: /run/credentials/jarvis-core.service/OPENROUTER_API_KEY
       - source: gemini_api_key
@@ -26,7 +55,6 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=256m,mode=1777
-      - /data/missions:size=512m,mode=0750
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -35,9 +63,11 @@ services:
     mem_limit: 2g
     pids_limit: 256
 
+volumes:
+  jarvis_missions_data:
+  jarvis_sandbox_sock:
+
 secrets:
-  jarvis_api_token:
-    file: ${JARVIS_SECRETS_DIR:-./secrets}/JARVIS_API_TOKEN
   openrouter_api_key:
     file: ${JARVIS_SECRETS_DIR:-./secrets}/OPENROUTER_API_KEY
   gemini_api_key:

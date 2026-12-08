@@ -998,6 +998,24 @@ class StandardToolkit:
                 "cwd": str(work_dir),
                 "error": f"Commande refusee pour raisons de securite : {danger_reason}.",
             }
+
+        sandbox_url = os.environ.get("JARVIS_SANDBOX_URL", "").strip()
+        mission_wd = ACTIVE_MISSION_WORKDIR.get()
+        if mission_wd is not None and sandbox_url:
+            from ..sandbox_runner import execute_in_sandbox
+
+            mission_root = mission_wd.resolve()
+            rel_cwd: str | None = None
+            if work_dir != mission_root:
+                rel_cwd = str(work_dir.relative_to(mission_root))
+            mission_id = ACTIVE_GOAL_ID.get() or mission_root.name
+            return await execute_in_sandbox(
+                sandbox_url,
+                mission_id=mission_id,
+                command=cmd_to_run,
+                cwd=rel_cwd,
+                timeout_seconds=args.timeout_seconds,
+            )
         uses_sudo = bool(re.search(r"(?:^|[;&|]\s*|\s)sudo\b", cmd_to_run))
         if uses_sudo and not re.search(r"\bsudo\s+-n\b", cmd_to_run):
             check = await asyncio.create_subprocess_exec(

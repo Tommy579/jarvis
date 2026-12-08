@@ -180,10 +180,12 @@ from ..scheduler.routines import RoutineScheduler
 from ..security import (
     SecretStore,
     SlidingWindowRateLimiter,
+    get_configured_api_auth,
     mask_api_key,
     redact_sensitive_text,
     sign_session_cookie,
     verify_action_token,
+    verify_api_token,
     verify_session_cookie,
 )
 from ..skills import get_default_skills_dir, load_skills
@@ -1830,10 +1832,10 @@ def _is_valid_api_token(expected: str, candidate: str | None) -> bool:
 
 
 def _check_token(request_token: str | None) -> None:
-    expected = os.environ.get("JARVIS_API_TOKEN", "").strip()
-    if not expected:
+    plain, token_hash, _ = get_configured_api_auth()
+    if not plain and not token_hash:
         return
-    if not _is_valid_api_token(expected, request_token):
+    if not verify_api_token(request_token, plain_token=plain, token_hash=token_hash):
         raise HTTPException(status_code=401, detail="Jeton d'acces invalide ou manquant.")
 
 
@@ -2558,12 +2560,15 @@ class PersonaSettingsUpdate(BaseModel):
 def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         load_dotenv(override=False)
-    if not os.environ.get("JARVIS_API_TOKEN", "").strip():
+    plain_tok, hash_tok, _ = get_configured_api_auth()
+    if not plain_tok and not hash_tok:
         if os.environ.get("JARVIS_ALLOW_INSECURE") == "1":
-            logger.warning("JARVIS_API_TOKEN absent : mode non authentifie (loopback uniquement).")
+            logger.warning(
+                "JARVIS_API_TOKEN / JARVIS_API_TOKEN_HASH absent : mode non authentifie (loopback uniquement)."
+            )
         else:
             raise RuntimeError(
-                "JARVIS_API_TOKEN manquant. Definissez-le dans .env, "
+                "JARVIS_API_TOKEN ou JARVIS_API_TOKEN_HASH manquant. Definissez-le dans .env, "
                 "ou JARVIS_ALLOW_INSECURE=1 pour un usage local sans jeton."
             )
 
@@ -2842,7 +2847,8 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     async def security_headers_middleware(request: Request, call_next: Any) -> Response:
         path = request.url.path
         peer = request.client.host if request.client else "unknown"
-        expected_api_tok = os.environ.get("JARVIS_API_TOKEN", "").strip()
+        plain_api_tok, hash_api_tok, signing_key = get_configured_api_auth()
+        auth_enabled = bool(plain_api_tok or hash_api_tok)
         is_public_health = path == "/api/health" and request.method in ("GET", "HEAD")
         is_oauth_callback = request.method == "GET" and bool(_OAUTH_CALLBACK_PATH_RE.match(path))
         is_trading_webhook = path == "/api/webhooks/trading"
@@ -2857,7 +2863,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             and not is_trading_webhook
             and not is_heartbeat_webhook
         ):
-            if expected_api_tok and core_state._auth_fail_limiter.is_limited(f"auth:{peer}"):
+            if auth_enabled and core_state._auth_fail_limiter.is_limited(f"auth:{peer}"):
                 return Response(
                     content=json.dumps(
                         {"detail": "Trop de tentatives d'authentification echouees."}
@@ -2872,32 +2878,32 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 request.query_params.get("token") if request.method in ("GET", "HEAD") else None
             )
 
-            authenticated = not expected_api_tok
-            if expected_api_tok:
-                if bearer_tok and _is_valid_api_token(expected_api_tok, bearer_tok):
+            authenticated = not auth_enabled
+            if auth_enabled:
+                if bearer_tok and verify_api_token(
+                    bearer_tok, plain_token=plain_api_tok, token_hash=hash_api_tok
+                ):
                     authenticated = True
-                elif cookie_val and verify_session_cookie(expected_api_tok, cookie_val):
+                elif cookie_val and verify_session_cookie(signing_key, cookie_val):
                     authenticated = True
-                elif query_tok and _is_valid_api_token(expected_api_tok, query_tok):
+                elif query_tok and verify_api_token(
+                    query_tok, plain_token=plain_api_tok, token_hash=hash_api_tok
+                ):
                     authenticated = True
                     used_query_token = True
                     bootstrap_session_cookie = True
 
             if not authenticated:
-                if expected_api_tok:
+                if auth_enabled:
                     core_state._auth_fail_limiter.allow(f"auth:{peer}")
                 return Response(
                     content=json.dumps({"detail": "Jeton d'acces invalide ou manquant."}),
                     status_code=401,
                     media_type="application/json",
                 )
-        elif (
-            expected_api_tok
-            and request.method in ("GET", "HEAD")
-            and "token" in request.query_params
-        ):
+        elif auth_enabled and request.method in ("GET", "HEAD") and "token" in request.query_params:
             nav_tok = request.query_params.get("token")
-            if _is_valid_api_token(expected_api_tok, nav_tok):
+            if verify_api_token(nav_tok, plain_token=plain_api_tok, token_hash=hash_api_tok):
                 used_query_token = True
                 bootstrap_session_cookie = True
 
@@ -2912,10 +2918,10 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             )
         if used_query_token:
             response.headers["Cache-Control"] = "no-store, private"
-        if bootstrap_session_cookie and expected_api_tok:
+        if bootstrap_session_cookie and signing_key:
             response.set_cookie(
                 key=_SESSION_COOKIE_NAME,
-                value=sign_session_cookie(expected_api_tok, ttl=_SESSION_COOKIE_TTL_SECONDS),
+                value=sign_session_cookie(signing_key, ttl=_SESSION_COOKIE_TTL_SECONDS),
                 max_age=_SESSION_COOKIE_TTL_SECONDS,
                 httponly=True,
                 samesite="strict",
@@ -2935,9 +2941,9 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
 
     @application.post("/api/auth/session")
     def create_auth_session(request: Request, response: Response) -> dict[str, Any]:
-        expected = os.environ.get("JARVIS_API_TOKEN", "").strip()
-        if expected:
-            cookie_val = sign_session_cookie(expected, ttl=_SESSION_COOKIE_TTL_SECONDS)
+        _, _, signing_key = get_configured_api_auth()
+        if signing_key:
+            cookie_val = sign_session_cookie(signing_key, ttl=_SESSION_COOKIE_TTL_SECONDS)
             response.set_cookie(
                 key=_SESSION_COOKIE_NAME,
                 value=cookie_val,
@@ -3091,10 +3097,10 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         )
         scheme = "https" if request.url.scheme == "https" else "http"
         visual_url = f"{scheme}://{host}:{port}/visual"
-        expected = os.environ.get("JARVIS_API_TOKEN", "").strip()
+        plain_tok, _, signing_key = get_configured_api_auth()
         cookie_val = request.cookies.get(_SESSION_COOKIE_NAME)
-        if expected and not (cookie_val and verify_session_cookie(expected, cookie_val)):
-            visual_url = f"{visual_url}?token={quote(expected)}"
+        if plain_tok and not (cookie_val and verify_session_cookie(signing_key, cookie_val)):
+            visual_url = f"{visual_url}?token={quote(plain_tok)}"
 
         try:
             proc = subprocess.Popen(
@@ -4033,7 +4039,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             raise HTTPException(status_code=429, detail="Trop de requetes sur le webhook trading.")
 
         expected_token = os.environ.get("TRADER_WEBHOOK_TOKEN", "").strip()
-        fallback_api_token = os.environ.get("JARVIS_API_TOKEN", "").strip()
+        fallback_plain, fallback_hash, _ = get_configured_api_auth()
         allow_insecure = os.environ.get("JARVIS_ALLOW_INSECURE", "").strip() == "1"
         auth_header = request.headers.get("authorization", "")
         bearer_token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
@@ -4042,8 +4048,10 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             if not bearer_token or not hmac.compare_digest(bearer_token, expected_token):
                 core_state._auth_fail_limiter.allow(f"auth:{peer}")
                 raise HTTPException(status_code=401, detail="Jeton webhook invalide.")
-        elif fallback_api_token:
-            if not bearer_token or not hmac.compare_digest(bearer_token, fallback_api_token):
+        elif fallback_plain or fallback_hash:
+            if not verify_api_token(
+                bearer_token, plain_token=fallback_plain, token_hash=fallback_hash
+            ):
                 core_state._auth_fail_limiter.allow(f"auth:{peer}")
                 raise HTTPException(
                     status_code=401,
@@ -5255,8 +5263,8 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     @application.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
         peer = websocket.client.host if websocket.client else "unknown"
-        expected = os.environ.get("JARVIS_API_TOKEN", "").strip()
-        if expected:
+        plain_tok, hash_tok, signing_key = get_configured_api_auth()
+        if plain_tok or hash_tok:
             if core_state._auth_fail_limiter.is_limited(f"auth:{peer}"):
                 await websocket.close(code=4429)
                 return
@@ -5265,9 +5273,15 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             query_tok = websocket.query_params.get("token")
             cookie_val = websocket.cookies.get(_SESSION_COOKIE_NAME)
             ws_ok = (
-                (bearer_tok and _is_valid_api_token(expected, bearer_tok))
-                or (cookie_val and verify_session_cookie(expected, cookie_val))
-                or (query_tok and _is_valid_api_token(expected, query_tok))
+                (
+                    bearer_tok
+                    and verify_api_token(bearer_tok, plain_token=plain_tok, token_hash=hash_tok)
+                )
+                or (cookie_val and verify_session_cookie(signing_key, cookie_val))
+                or (
+                    query_tok
+                    and verify_api_token(query_tok, plain_token=plain_tok, token_hash=hash_tok)
+                )
             )
             if not ws_ok:
                 core_state._auth_fail_limiter.allow(f"auth:{peer}")

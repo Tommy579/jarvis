@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1
+# Conteneur frere minimaliste pour executer run_command sans aucun secret ni code Jarvis.
+
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    JARVIS_SANDBOX_MISSIONS_ROOT=/data/missions \
+    JARVIS_SANDBOX_SOCKET=/run/jarvis-sandbox/sandbox.sock
+
+WORKDIR /sandbox
+COPY packages/core/jarvis_core/sandbox_runner.py /sandbox/sandbox_runner.py
+
+RUN useradd --create-home --uid 1001 --shell /usr/sbin/nologin sandbox \
+    && mkdir -p /data/missions /run/jarvis-sandbox \
+    && chown -R sandbox:sandbox /sandbox /data/missions /run/jarvis-sandbox
+
+USER sandbox
+
+CMD ["python", "/sandbox/sandbox_runner.py"]

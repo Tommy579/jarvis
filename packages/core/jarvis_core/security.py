@@ -202,6 +202,38 @@ def verify_action_token(secret: str, token: str) -> tuple[str, str] | None:
     return approval_id, action
 
 
+def hash_api_token(token: str) -> str:
+    """Retourne le condensat SHA-256 hexadecimal d'un jeton API."""
+    return hashlib.sha256((token or "").strip().encode("utf-8")).hexdigest()
+
+
+def get_configured_api_auth() -> tuple[str, str, str]:
+    """Retourne (plain_token, token_hash, signing_key) depuis l'environnement."""
+    plain = os.environ.get("JARVIS_API_TOKEN", "").strip()
+    token_hash = os.environ.get("JARVIS_API_TOKEN_HASH", "").strip().lower()
+    signing_key = token_hash or plain
+    return plain, token_hash, signing_key
+
+
+def verify_api_token(
+    candidate: str | None,
+    *,
+    plain_token: str = "",
+    token_hash: str = "",
+) -> bool:
+    """Verifie un jeton candidat contre JARVIS_API_TOKEN_HASH (prioritaire) ou JARVIS_API_TOKEN."""
+    clean_hash = (token_hash or "").strip().lower()
+    clean_plain = (plain_token or "").strip()
+    if not clean_hash and not clean_plain:
+        return True
+    if not candidate:
+        return False
+    clean_cand = candidate.strip()
+    if clean_hash:
+        return hmac.compare_digest(hash_api_token(clean_cand), clean_hash)
+    return hmac.compare_digest(clean_cand, clean_plain)
+
+
 def sign_session_cookie(api_token: str, ttl: int = 43200) -> str:
     """Genere un cookie de session court signe par cle derivee (sans exposer JARVIS_API_TOKEN)."""
     clean_tok = (api_token or "").strip()
