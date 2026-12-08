@@ -16,6 +16,7 @@ export interface WorldBounds {
 interface UseGraphPanZoomOptions {
   viewportRef: RefObject<HTMLDivElement | null>;
   worldRef: RefObject<HTMLDivElement | null>;
+  gridRef?: RefObject<HTMLDivElement | null>;
   viewportWidth: number;
   viewportHeight: number;
   bounds: WorldBounds;
@@ -49,6 +50,7 @@ function deriveZoomLevel(zoom: number): "far" | "mid" | "near" {
 export function useGraphPanZoom({
   viewportRef,
   worldRef,
+  gridRef,
   viewportWidth,
   viewportHeight,
   bounds,
@@ -84,7 +86,7 @@ export function useGraphPanZoom({
     (next: PanZoomTransform, markModified: boolean) => {
       transformRef.current = next;
       const world = worldRef.current;
-      const viewport = viewportRef.current;
+      const grid = gridRef?.current;
       if (world) {
         world.style.transform = `translate3d(${next.panX.toFixed(2)}px, ${next.panY.toFixed(2)}px, 0) scale(${next.zoom.toFixed(4)})`;
         const nextLevel = deriveZoomLevel(next.zoom);
@@ -93,17 +95,16 @@ export function useGraphPanZoom({
           world.dataset.zoomLevel = nextLevel;
         }
       }
-      if (viewport) {
+      if (grid) {
         const gridStep = Math.max(12, 26 * next.zoom);
-        const gridSizeStr = `${gridStep.toFixed(2)}px`;
+        const gridSizeStr = `${gridStep.toFixed(2)}px ${gridStep.toFixed(2)}px`;
         if (lastGridSizeRef.current !== gridSizeStr) {
           lastGridSizeRef.current = gridSizeStr;
-          viewport.style.setProperty("--grid-size", gridSizeStr);
+          grid.style.backgroundSize = gridSizeStr;
         }
         const modX = ((next.panX % gridStep) + gridStep) % gridStep;
         const modY = ((next.panY % gridStep) + gridStep) % gridStep;
-        viewport.style.setProperty("--grid-x", `${modX.toFixed(2)}px`);
-        viewport.style.setProperty("--grid-y", `${modY.toFixed(2)}px`);
+        grid.style.transform = `translate3d(${modX.toFixed(2)}px, ${modY.toFixed(2)}px, 0)`;
       }
       const nextPct = Math.round(next.zoom * 100);
       if (lastZoomPctRef.current !== nextPct) {
@@ -118,7 +119,7 @@ export function useGraphPanZoom({
         }
       }
     },
-    [viewportRef, worldRef]
+    [gridRef, worldRef]
   );
 
   const animateTo = useCallback(
@@ -276,6 +277,15 @@ export function useGraphPanZoom({
     let panRafId: number | null = null;
     let pendingPan: PanZoomTransform | null = null;
 
+    const viewportRectRef = { current: null as { left: number; top: number } | null };
+    const updateViewportRect = () => {
+      const r = viewport.getBoundingClientRect();
+      viewportRectRef.current = { left: r.left, top: r.top };
+    };
+    updateViewportRect();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateViewportRect) : null;
+    ro?.observe(viewport);
+
     const flushPendingPan = () => {
       panRafId = null;
       if (pendingPan) {
@@ -295,7 +305,8 @@ export function useGraphPanZoom({
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
-      const rect = viewport.getBoundingClientRect();
+      updateViewportRect();
+      const rect = viewportRectRef.current ?? viewport.getBoundingClientRect();
       const ax = e.clientX - rect.left;
       const ay = e.clientY - rect.top;
       const factor = Math.exp(-e.deltaY * 0.0022);
@@ -305,6 +316,7 @@ export function useGraphPanZoom({
     const onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0 && e.button !== 1) return;
       stopAnimation();
+      updateViewportRect();
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
       if (activePointers.size === 2) {
@@ -334,7 +346,7 @@ export function useGraphPanZoom({
         const pts = Array.from(activePointers.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
         if (pinchStartDist > 0 && dist > 0) {
-          const rect = viewport.getBoundingClientRect();
+          const rect = viewportRectRef.current ?? viewport.getBoundingClientRect();
           const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
           const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
           const targetZoom = clamp((dist / pinchStartDist) * pinchStartZoom, minZoom, maxZoom);
@@ -406,6 +418,7 @@ export function useGraphPanZoom({
     return () => {
       stopAnimation();
       if (panRafId !== null) window.cancelAnimationFrame(panRafId);
+      ro?.disconnect();
       viewport.removeEventListener("wheel", onWheel);
       viewport.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);

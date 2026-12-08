@@ -111,3 +111,48 @@ def test_refresh_model_providers_clears_402_exhaustion_and_reports_credits(tmp_p
     assert or_after["available"] is True
     assert or_after["credits_remaining_usd"] == 12.5
     assert "$12.50" in or_after["detail"]
+
+
+def test_describe_providers_masks_unconfigured_and_exposes_freellm() -> None:
+    class _KeyedProvider(_StubProvider):
+        def __init__(self, name: str, api_key: str = "") -> None:
+            super().__init__(name)
+            self.api_key = api_key
+
+    router = LLMRouter(
+        providers={
+            "openrouter": _KeyedProvider("openrouter", "or-key"),
+            "freellm": _KeyedProvider("freellm", "flm-key"),
+            "gemini": _KeyedProvider("gemini", ""),
+        }
+    )
+
+    described = router.describe_providers()
+    ids = [p["id"] for p in described]
+
+    assert ids == ["openrouter", "freellm"]
+    assert all(p["configured"] and p["available"] for p in described)
+    freellm = next(p for p in described if p["id"] == "freellm")
+    assert freellm["label"] == "FreeLLM API"
+    assert freellm["models_count"] >= 1
+
+
+def test_describe_providers_hides_provider_absent_from_router() -> None:
+    router = LLMRouter(providers={"openrouter": _StubProvider("openrouter")})
+
+    router.providers["openrouter"].api_key = ""  # type: ignore[attr-defined]
+
+    assert router.describe_providers() == []
+
+
+def test_freellm_models_route_to_freellm_provider() -> None:
+    router = LLMRouter(
+        providers={
+            "openrouter": _StubProvider("openrouter"),
+            "freellm": _StubProvider("freellm"),
+        }
+    )
+
+    route = router.set_role_model("agent", "gpt-oss-120b")
+    assert route.provider == "freellm"
+    assert route.model == "gpt-oss-120b"

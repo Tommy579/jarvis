@@ -6,6 +6,7 @@ import array
 import asyncio
 import base64
 import io
+import json
 import math
 import mimetypes
 import os
@@ -326,6 +327,41 @@ class GeminiProvider(LLMProvider):
             and not effective_model.removeprefix("models/").startswith("gemini-4-")
         )
 
+    @staticmethod
+    def _has_part_key(entry: dict[str, Any], key: str) -> bool:
+        return any(isinstance(p, dict) and key in p for p in entry.get("parts") or ())
+
+    @staticmethod
+    def _format_orphaned_tool_result(tr: Any) -> str:
+        raw = tr.output if isinstance(tr.output, str) else json.dumps(tr.output, ensure_ascii=False, default=str)
+        snippet = raw if len(raw) <= 1200 else raw[:1200] + "…"
+        return f"[Résultat outil précédent ({tr.name})] {snippet}"
+
+    @staticmethod
+    def _synthetic_missing_tool_responses(model_entry: dict[str, Any]) -> dict[str, Any] | None:
+        pending_calls = [
+            p["function_call"].get("name")
+            for p in model_entry.get("parts") or ()
+            if isinstance(p, dict) and "function_call" in p
+        ]
+        if not pending_calls:
+            return None
+        return {
+            "role": "user",
+            "parts": [
+                {
+                    "function_response": {
+                        "name": name or "tool",
+                        "response": {
+                            "ok": False,
+                            "error": "Résultat outil manquant, poursuis la tâche.",
+                        },
+                    }
+                }
+                for name in pending_calls
+            ],
+        }
+
     def _prepare_request(
         self,
         model: str,
@@ -341,33 +377,14 @@ class GeminiProvider(LLMProvider):
         for msg in messages:
             if msg.role == Role.SYSTEM:
                 continue
-            role = "model" if msg.role == Role.ASSISTANT else "user"
-            parts: list[Any] = []
-            if msg.content:
-                parts.append({"text": msg.content})
-            for img in msg.images:
-                parts.append(
-                    {
-                        "inline_data": {
-                            "mime_type": img.mime_type,
-                            "data": base64.b64decode(img.base64_data),
-                        }
-                    }
+
+            if msg.role == Role.TOOL:
+                can_emit_fn_response = bool(msg.tool_results) and bool(contents) and (
+                    (contents[-1]["role"] == "model" and self._has_part_key(contents[-1], "function_call"))
+                    or (contents[-1]["role"] == "user" and self._has_part_key(contents[-1], "function_response"))
                 )
-            if msg.role == Role.ASSISTANT and msg.tool_calls:
-                for tc in msg.tool_calls:
-                    fc_part: dict[str, Any] = {
-                        "function_call": {
-                            "name": tc.name,
-                            "args": tc.arguments,
-                        }
-                    }
-                    sig = self._thought_signatures.get(tc.id)
-                    fc_part["thought_signature"] = sig if sig else self._FALLBACK_THOUGHT_SIGNATURE
-                    parts.append(fc_part)
-            if msg.role == Role.TOOL and msg.tool_results:
-                for tr in msg.tool_results:
-                    parts.append(
+                if can_emit_fn_response:
+                    fn_parts: list[Any] = [
                         {
                             "function_response": {
                                 "name": tr.name,
@@ -378,41 +395,91 @@ class GeminiProvider(LLMProvider):
                                 ),
                             }
                         }
+                        for tr in msg.tool_results
+                    ]
+                    if contents[-1]["role"] == "user" and self._has_part_key(contents[-1], "function_response"):
+                        contents[-1]["parts"].extend(fn_parts)
+                    else:
+                        contents.append({"role": "user", "parts": fn_parts})
+                    continue
+
+                # Outil orphelin (ex: debut d'historique tronque ou sans function_call precedent) :
+                # convertir en texte utilisateur pour eviter un 400 Vertex AI.
+                orphan_parts: list[Any] = []
+                if msg.content:
+                    orphan_parts.append({"text": msg.content})
+                for tr in msg.tool_results:
+                    orphan_parts.append({"text": self._format_orphaned_tool_result(tr)})
+                for img in msg.images:
+                    orphan_parts.append(
+                        {
+                            "inline_data": {
+                                "mime_type": img.mime_type,
+                                "data": base64.b64decode(img.base64_data),
+                            }
+                        }
                     )
-            if parts:
-                # Fusionner deux tours consecutifs de meme role pour respecter l'alternance Gemini
-                if contents and contents[-1]["role"] == role:
+                if not orphan_parts:
+                    continue
+                parts = orphan_parts
+                role = "user"
+            else:
+                role = "model" if msg.role == Role.ASSISTANT else "user"
+                parts = []
+                if msg.content:
+                    parts.append({"text": msg.content})
+                for img in msg.images:
+                    parts.append(
+                        {
+                            "inline_data": {
+                                "mime_type": img.mime_type,
+                                "data": base64.b64decode(img.base64_data),
+                            }
+                        }
+                    )
+                if msg.role == Role.ASSISTANT and msg.tool_calls:
+                    for tc in msg.tool_calls:
+                        fc_part: dict[str, Any] = {
+                            "function_call": {
+                                "name": tc.name,
+                                "args": tc.arguments,
+                            }
+                        }
+                        sig = self._thought_signatures.get(tc.id)
+                        fc_part["thought_signature"] = sig if sig else self._FALLBACK_THOUGHT_SIGNATURE
+                        parts.append(fc_part)
+
+            if not parts:
+                continue
+
+            if role == "user":
+                if contents and contents[-1]["role"] == "model" and self._has_part_key(contents[-1], "function_call"):
+                    synth_resp = self._synthetic_missing_tool_responses(contents[-1])
+                    if synth_resp is not None:
+                        contents.append(synth_resp)
+                        contents.append({"role": "model", "parts": [{"text": "Bien reçu."}]})
+                elif contents and contents[-1]["role"] == "user" and self._has_part_key(contents[-1], "function_response"):
+                    # Ne jamais fusionner un message utilisateur texte/image dans un tour function_response.
+                    contents.append({"role": "model", "parts": [{"text": "Bien reçu."}]})
+
+                if contents and contents[-1]["role"] == "user" and not self._has_part_key(contents[-1], "function_response"):
                     contents[-1]["parts"].extend(parts)
                 else:
-                    contents.append({"role": role, "parts": parts})
+                    contents.append({"role": "user", "parts": parts})
+            else:
+                # Fusionner deux tours consecutifs de meme role pour respecter l'alternance Gemini
+                if contents and contents[-1]["role"] == "model":
+                    contents[-1]["parts"].extend(parts)
+                else:
+                    contents.append({"role": "model", "parts": parts})
 
         # Gemini refuse toute requete vide ou se terminant par un tour 'model' (400 INVALID_ARGUMENT).
         if not contents:
             contents.append({"role": "user", "parts": [{"text": "Continue."}]})
         elif contents[-1]["role"] == "model":
-            pending_calls = [
-                p["function_call"].get("name")
-                for p in contents[-1]["parts"]
-                if isinstance(p, dict) and "function_call" in p
-            ]
-            if pending_calls:
-                contents.append(
-                    {
-                        "role": "user",
-                        "parts": [
-                            {
-                                "function_response": {
-                                    "name": name or "tool",
-                                    "response": {
-                                        "ok": False,
-                                        "error": "Résultat outil manquant, poursuis la tâche.",
-                                    },
-                                }
-                            }
-                            for name in pending_calls
-                        ],
-                    }
-                )
+            synth_resp = self._synthetic_missing_tool_responses(contents[-1])
+            if synth_resp is not None:
+                contents.append(synth_resp)
             else:
                 contents.append(
                     {

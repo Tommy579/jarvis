@@ -918,7 +918,12 @@ export function App() {
           return;
         }
 
-        if (cleanCmd === "/skills" || cleanCmd === "/skill" || cleanCmd === "/settings" || cleanCmd === "/config") {
+        if (cleanCmd === "/skills" || cleanCmd === "/skill") {
+          navigate("/config#skills");
+          return;
+        }
+
+        if (cleanCmd === "/settings" || cleanCmd === "/config") {
           navigate("/config");
           return;
         }

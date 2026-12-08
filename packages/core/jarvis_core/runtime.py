@@ -33,8 +33,10 @@ from jarvis_core.channels.telegram import (
     build_alert_keyboard,
     strip_telegram_continuation_markers,
 )
+from jarvis_core.integrations.revenue_oracle import RevenueOracle, RevenueOracleToolkit
 from jarvis_core.llm.base import LLMProvider
 from jarvis_core.llm.catalog import ModelSelectionCatalog
+from jarvis_core.llm.freellm import FreeLLMProvider
 from jarvis_core.llm.gemini import GeminiProvider
 from jarvis_core.llm.ollama import OllamaProvider
 from jarvis_core.llm.openrouter import OpenRouterProvider
@@ -64,6 +66,7 @@ from jarvis_core.tools.notifications import NotificationToolkit
 from jarvis_core.tools.registry import ToolRegistry, detect_platform
 from jarvis_core.tools.standard import StandardToolkit
 from jarvis_core.tools.visual_artifact import VisualArtifactToolkit
+from jarvis_core.vault import SecretVault, VaultToolkit
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +199,8 @@ class JarvisRuntime:
     mcp_manager: MCPClientManager | None = None
     browser_toolkit: BrowserToolkit | None = None
     visual_artifact_toolkit: VisualArtifactToolkit | None = None
+    secret_vault: SecretVault | None = None
+    revenue_oracle: RevenueOracle | None = None
     scheduler: Any = None
     action_token_secret: str = ""
     skills: list[Skill] = field(default_factory=list)
@@ -364,6 +369,9 @@ def build_runtime(
         ollama_url = store.get_secret("OLLAMA_BASE_URL")
         if ollama_url:
             active_providers["ollama"] = OllamaProvider(base_url=ollama_url)
+        free_key = store.get_secret("FREELLM_API_KEY")
+        if free_key:
+            active_providers["freellm"] = FreeLLMProvider(api_key=free_key)
     if allow_offline and not any(_provider_is_usable(p) for p in active_providers.values()):
         # Aucun fournisseur reellement utilisable : on bascule sur le repli hors-ligne
         # plutot que de laisser le routeur echouer a chaque tour de parole.
@@ -442,6 +450,9 @@ def build_runtime(
             error=entry.get("error"),
         )
 
+    secret_vault = SecretVault(store, database=db)
+    revenue_oracle = RevenueOracle(store, secret_vault=secret_vault, database=db)
+
     approvals = ApprovalManager(
         ttl_seconds=float(policy.approval_ttl_seconds),
         voice_pin=store.get_secret("JARVIS_VOICE_PIN") or None,
@@ -452,12 +463,17 @@ def build_runtime(
         current_platform=detect_platform(),
         autonomy_policy=autonomy_policy,
         audit_recorder=_record_db_audit,
+        secret_vault=secret_vault,
     )
     StandardToolkit(database=db, autonomy_policy=autonomy_policy).register_all(registry)
     NotificationToolkit(database=db, policy_store=policy_store).register_all(registry)
     IntegrationToolkit().register_all(registry)
     DesktopA11yToolkit().register_all(registry)
     CLIAgentToolkit().register_all(registry)
+    for spec in VaultToolkit(secret_vault).tool_specs():
+        registry.register(spec)
+    for spec in RevenueOracleToolkit(revenue_oracle).tool_specs():
+        registry.register(spec)
     visual_artifact_toolkit = VisualArtifactToolkit(on_ws_event=on_ws_event)
     visual_artifact_toolkit.register_all(registry)
 
@@ -548,6 +564,8 @@ def build_runtime(
         channels=senders,
         alert_queue=alert_queue,
         on_ws_event=on_ws_event,
+        secret_vault=secret_vault,
+        revenue_oracle=revenue_oracle,
     )
     GoalToolkit(goal_manager).register_all(registry)
     heartbeat_orchestrator = HeartbeatOrchestrator(goal_manager=goal_manager)
@@ -626,6 +644,8 @@ def build_runtime(
         mcp_manager=mcp_manager,
         browser_toolkit=browser_toolkit,
         visual_artifact_toolkit=visual_artifact_toolkit,
+        secret_vault=secret_vault,
+        revenue_oracle=revenue_oracle,
         action_token_secret=action_token_secret,
         skills=loaded_skills,
         skills_dir=resolved_skills_dir,

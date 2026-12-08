@@ -70,6 +70,7 @@ export interface SceneNodeDetail {
   statusLabel: string;
   statusBadgeClass: string;
   model: string;
+  thinkingMode?: ThinkingMode | string;
   reason: string;
   instructions?: string;
   result?: string;
@@ -80,6 +81,14 @@ export interface SceneNodeDetail {
   runs?: SubagentRunRecord[];
   allowedModels?: string[];
   criteria?: Array<{ label: string; verified: boolean }>;
+  activeTasks?: Array<{
+    id: string;
+    title: string;
+    status: string;
+    model?: string;
+    lastTool?: string;
+    error?: string | null;
+  }>;
 }
 
 export interface SceneNode {
@@ -274,12 +283,24 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
   }
 
   const agentRole = roleByName.get("agent");
+  const browserRole = roleByName.get("browser");
   const orchRole = roleByName.get("orchestrator");
   const memoryRole = roleByName.get("memory");
   const visionRole = roleByName.get("vision");
   const triageRole = roleByName.get("triage");
   const deepRole = roleByName.get("deep");
   const hocsRole = roleByName.get("hocs");
+
+  const resolveEffectiveThinking = (roleCfg?: RoleModelConfig | null): string => {
+    if (roleCfg?.thinking_mode && roleCfg.thinking_mode !== "auto") {
+      return roleCfg.thinking_mode;
+    }
+    return roleCfg?.thinking_mode ?? input.thinkingMode;
+  };
+  const mainThinking =
+    agentRole?.thinking_mode && agentRole.thinking_mode !== "auto"
+      ? agentRole.thinking_mode
+      : input.thinkingMode;
 
   const emergencyStop = Boolean(input.autonomyPolicy?.emergency_stop);
   const activeToolCount = Object.keys(input.pendingTools).length;
@@ -316,6 +337,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
       statusLabel: SPHERE_STATE_LABELS[input.sphereState] ?? mainMeta.label,
       statusBadgeClass: mainMeta.badgeClass,
       model: agentRole?.model ?? "",
+      thinkingMode: mainThinking,
       reason:
         mainAvail === "inactive"
           ? "WebSocket déconnecté et aucun modèle principal configuré."
@@ -389,6 +411,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
     availability: EcosystemAvailability;
     tone: EcosystemTone;
     model: string;
+    thinkingMode?: string;
     reason: string;
     stats: Array<{ label: string; value: string }>;
   }> = [
@@ -400,6 +423,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
       availability: memoryAvail,
       tone: "emerald",
       model: memoryRole?.model ?? "",
+      thinkingMode: resolveEffectiveThinking(memoryRole),
       reason:
         memoryAvail === "inactive"
           ? "Rôle mémoire non configuré."
@@ -416,6 +440,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
       availability: visionAvail,
       tone: "violet",
       model: visionRole?.model ?? "",
+      thinkingMode: resolveEffectiveThinking(visionRole),
       reason:
         visionAvail === "inactive"
           ? "Capteurs visuels en pause et modèle vision indisponible."
@@ -435,6 +460,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
       availability: triageAvail,
       tone: "cyan",
       model: triageRole?.model ?? "",
+      thinkingMode: resolveEffectiveThinking(triageRole),
       reason:
         triageAvail === "inactive"
           ? "Rôle triage non configuré."
@@ -451,6 +477,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
       availability: deepAvail,
       tone: "amber",
       model: deepRole?.model ?? "",
+      thinkingMode: resolveEffectiveThinking(deepRole),
       reason:
         deepAvail === "inactive"
           ? "Rôle raisonnement profond non configuré."
@@ -511,6 +538,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
       availability: hocsAvail,
       tone: "mint",
       model: hocsRole?.model ?? "",
+      thinkingMode: resolveEffectiveThinking(hocsRole),
       reason:
         hocsAvail === "inactive"
           ? emergencyStop
@@ -539,6 +567,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
         statusLabel: meta.label,
         statusBadgeClass: meta.badgeClass,
         model: sys.model,
+        thinkingMode: sys.thinkingMode,
         reason: sys.reason,
         stats: sys.stats,
       },
@@ -600,6 +629,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
           statusLabel: currentGoal.status === "planning" ? "Planification" : orchStatusMeta.label,
           statusBadgeClass: orchStatusMeta.badgeClass,
           model: currentGoal.orchestrator_model || orchRole?.model || "",
+          thinkingMode: orchRole?.thinking_mode ?? "auto",
           reason: currentGoal.goal || currentGoal.title,
           allowedModels: currentGoal.allowed_models,
           stats: [
@@ -658,6 +688,10 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
               statusLabel: subMeta.label,
               statusBadgeClass: subMeta.badgeClass,
               model: sub.effectiveModel,
+              thinkingMode:
+                sub.subtask.role_profile === "browser"
+                  ? (browserRole?.thinking_mode ?? "medium")
+                  : mainThinking,
               reason: sub.subtask.description || sub.subtask.instructions || subMeta.label,
               instructions: sub.subtask.instructions,
               result: sub.subtask.result,
@@ -761,6 +795,15 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
       const criteriaTotal = topo.verifier.totalCriteriaCount;
       const criteriaVerified = topo.verifier.verifiedCount;
 
+      const allCriteria = [
+        ...currentGoal.success_criteria,
+        ...currentGoal.verified_criteria.filter((c) => !currentGoal.success_criteria.includes(c)),
+      ];
+      const criteriaList = allCriteria.map((c) => ({
+        label: c,
+        verified: currentGoal.verified_criteria.includes(c),
+      }));
+
       nodes.push({
         id: verifierId,
         kind: "verifier",
@@ -779,16 +822,11 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
           statusLabel: verifLabel,
           statusBadgeClass: verifMeta.badgeClass,
           model: hocsRole?.model || "gemini-4-neon",
+          thinkingMode: hocsRole?.thinking_mode ?? "auto",
           reason: topo.verifier.summary,
           result: currentGoal.final_summary || undefined,
-          criteria: currentGoal.success_criteria.map((c) => ({
-            label: c,
-            verified: currentGoal.verified_criteria.includes(c),
-          })),
-          stats: [
-            { label: "Critères validés", value: `${criteriaVerified}/${criteriaTotal}` },
-            { label: "Statut", value: verifLabel },
-          ],
+          criteria: criteriaList,
+          stats: [{ label: "Statut", value: verifLabel }],
         },
       });
     }
@@ -818,6 +856,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
         statusLabel: orchMeta.label,
         statusBadgeClass: orchMeta.badgeClass,
         model: orchRole?.model ?? "gemini-4-argon",
+        thinkingMode: orchRole?.thinking_mode ?? "auto",
         reason:
           orchAvail === "inactive"
             ? emergencyStop
@@ -866,6 +905,10 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
           statusLabel: subMeta.label,
           statusBadgeClass: subMeta.badgeClass,
           model: matchingLive?.model || "",
+          thinkingMode:
+            profile.role === "browser"
+              ? (browserRole?.thinking_mode ?? "medium")
+              : mainThinking,
           reason: subAvail === "inactive" ? "Orchestrateur inactif." : profile.description,
           stats: [{ label: "Profil", value: profile.role }],
         },
@@ -923,6 +966,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
         statusLabel: hbMeta.label,
         statusBadgeClass: hbMeta.badgeClass,
         model: orchRole?.model ?? "gemini-4-argon",
+        thinkingMode: orchRole?.thinking_mode ?? "auto",
         reason: hbConfigured
           ? "Pilote Ops, Business/Stripe, Engineering et Support de Heartbeat. Clique pour lancer une mission."
           : "Prêt à orchestrer Heartbeat. Configure HEARTBEAT_PROD_* ou HEARTBEAT_LOCAL_* dans .env pour activer les sondes Supabase.",
@@ -966,6 +1010,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
         statusLabel: hbSubMeta.label,
         statusBadgeClass: hbSubMeta.badgeClass,
         model: hbLiveWorker?.model || "",
+        thinkingMode: mainThinking,
         reason:
           "Diagnostic autonome (santé, incidents, outbox, KPIs Stripe) ; toute action d'écriture exige une approbation.",
         stats: [{ label: "Profil", value: "heartbeat_ops" }],
@@ -1031,6 +1076,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
       statusLabel: trMeta.label,
       statusBadgeClass: trMeta.badgeClass,
       model: orchRole?.model ?? "gemini-4-argon",
+      thinkingMode: orchRole?.thinking_mode ?? "auto",
       reason: trConfigured
         ? "Suit les cycles, positions, PnL, ordres et alertes du TraderBot local et remonte les résultats à Jarvis."
         : "Prêt à suivre le TraderBot local (webhook /api/webhooks/trading et état TRADER_STATE_DIR).",
@@ -1136,8 +1182,17 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
       statusLabel: genSubMeta.label,
       statusBadgeClass: genSubMeta.badgeClass,
       model: genSubRole?.model ?? "gemini-4-hydrogen",
+      thinkingMode: genSubRole?.thinking_mode ?? input.thinkingMode,
       reason:
         "Exécute les tâches intermédiaires déléguées par l'agent principal (delegate_subagent / delegate_subagents), trop légères pour un orchestrateur complet mais trop lourdes pour un tour direct.",
+      activeTasks: genSubLives.map((ls) => ({
+        id: ls.run_id,
+        title: ls.title,
+        status: ls.status,
+        model: ls.model || undefined,
+        lastTool: ls.last_tool || undefined,
+        error: ls.error,
+      })),
       stats: [
         { label: "Outils", value: "delegate_subagent(s)" },
         { label: "Rôle", value: genSubRole?.role ?? "deep" },

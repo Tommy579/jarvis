@@ -25,10 +25,13 @@ from jarvis_shared.rest_models import (
     FactCreate,
     FactRecord,
     FactUpdate,
+    GoalAutonomyScope,
     GoalEventRecord,
     GoalRecord,
     MemoryExport,
+    PendingSecretRequest,
     PersonRecord,
+    RevenueOracleConfig,
     SensitivityLevel,
     SubagentRunRecord,
     SubtaskRecord,
@@ -369,6 +372,17 @@ MIGRATIONS: list[tuple[int, str]] = [
             FOREIGN KEY(goal_id) REFERENCES goals(id) ON DELETE CASCADE
         );
         CREATE INDEX IF NOT EXISTS idx_goal_events_goal_ts ON goal_events(goal_id, ts DESC);
+        """,
+    ),
+    (
+        6,
+        """
+        ALTER TABLE goals ADD COLUMN wake_at TEXT;
+        ALTER TABLE goals ADD COLUMN sleep_reason TEXT;
+        ALTER TABLE goals ADD COLUMN pivot_count INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE goals ADD COLUMN autonomy_scope_json TEXT;
+        ALTER TABLE goals ADD COLUMN revenue_oracle_json TEXT;
+        ALTER TABLE goals ADD COLUMN pending_secret_request_json TEXT;
         """,
     ),
 ]
@@ -1243,6 +1257,63 @@ class MemoryDatabase:
         eff_start = start_iso or started_at
         eff_end = end_iso or today.isoformat()
 
+        hourly_list: list[dict[str, Any]] = []
+        if start_iso is not None and start_iso == end_iso:
+            hourly_buckets: dict[int, dict[str, Any]] = {
+                h: {
+                    "hour": h,
+                    "label": f"{h:02d}h",
+                    "total_tokens": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cached_tokens": 0,
+                    "cost_usd": 0.0,
+                    "calls": 0,
+                }
+                for h in range(24)
+            }
+            with self._connect() as conn:
+                hour_rows = conn.execute(
+                    """
+                    SELECT substr(ts, 12, 2) AS hour_str, provider, model,
+                           COUNT(*) AS calls,
+                           COALESCE(SUM(tokens_in), 0) AS tokens_in,
+                           COALESCE(SUM(tokens_out), 0) AS tokens_out,
+                           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                           COALESCE(SUM(cost), 0.0) AS cost
+                    FROM llm_calls
+                    WHERE substr(ts, 1, 10) = ?
+                    GROUP BY hour_str, provider, model
+                    """,
+                    (start_iso,),
+                ).fetchall()
+            for r in hour_rows:
+                prov_id = _norm_provider(str(r["provider"] or ""), str(r["model"] or ""))
+                if norm_filter and prov_id != norm_filter:
+                    continue
+                try:
+                    h_val = int(str(r["hour_str"] or "").strip())
+                except ValueError:
+                    continue
+                if not (0 <= h_val <= 23):
+                    continue
+                tin = int(r["tokens_in"] or 0)
+                tout = int(r["tokens_out"] or 0)
+                tcached = int(r["cached_tokens"] or 0)
+                cost = float(r["cost"] or 0.0)
+                calls = int(r["calls"] or 0)
+                bucket = hourly_buckets[h_val]
+                bucket["total_tokens"] += tin + tout
+                bucket["input_tokens"] += tin
+                bucket["output_tokens"] += tout
+                bucket["cached_tokens"] += tcached
+                bucket["cost_usd"] += cost
+                bucket["calls"] += calls
+            for h in range(24):
+                bucket = hourly_buckets[h]
+                bucket["cost_usd"] = round(bucket["cost_usd"], 4)
+                hourly_list.append(bucket)
+
         return {
             "period": norm_period,
             "start_date": eff_start,
@@ -1268,6 +1339,7 @@ class MemoryDatabase:
             "providers": providers_list,
             "top_models": models_list[:3],
             "daily_breakdown": daily_list,
+            "hourly_breakdown": hourly_list,
             "model_breakdown": models_list,
             "heatmap": heatmap_grid,
         }
@@ -1818,8 +1890,10 @@ class MemoryDatabase:
                     id, title, goal, status, success_criteria_json, verified_criteria_json,
                     orchestrator_model, allowed_models_json, tokens_used, cost_usd, max_cost_usd,
                     progress_pct, current_phase, final_summary, pause_reason, notify_on_finish,
+                    wake_at, sleep_reason, pivot_count, autonomy_scope_json,
+                    revenue_oracle_json, pending_secret_request_json,
                     created_at, updated_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     status = excluded.status,
@@ -1835,6 +1909,12 @@ class MemoryDatabase:
                     final_summary = excluded.final_summary,
                     pause_reason = excluded.pause_reason,
                     notify_on_finish = excluded.notify_on_finish,
+                    wake_at = excluded.wake_at,
+                    sleep_reason = excluded.sleep_reason,
+                    pivot_count = excluded.pivot_count,
+                    autonomy_scope_json = excluded.autonomy_scope_json,
+                    revenue_oracle_json = excluded.revenue_oracle_json,
+                    pending_secret_request_json = excluded.pending_secret_request_json,
                     updated_at = excluded.updated_at,
                     finished_at = excluded.finished_at
                 """,
@@ -1855,6 +1935,16 @@ class MemoryDatabase:
                     goal.final_summary,
                     goal.pause_reason,
                     1 if goal.notify_on_finish else 0,
+                    goal.wake_at,
+                    goal.sleep_reason,
+                    int(goal.pivot_count),
+                    goal.autonomy_scope.model_dump_json() if goal.autonomy_scope else None,
+                    goal.revenue_oracle.model_dump_json() if goal.revenue_oracle else None,
+                    (
+                        goal.pending_secret_request.model_dump_json()
+                        if goal.pending_secret_request
+                        else None
+                    ),
                     goal.created_at,
                     goal.updated_at,
                     goal.finished_at,
@@ -2046,6 +2136,14 @@ class MemoryDatabase:
             for er in ev_rows[:80]
         ]
         events.reverse()
+        row_keys = set(row.keys())
+        raw_scope = row["autonomy_scope_json"] if "autonomy_scope_json" in row_keys else None
+        raw_oracle = row["revenue_oracle_json"] if "revenue_oracle_json" in row_keys else None
+        raw_sec_req = (
+            row["pending_secret_request_json"]
+            if "pending_secret_request_json" in row_keys
+            else None
+        )
         return GoalRecord(
             id=gid,
             title=str(row["title"]),
@@ -2062,6 +2160,18 @@ class MemoryDatabase:
             current_phase=str(row["current_phase"] or ""),
             final_summary=str(row["final_summary"] or ""),
             pause_reason=row["pause_reason"],
+            wake_at=row["wake_at"] if "wake_at" in row_keys else None,
+            sleep_reason=row["sleep_reason"] if "sleep_reason" in row_keys else None,
+            pivot_count=int(row["pivot_count"] or 0) if "pivot_count" in row_keys else 0,
+            autonomy_scope=(
+                GoalAutonomyScope.model_validate_json(raw_scope) if raw_scope else None
+            ),
+            revenue_oracle=(
+                RevenueOracleConfig.model_validate_json(raw_oracle) if raw_oracle else None
+            ),
+            pending_secret_request=(
+                PendingSecretRequest.model_validate_json(raw_sec_req) if raw_sec_req else None
+            ),
             notify_on_finish=bool(row["notify_on_finish"]),
             subtasks=subtasks,
             events=events,

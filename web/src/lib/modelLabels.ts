@@ -12,17 +12,27 @@ const KNOWN_MODEL_LABELS: Record<string, string> = {
   "minimax/minimax-m3": "MiniMax M3",
   "minimax-m3:cloud": "MiniMax M3 (Cloud)",
   "moonshotai/kimi-k3": "Kimi K3",
+  "auto": "FreeLLM Auto",
+  "fusion": "FreeLLM Fusion",
+  "claude-opus-4-5": "Claude Opus 4.5 (FreeLLM)",
+  "claude-sonnet-4-5": "Claude Sonnet 4.5 (FreeLLM)",
+  "claude-haiku-4-5": "Claude Haiku 4.5 (FreeLLM)",
+  "gpt-oss-120b": "GPT-OSS 120B (FreeLLM)",
+  "llama-3.3-70b": "Llama 3.3 70B (FreeLLM)",
+  "qwen3.8-27b": "Qwen 3.8 27B (FreeLLM)",
+  "free-router": "FreeLLM Router",
   "qwen3.5:2b": "Qwen 3.5 2B (local)",
   "qwen3.5:0.8b": "Qwen 3.5 0.8B (local)",
   "gemma4:31b-cloud": "Gemma 4 31B",
   "nemotron-3-ultra:cloud": "Nemotron 3 Ultra",
 };
 
-export type LlmProviderId = "gemini" | "openrouter" | "ollama";
+export type LlmProviderId = "gemini" | "openrouter" | "freellm" | "ollama";
 
 export const LLM_PROVIDER_OPTIONS: ReadonlyArray<{ value: LlmProviderId; label: string }> = [
   { value: "gemini", label: "Vertex AI / Gemini" },
   { value: "openrouter", label: "OpenRouter" },
+  { value: "freellm", label: "FreeLLM API" },
   { value: "ollama", label: "Ollama" },
 ];
 
@@ -42,6 +52,17 @@ export const MODELS_BY_PROVIDER: Record<string, string[]> = {
     "minimax/minimax-m3",
     "moonshotai/kimi-k3",
   ],
+  freellm: [
+    "auto",
+    "fusion",
+    "claude-opus-4-5",
+    "claude-sonnet-4-5",
+    "claude-haiku-4-5",
+    "gpt-oss-120b",
+    "llama-3.3-70b",
+    "qwen3.8-27b",
+    "free-router",
+  ],
   ollama: [
     "qwen3.5:2b",
     "qwen3.5:0.8b",
@@ -55,6 +76,7 @@ export function inferModelProvider(modelId: string): LlmProviderId {
   const m = (modelId || "").trim();
   if (m.includes("/") && !m.startsWith("models/")) return "openrouter";
   if (m.includes(":")) return "ollama";
+  if (MODELS_BY_PROVIDER.freellm.includes(m)) return "freellm";
   return "gemini";
 }
 

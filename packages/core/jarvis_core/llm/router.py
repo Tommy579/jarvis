@@ -19,6 +19,7 @@ from jarvis_shared.models import (
 
 from ..tools.registry import wrap_untrusted_content
 from .base import BudgetExceededError, LLMProvider, ProviderError, RateLimitError
+from .freellm import DEFAULT_KNOWN_FREELLM_MODELS
 from .gemini import DEFAULT_KNOWN_GEMINI_MODELS
 from .ollama import DEFAULT_KNOWN_OLLAMA_MODELS
 from .openrouter import DEFAULT_KNOWN_OPENROUTER_MODELS
@@ -193,6 +194,7 @@ class LLMRouter:
         self.capabilities.update(DEFAULT_KNOWN_OPENROUTER_MODELS)
         self.capabilities.update(DEFAULT_KNOWN_GEMINI_MODELS)
         self.capabilities.update(DEFAULT_KNOWN_OLLAMA_MODELS)
+        self.capabilities.update(DEFAULT_KNOWN_FREELLM_MODELS)
 
     def set_thinking_mode(self, mode: str) -> str:
         """Définit le mode de raisonnement (auto, off, low, medium, high) sur les providers."""
@@ -238,6 +240,9 @@ class LLMRouter:
                 model_or_alias = raw
             elif ":" in raw or raw in DEFAULT_KNOWN_OLLAMA_MODELS:
                 resolved_provider = "ollama"
+                model_or_alias = raw
+            elif key in DEFAULT_KNOWN_FREELLM_MODELS:
+                resolved_provider = "freellm"
                 model_or_alias = raw
             else:
                 resolved_provider = "gemini"
@@ -390,13 +395,14 @@ class LLMRouter:
             return True
         return bool(getattr(prov, "vertexai", False) and getattr(prov, "project", None))
 
-    @staticmethod
-    def _infer_provider_for_model(model_id: str) -> str:
+    def _infer_provider_for_model(self, model_id: str) -> str:
         # Toujours verifier "/" avant ":" pour ne pas router les slugs OpenRouter :free/:thinking vers Ollama
         if "/" in model_id and not model_id.startswith("models/"):
             return "openrouter"
         if ":" in model_id or model_id in DEFAULT_KNOWN_OLLAMA_MODELS:
             return "ollama"
+        if model_id in DEFAULT_KNOWN_FREELLM_MODELS:
+            return "freellm"
         return "gemini"
 
     @staticmethod
@@ -444,24 +450,27 @@ class LLMRouter:
         return [provider_name] if was_exhausted else []
 
     def describe_providers(self) -> list[dict[str, Any]]:
-        """Retourne l'etat courant des fournisseurs LLM pour l'interface."""
+        """Retourne l'etat des fournisseurs LLM actifs pour l'interface.
+
+        Seuls les fournisseurs reellement configures (cle API active, Vertex avec
+        projet, ou serveur local sans cle) sont exposes : un fournisseur sans cle
+        ne doit pas apparaitre comme disponible dans la configuration.
+        """
         catalog_labels = (
             ("gemini", "Vertex AI / Gemini"),
             ("openrouter", "OpenRouter"),
+            ("freellm", "FreeLLM API"),
             ("ollama", "Ollama"),
         )
         out: list[dict[str, Any]] = []
         for pid, label in catalog_labels:
             prov = self.providers.get(pid)
             configured = self._is_provider_configured(prov)
-            exhausted = self._is_provider_exhausted(pid)
-            available = configured and not exhausted
             if not configured:
-                detail = "Non configuré"
-            elif exhausted:
-                detail = "Crédits épuisés (402)"
-            else:
-                detail = "Actif"
+                continue
+            exhausted = self._is_provider_exhausted(pid)
+            available = not exhausted
+            detail = "Crédits épuisés (402)" if exhausted else "Actif"
             out.append(
                 {
                     "id": pid,
@@ -491,7 +500,7 @@ class LLMRouter:
 
         primary_prov = self.providers.get(route.provider)
         primary_expected = self._infer_provider_for_model(route.model)
-        real_providers = {"gemini", "openrouter", "ollama"}
+        real_providers = {"gemini", "openrouter", "ollama", "freellm"}
         is_primary_compatible = (
             route.provider not in real_providers
             or route.provider == primary_expected
@@ -584,6 +593,8 @@ class LLMRouter:
             provider = provider or "openrouter"
         elif ":" in raw or raw in DEFAULT_KNOWN_OLLAMA_MODELS:
             provider = "ollama"
+        elif key in DEFAULT_KNOWN_FREELLM_MODELS:
+            provider = "freellm"
         elif provider is None:
             provider = "gemini"
 
@@ -706,6 +717,7 @@ class LLMRouter:
 
         effective_thinking = thinking_mode or self._effective_thinking_mode(route)
         last_err: Exception | None = None
+        attempt_errors: list[str] = []
         attempts = 0
         idx = 0
         while idx < len(candidates):
@@ -742,6 +754,7 @@ class LLMRouter:
                 return delta
             except Exception as e:
                 last_err = e
+                attempt_errors.append(f"{provider.name}/{model_id}: {e}")
                 if self._is_credit_exhausted_error(e):
                     self._mark_provider_exhausted(provider.name)
                     if emergency_gemini_fallback:
@@ -758,8 +771,9 @@ class LLMRouter:
                             await asyncio.sleep(0.5)
                 continue
 
+        err_summary = " | ".join(attempt_errors) if attempt_errors else str(last_err)
         raise ProviderError(
-            f"Echec de tous les modeles pour le role '{role}' : {last_err}"
+            f"Echec de tous les modeles pour le role '{role}' : {err_summary}"
         ) from last_err
 
     async def stream(
@@ -815,6 +829,7 @@ class LLMRouter:
 
         effective_thinking = thinking_mode or self._effective_thinking_mode(route)
         last_err: Exception | None = None
+        attempt_errors: list[str] = []
         attempts = 0
         idx = 0
         while idx < len(candidates):
@@ -858,6 +873,7 @@ class LLMRouter:
                 return
             except Exception as e:
                 last_err = e
+                attempt_errors.append(f"{provider.name}/{model_id}: {e}")
                 if self._is_credit_exhausted_error(e):
                     self._mark_provider_exhausted(provider.name)
                     if emergency_gemini_fallback:
@@ -874,6 +890,7 @@ class LLMRouter:
                             await asyncio.sleep(0.5)
                 continue
 
+        err_summary = " | ".join(attempt_errors) if attempt_errors else str(last_err)
         raise ProviderError(
-            f"Echec du streaming sur tous les modeles ({role}) : {last_err}"
+            f"Echec du streaming sur tous les modeles ({role}) : {err_summary}"
         ) from last_err

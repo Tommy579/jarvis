@@ -532,6 +532,18 @@ export function HomePage({
     retry: false,
     staleTime: 60_000,
   });
+  // Le selecteur de fournisseur ne propose que les fournisseurs configures (cle active).
+  const providersQuery = useQuery({
+    queryKey: ["model_providers"],
+    queryFn: apiClient.getModelProviders,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const providerOptions = useMemo(() => {
+    const active = new Set((providersQuery.data?.providers ?? []).map((p) => p.id));
+    if (active.size === 0) return LLM_PROVIDER_OPTIONS;
+    return LLM_PROVIDER_OPTIONS.filter((opt) => active.has(opt.value));
+  }, [providersQuery.data]);
 
   const preferredName = useMemo(() => {
     for (const mod of onboardingQuery.data?.modules ?? []) {
@@ -749,12 +761,12 @@ export function HomePage({
                       onSelectModel(nextModel, nextProvider);
                     }}
                   >
-                    {LLM_PROVIDER_OPTIONS.map((opt) => (
+                    {providerOptions.map((opt) => (
                       <option key={opt.value} value={opt.value}>
                         {opt.label}
                       </option>
                     ))}
-                    {!LLM_PROVIDER_OPTIONS.some((opt) => opt.value === activeProvider) && (
+                    {!providerOptions.some((opt) => opt.value === activeProvider) && (
                       <option value={activeProvider}>{activeProvider}</option>
                     )}
                   </select>

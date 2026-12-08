@@ -21,7 +21,7 @@ from jarvis_core.skills import (
     validate_skills_dir,
 )
 
-# Inventaire exact et vérifié des 76 skills Antigravity (~/.gemini) + ~/.agents/skills
+# Inventaire exact et vérifié des 77 skills Antigravity (~/.gemini) + ~/.agents/skills
 EXPECTED_SKILL_DIRS: frozenset[str] = frozenset(
     {
         "agy-customizations",
@@ -88,6 +88,7 @@ EXPECTED_SKILL_DIRS: frozenset[str] = frozenset(
         "ponytail-help",
         "ponytail-review",
         "redesign-screen",
+        "reverse-skill",
         "run-workflow",
         "search",
         "slides",
@@ -212,7 +213,7 @@ def test_validate_skills_dir_rejects_missing_skill_md_and_duplicates(tmp_path: P
 
 
 def test_load_and_validate_skills_dir_real_repo(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Vérifie que load_skills() et validate_skills_dir() chargent et valident 100% des 76 skills sans erreur."""
+    """Vérifie que load_skills() et validate_skills_dir() chargent et valident 100% des 77 skills sans erreur."""
     monkeypatch.delenv("JARVIS_SKILLS_DIR", raising=False)
     repo_skills = get_default_skills_dir()
     assert repo_skills == (REPO_ROOT / "skills").resolve()
@@ -220,8 +221,8 @@ def test_load_and_validate_skills_dir_real_repo(monkeypatch: pytest.MonkeyPatch)
     loaded = load_skills()
     validated = validate_skills_dir()
 
-    assert len(loaded) == len(EXPECTED_SKILL_DIRS) == 76
-    assert len(validated) == len(EXPECTED_SKILL_DIRS) == 76
+    assert len(loaded) == len(EXPECTED_SKILL_DIRS) == 77
+    assert len(validated) == len(EXPECTED_SKILL_DIRS) == 77
     assert {s.path.name for s in loaded} == EXPECTED_SKILL_DIRS
     assert {s.path.name for s in validated} == EXPECTED_SKILL_DIRS
 
@@ -301,11 +302,11 @@ def test_runtime_and_telegram_skills_wiring(tmp_path: Path, monkeypatch: pytest.
     rt = state.ensure_runtime()
 
     assert rt.skills_dir == (REPO_ROOT / "skills").resolve()
-    assert len(rt.skills) == 76
+    assert len(rt.skills) == 77
 
     summary = _tg_format_skills(state)
     assert "Skills & Outils" in summary
-    assert "76 skill(s)" in summary
+    assert "77 skill(s)" in summary
 
     filtered = _tg_format_skills(state, query="notion")
     assert "notion-setup" in filtered

@@ -1,5 +1,4 @@
-import { memo, type FocusEventHandler, type MouseEventHandler } from "react";
-import { motion } from "motion/react";
+import { memo, type CSSProperties, type FocusEventHandler, type MouseEventHandler } from "react";
 import type { PositionedSceneNode } from "../../lib/agentScene";
 import { formatModelLabel } from "../../lib/modelLabels";
 import { Icon } from "../Icon";
@@ -11,8 +10,8 @@ interface AgentNodeProps {
   tabIndex: number;
   staggerIndex: number;
   registerRef: (el: HTMLElement | null) => void;
-  onSelect: () => void;
-  onHoverChange: (hovered: boolean) => void;
+  onSelect: (id: string) => void;
+  onHoverChange: (id: string, hovered: boolean) => void;
 }
 
 const ICON_SIZES = {
@@ -44,15 +43,15 @@ export const AgentNode = memo(function AgentNode({
 
   const handleClick: MouseEventHandler<HTMLButtonElement> = (e) => {
     e.stopPropagation();
-    onSelect();
+    onSelect(node.id);
   };
 
   const handleFocus: FocusEventHandler<HTMLButtonElement> = () => {
-    onHoverChange(true);
+    onHoverChange(node.id, true);
   };
 
   const handleBlur: FocusEventHandler<HTMLButtonElement> = () => {
-    onHoverChange(false);
+    onHoverChange(node.id, false);
   };
 
   return (
@@ -77,20 +76,14 @@ export const AgentNode = memo(function AgentNode({
       aria-pressed={selected}
       data-testid={`dag-node-${node.id}`}
       onClick={handleClick}
-      onMouseEnter={() => onHoverChange(true)}
-      onMouseLeave={() => onHoverChange(false)}
+      onMouseEnter={() => onHoverChange(node.id, true)}
+      onMouseLeave={() => onHoverChange(node.id, false)}
       onFocus={handleFocus}
       onBlur={handleBlur}
     >
-      <motion.span
+      <span
         className="agent-node__body"
-        initial={{ opacity: 0, scale: 0.9 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{
-          duration: 0.24,
-          delay: Math.min(0.28, staggerIndex * 0.03),
-          ease: [0.22, 1, 0.36, 1],
-        }}
+        style={{ "--stagger-delay": `${Math.min(280, staggerIndex * 30)}ms` } as CSSProperties}
       >
         <span className="agent-node__halo" aria-hidden="true" />
 
@@ -135,7 +128,7 @@ export const AgentNode = memo(function AgentNode({
             {node.badgeText}
           </span>
         )}
-      </motion.span>
+      </span>
 
       <span className="agent-node__label">
         <span className="agent-node__title">{node.label}</span>

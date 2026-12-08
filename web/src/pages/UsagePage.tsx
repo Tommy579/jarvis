@@ -83,15 +83,45 @@ export function UsagePage() {
   const data = summaryQuery.data;
   const isInitialLoading = summaryQuery.isPending && !data;
 
+  const isHourlyTrend = Boolean(
+    data?.hourly_breakdown &&
+      data.hourly_breakdown.length > 0 &&
+      (period === "day" || data.start_date === data.end_date)
+  );
+
   const trendBars = useMemo(() => {
+    if (isHourlyTrend) {
+      const hourly = data?.hourly_breakdown ?? [];
+      const maxTok = Math.max(1, ...hourly.map((h) => h.total_tokens));
+      return hourly.map((h) => {
+        const isEmpty = h.total_tokens <= 0;
+        return {
+          key: h.label,
+          label: h.label,
+          total_tokens: h.total_tokens,
+          cost_usd: h.cost_usd,
+          calls: h.calls,
+          isEmpty,
+          heightPct: isEmpty ? 0 : Math.max(6, Math.round((h.total_tokens / maxTok) * 100)),
+        };
+      });
+    }
     const daily = data?.daily_breakdown ?? [];
     const asc = [...daily].reverse().slice(-14);
     const maxTok = Math.max(1, ...asc.map((d) => d.total_tokens));
-    return asc.map((d) => ({
-      ...d,
-      heightPct: Math.max(4, Math.round((d.total_tokens / maxTok) * 100)),
-    }));
-  }, [data?.daily_breakdown]);
+    return asc.map((d) => {
+      const isEmpty = d.total_tokens <= 0;
+      return {
+        key: d.date,
+        label: d.date,
+        total_tokens: d.total_tokens,
+        cost_usd: d.cost_usd,
+        calls: d.calls,
+        isEmpty,
+        heightPct: Math.max(4, Math.round((d.total_tokens / maxTok) * 100)),
+      };
+    });
+  }, [data?.daily_breakdown, data?.hourly_breakdown, isHourlyTrend]);
 
   const heatmapWeeks = useMemo(() => {
     const cells = data?.heatmap ?? [];
@@ -193,8 +223,14 @@ export function UsagePage() {
           <section className="usage-card">
             <div className="usage-card__head">
               <span className="usage-card__kicker">USAGE TREND</span>
+              {isHourlyTrend && <span className="usage-card__sub">24h</span>}
             </div>
-            <div className="usage-trend-bars" role="img" aria-label="Tendance d'utilisation">
+            <div
+              className={`usage-trend-bars${isHourlyTrend ? " usage-trend-bars--hourly" : ""}`}
+              data-testid="usage-trend-bars"
+              role="img"
+              aria-label={isHourlyTrend ? "Tendance d'utilisation par heure" : "Tendance d'utilisation"}
+            >
               {isInitialLoading ? (
                 <p className="usage-empty">Chargement…</p>
               ) : trendBars.length === 0 ? (
@@ -202,17 +238,34 @@ export function UsagePage() {
               ) : (
                 trendBars.map((bar) => (
                   <div
-                    key={bar.date}
+                    key={bar.key}
                     className="usage-trend-bar"
-                    style={{ height: `${bar.heightPct}%` }}
-                    title={`${bar.date} · ${formatCompactTokens(bar.total_tokens)} tokens ($${bar.cost_usd.toFixed(2)})`}
+                    data-empty={bar.isEmpty ? "true" : undefined}
+                    style={bar.isEmpty ? undefined : { height: `${bar.heightPct}%` }}
+                    title={
+                      isHourlyTrend
+                        ? `${bar.label} · ${formatCompactTokens(bar.total_tokens)} tokens ($${bar.cost_usd.toFixed(2)}) · ${bar.calls} appels`
+                        : `${bar.label} · ${formatCompactTokens(bar.total_tokens)} tokens ($${bar.cost_usd.toFixed(2)})`
+                    }
                   />
                 ))
               )}
             </div>
             <div className="usage-card__meta-foot">
-              <span>{formatShortDate(data?.start_date ?? "")}</span>
-              <span>{formatShortDate(data?.end_date ?? "")}</span>
+              {isHourlyTrend ? (
+                <>
+                  <span>00h</span>
+                  <span>06h</span>
+                  <span>12h</span>
+                  <span>18h</span>
+                  <span>23h</span>
+                </>
+              ) : (
+                <>
+                  <span>{formatShortDate(data?.start_date ?? "")}</span>
+                  <span>{formatShortDate(data?.end_date ?? "")}</span>
+                </>
+              )}
             </div>
           </section>
 

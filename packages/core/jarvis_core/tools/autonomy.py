@@ -4,24 +4,62 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Iterator, Literal
 from urllib.parse import urlparse
 
 from jarvis_shared.models import RiskLevel
-from jarvis_shared.rest_models import AutonomyPolicyConfig, AutonomyPolicyUpdate
+from jarvis_shared.rest_models import AutonomyPolicyConfig, AutonomyPolicyUpdate, GoalAutonomyScope
 
 from ..security import is_forbidden_ip_address, validate_http_target_host
 
 __all__ = [
+    "ACTIVE_GOAL_SCOPE",
     "AUTONOMY_SETTING_KEY",
     "AutonomyPolicy",
     "DEFAULT_BLOCKED_DOMAINS",
     "NEVER_AUTO_APPROVE_TOOLS",
+    "check_and_record_spend",
     "extract_domain",
     "is_forbidden_ip_address",
+    "scoped_goal_autonomy",
     "validate_http_target_host",
 ]
+
+ACTIVE_GOAL_SCOPE: ContextVar[GoalAutonomyScope | None] = ContextVar(
+    "jarvis_active_goal_scope", default=None
+)
+
+
+@contextmanager
+def scoped_goal_autonomy(scope: GoalAutonomyScope | None) -> Iterator[None]:
+    """Active temporairement une portee d'autonomie scopee pour l'objectif courant."""
+    token = ACTIVE_GOAL_SCOPE.set(scope)
+    try:
+        yield
+    finally:
+        ACTIVE_GOAL_SCOPE.reset(token)
+
+
+def check_and_record_spend(
+    scope: GoalAutonomyScope | None, amount_eur: float
+) -> tuple[bool, str | None]:
+    """Verifie et comptabilise une depense EUR par rapport au plafond max_spend_eur de la mission."""
+    if amount_eur < 0:
+        return False, "Le montant de depense doit etre positif ou nul."
+    if scope is None:
+        return False, "Aucun plafond de depense (GoalAutonomyScope) configure pour cet objectif."
+    if scope.max_spend_eur <= 0:
+        return False, "Plafond de depense nul (max_spend_eur <= 0) : depense interdite."
+    if scope.spent_eur + amount_eur > scope.max_spend_eur:
+        return (
+            False,
+            f"Plafond de depense depasse ({scope.spent_eur + amount_eur:.2f} EUR > {scope.max_spend_eur:.2f} EUR).",
+        )
+    scope.spent_eur = round(scope.spent_eur + amount_eur, 4)
+    return True, None
 
 AUTONOMY_SETTING_KEY = "autonomy_policy"
 
@@ -182,7 +220,9 @@ class AutonomyPolicy:
         except Exception:
             return cls()
 
-    def check_url_allowed(self, url: str) -> tuple[bool, str | None]:
+    def check_url_allowed(
+        self, url: str, *, scope: GoalAutonomyScope | None = None
+    ) -> tuple[bool, str | None]:
         """Verifie qu'une URL respecte le schema http/https et les listes noire/blanche de domaines."""
         raw = _clean_url_raw(url)
         if not raw:
@@ -198,11 +238,26 @@ class AutonomyPolicy:
         host = (parsed.hostname or "").lower().strip(".")
         if not host:
             return False, "Nom d'hote manquant dans l'URL."
+
+        eff_scope = scope if scope is not None else ACTIVE_GOAL_SCOPE.get()
+        unblocked = (
+            [d.strip().lower() for d in eff_scope.unblock_domains if d.strip()]
+            if eff_scope is not None
+            else []
+        )
         for blocked in self.blocked_domains:
             if _domain_matches(host, blocked):
+                if any(_domain_matches(host, u) for u in unblocked):
+                    continue
                 return False, f"Domaine '{host}' bloque par la politique de securite ({blocked})."
         if self.allowed_domains:
-            if not any(_domain_matches(host, allowed) for allowed in self.allowed_domains):
+            extra_allowed = (
+                [d.strip().lower() for d in eff_scope.extra_allowed_domains if d.strip()]
+                if eff_scope is not None
+                else []
+            )
+            allowed_pool = [*self.allowed_domains, *extra_allowed, *unblocked]
+            if not any(_domain_matches(host, allowed) for allowed in allowed_pool):
                 return False, f"Domaine '{host}' absent de la liste blanche autorisee."
         return True, None
 
@@ -222,10 +277,14 @@ class AutonomyPolicy:
         *,
         is_interactive_ui: bool = False,
         autonomous_run: bool = False,
+        scope: GoalAutonomyScope | None = None,
     ) -> bool:
         """Autorise les interactions UI (niveaux <= 2) sur contexte <untrusted> uniquement en mode autonome."""
-        if risk >= RiskLevel.DANGEROUS:
+        if self.emergency_stop or risk >= RiskLevel.DANGEROUS:
             return False
+        eff_scope = scope if scope is not None else ACTIVE_GOAL_SCOPE.get()
+        if eff_scope is not None and tool_name in eff_scope.extra_auto_approve_tools:
+            return True
         if tool_name in self.never_auto_approve or _is_dangerous_mcp_tool_name(tool_name):
             return False
         effective_auto = self.mode == "autonomous" or autonomous_run
@@ -260,6 +319,7 @@ class AutonomyPolicy:
         *,
         autonomous_run: bool = False,
         is_interactive_ui: bool = False,
+        scope: GoalAutonomyScope | None = None,
     ) -> bool:
         """Determine si un outil niveau 2 peut s'executer sans validation humaine."""
         _ = is_interactive_ui
@@ -267,6 +327,9 @@ class AutonomyPolicy:
             return False
         if risk >= RiskLevel.DANGEROUS:
             return False
+        eff_scope = scope if scope is not None else ACTIVE_GOAL_SCOPE.get()
+        if eff_scope is not None and tool_name in eff_scope.extra_auto_approve_tools:
+            return True
         if tool_name in self.never_auto_approve or _is_dangerous_mcp_tool_name(tool_name):
             return False
         effective_auto = self.mode == "autonomous" or autonomous_run

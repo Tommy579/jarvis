@@ -47,6 +47,11 @@ export class HttpError extends Error {
   }
 }
 
+export interface PersonaSettings {
+  enabled: boolean;
+  samples_count: number;
+}
+
 export interface DoctorCheck {
   name: string;
   status: "ok" | "warn" | "fail";
@@ -93,6 +98,17 @@ export interface UsageHeatmapCell {
   level: 0 | 1 | 2 | 3 | 4;
 }
 
+export interface UsageHourlyBreakdownItem {
+  hour: number;
+  label: string;
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  cost_usd: number;
+  calls: number;
+}
+
 export interface UsageSummaryResponse {
   period: "day" | "week" | "month" | "total" | "custom";
   start_date: string;
@@ -116,6 +132,7 @@ export interface UsageSummaryResponse {
   providers: UsageProviderSummary[];
   top_models: UsageModelBreakdownItem[];
   daily_breakdown: UsageDailyBreakdownItem[];
+  hourly_breakdown?: UsageHourlyBreakdownItem[];
   model_breakdown: UsageModelBreakdownItem[];
   heatmap: UsageHeatmapCell[];
 }
@@ -228,6 +245,30 @@ export interface ModelProvidersResponse {
   providers: ModelProviderStatus[];
 }
 
+export interface ManualApiKeyItem {
+  provider: string;
+  label: string;
+  env_var: string;
+  configured: boolean;
+  masked_key: string | null;
+}
+
+export interface ManualApiKeysResponse {
+  keys: ManualApiKeyItem[];
+}
+
+export interface SkillInfo {
+  name: string;
+  description: string;
+  path: string;
+}
+
+export interface SkillsResponse {
+  skills_dir: string;
+  count: number;
+  skills: SkillInfo[];
+}
+
 export const apiClient = {
   getHealth: () => requestJson<{ status: string; service: string; version?: string }>("/api/health"),
   getActivity: () => requestJson<ActivitySnapshot>("/api/activity"),
@@ -335,6 +376,12 @@ export const apiClient = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
+  getPersonaSettings: () => requestJson<PersonaSettings>("/api/persona/settings"),
+  updatePersonaSettings: (payload: { enabled: boolean }) =>
+    requestJson<PersonaSettings>("/api/persona/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   updateVoiceProfileSettings: (payload: { enabled?: boolean; threshold?: number }) =>
     requestJson<VoiceProfilesConfig>("/api/voice/profiles/settings", {
       method: "PUT",
@@ -435,6 +482,23 @@ export const apiClient = {
     requestJson<ModelProvidersResponse>("/api/models/providers/refresh", {
       method: "POST",
     }),
+  getApiKeys: () => requestJson<ManualApiKeysResponse>("/api/config/api-keys"),
+  setApiKey: (provider: string, apiKey: string) =>
+    requestJson<{ ok: boolean; key: ManualApiKeyItem }>(
+      `/api/config/api-keys/${encodeURIComponent(provider)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ api_key: apiKey }),
+      }
+    ),
+  deleteApiKey: (provider: string) =>
+    requestJson<{ ok: boolean; key: ManualApiKeyItem }>(
+      `/api/config/api-keys/${encodeURIComponent(provider)}`,
+      {
+        method: "DELETE",
+      }
+    ),
+  getSkills: () => requestJson<SkillsResponse>("/api/skills"),
   getDailyUsage: () => requestJson<DailyUsageItem[]>("/api/usage/daily"),
   getUsageSummary: (params: {
     period: "day" | "week" | "month" | "total" | "custom";

@@ -8,6 +8,8 @@ from typing import Any
 
 import yaml
 
+from .freellm import DEFAULT_KNOWN_FREELLM_MODELS
+
 
 @dataclass(frozen=True)
 class ModelProfile:
@@ -212,6 +214,177 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         priority=1,
     ),
     ModelProfile(
+        model_id="auto",
+        provider="freellm",
+        tier="cheap",
+        input_cost_per_1m=0.0,
+        output_cost_per_1m=0.0,
+        supports_vision=False,
+        strengths="Routeur automatique FreeLLM (gratuit) : choisit le meilleur modele disponible cote passerelle.",
+        best_for=("general", "coder", "research", "writer", "agentic"),
+        domain_scores={
+            "coding": 8,
+            "agentic": 8,
+            "intelligence": 8,
+            "research": 8,
+            "writing": 8,
+            "vision": 0,
+        },
+        priority=10,
+    ),
+    ModelProfile(
+        model_id="fusion",
+        provider="freellm",
+        tier="cheap",
+        input_cost_per_1m=0.0,
+        output_cost_per_1m=0.0,
+        supports_vision=False,
+        strengths="Fusion multi-modeles FreeLLM (gratuit) : synthese de plusieurs reponses.",
+        best_for=("hocs", "general", "research", "writer"),
+        domain_scores={
+            "coding": 9,
+            "agentic": 8,
+            "intelligence": 9,
+            "research": 9,
+            "writing": 9,
+            "vision": 0,
+        },
+        priority=11,
+    ),
+    ModelProfile(
+        model_id="claude-opus-4-5",
+        provider="freellm",
+        tier="cheap",
+        input_cost_per_1m=0.0,
+        output_cost_per_1m=0.0,
+        supports_vision=False,
+        strengths="Claude Opus 4.5 via FreeLLM (gratuit) : raisonnement haut de gamme.",
+        best_for=("escalation", "verifier", "coding", "research"),
+        domain_scores={
+            "coding": 9,
+            "agentic": 9,
+            "intelligence": 10,
+            "research": 9,
+            "writing": 9,
+            "vision": 0,
+        },
+        priority=12,
+    ),
+    ModelProfile(
+        model_id="claude-sonnet-4-5",
+        provider="freellm",
+        tier="cheap",
+        input_cost_per_1m=0.0,
+        output_cost_per_1m=0.0,
+        supports_vision=False,
+        strengths="Claude Sonnet 4.5 via FreeLLM (gratuit) : bon compromis code et redaction.",
+        best_for=("coder", "writer", "research", "verifier"),
+        domain_scores={
+            "coding": 9,
+            "agentic": 8,
+            "intelligence": 9,
+            "research": 8,
+            "writing": 9,
+            "vision": 0,
+        },
+        priority=13,
+    ),
+    ModelProfile(
+        model_id="claude-haiku-4-5",
+        provider="freellm",
+        tier="cheap",
+        input_cost_per_1m=0.0,
+        output_cost_per_1m=0.0,
+        supports_vision=False,
+        strengths="Claude Haiku 4.5 via FreeLLM (gratuit) : rapide pour triage et extraction.",
+        best_for=("triage", "extract", "verify_light", "general"),
+        domain_scores={
+            "coding": 7,
+            "agentic": 7,
+            "intelligence": 7,
+            "research": 7,
+            "writing": 7,
+            "vision": 0,
+        },
+        priority=14,
+    ),
+    ModelProfile(
+        model_id="gpt-oss-120b",
+        provider="freellm",
+        tier="cheap",
+        input_cost_per_1m=0.0,
+        output_cost_per_1m=0.0,
+        supports_vision=False,
+        strengths="GPT-OSS 120B via FreeLLM (gratuit) : bon generaliste code et logique.",
+        best_for=("coder", "general", "verifier"),
+        domain_scores={
+            "coding": 8,
+            "agentic": 7,
+            "intelligence": 7,
+            "research": 7,
+            "writing": 7,
+            "vision": 0,
+        },
+        priority=15,
+    ),
+    ModelProfile(
+        model_id="llama-3.3-70b",
+        provider="freellm",
+        tier="cheap",
+        input_cost_per_1m=0.0,
+        output_cost_per_1m=0.0,
+        supports_vision=False,
+        strengths="Llama 3.3 70B via FreeLLM (gratuit) : redaction et recherche.",
+        best_for=("writer", "research", "general"),
+        domain_scores={
+            "coding": 7,
+            "agentic": 6,
+            "intelligence": 6,
+            "research": 7,
+            "writing": 7,
+            "vision": 0,
+        },
+        priority=16,
+    ),
+    ModelProfile(
+        model_id="qwen3.8-27b",
+        provider="freellm",
+        tier="cheap",
+        input_cost_per_1m=0.0,
+        output_cost_per_1m=0.0,
+        supports_vision=False,
+        strengths="Qwen 3.8 27B via FreeLLM (gratuit) : generaliste multilingue.",
+        best_for=("general", "coder", "research"),
+        domain_scores={
+            "coding": 7,
+            "agentic": 7,
+            "intelligence": 7,
+            "research": 7,
+            "writing": 7,
+            "vision": 0,
+        },
+        priority=17,
+    ),
+    ModelProfile(
+        model_id="free-router",
+        provider="freellm",
+        tier="cheap",
+        input_cost_per_1m=0.0,
+        output_cost_per_1m=0.0,
+        supports_vision=False,
+        strengths="Routeur gratuit FreeLLM : bascule sur le modele gratuit disponible.",
+        best_for=("general", "local_fallback"),
+        domain_scores={
+            "coding": 7,
+            "agentic": 7,
+            "intelligence": 7,
+            "research": 7,
+            "writing": 7,
+            "vision": 0,
+        },
+        priority=18,
+    ),
+    ModelProfile(
         model_id="qwen3.5:2b",
         provider="ollama",
         tier="local_fallback",
@@ -280,7 +453,14 @@ class ModelSelectionCatalog:
 
     @staticmethod
     def _build_custom_profile(raw_id: str) -> ModelProfile:
-        prov = "openrouter" if "/" in raw_id else ("ollama" if ":" in raw_id else "gemini")
+        if "/" in raw_id and not raw_id.startswith("models/"):
+            prov = "openrouter"
+        elif ":" in raw_id:
+            prov = "ollama"
+        elif raw_id in DEFAULT_KNOWN_FREELLM_MODELS:
+            prov = "freellm"
+        else:
+            prov = "gemini"
         return ModelProfile(
             model_id=raw_id,
             provider=prov,

@@ -60,13 +60,16 @@ from jarvis_shared.rest_models import (
     FactUpdate,
     GoalCreate,
     GoalRecord,
+    GoalSecretSubmitRequest,
     GoalSteerRequest,
+    GoalWakeRequest,
     IntegrationInfo,
     MCPServerStatus,
     MemoryExport,
     OnboardingAnswerRequest,
     OnboardingStatus,
     PersonRecord,
+    RevenueEventCreate,
     RoleModelConfig,
     SensitivityLevel,
     SensorState,
@@ -77,6 +80,8 @@ from jarvis_shared.rest_models import (
     TtsSettingsUpdate,
     UpdateRoleModelRequest,
     UpdateStatus,
+    VaultSecretCreate,
+    VaultSecretMetadata,
     VersionInfo,
     VipContact,
     VoiceProfilesConfig,
@@ -129,6 +134,7 @@ from ..integrations.base import (
     build_spotify_oauth_authorize_url,
     build_tiktok_oauth_authorize_url,
     default_oauth_redirect_uri,
+    delete_secret_env_0600,
     write_secret_env_0600,
 )
 from ..integrations.heartbeat import (
@@ -152,6 +158,7 @@ from ..llm.router import normalize_thinking_mode
 from ..memory.import_legacy import import_legacy_profile
 from ..memory.schema import MemoryDatabase, utc_now_iso
 from ..memory.storage import MemoryStorage
+from ..memory.style_profile import StyleProfileStore
 from ..notifications.policy import PolicyStore
 from ..onboarding.service import OnboardingService
 from ..resources import (
@@ -176,6 +183,7 @@ from ..scheduler.routines import RoutineScheduler
 from ..security import (
     SecretStore,
     SlidingWindowRateLimiter,
+    mask_api_key,
     redact_sensitive_text,
     sign_session_cookie,
     verify_action_token,
@@ -312,7 +320,11 @@ CLIENT_WS_ADAPTER = TypeAdapter(ClientWsEvent)
 
 
 class SendMessageRequest(BaseModel):
-    text: str = Field(min_length=1)
+    text: str
+
+
+class ApiKeyUpdateRequest(BaseModel):
+    api_key: str = Field(min_length=1)
 
 
 class SensorToggleRequest(BaseModel):
@@ -541,6 +553,7 @@ class JarvisCoreState:
         from ..tts import TtsSettingsStore
 
         self.tts_settings = TtsSettingsStore(self.db)
+        self.style_profile = StyleProfileStore(self.db)
         self.audio_ducker = SystemAudioDucker(enabled=not self._is_isolated_test)
         if not self._is_isolated_test:
             atexit.register(self.audio_ducker.restore)
@@ -827,10 +840,10 @@ class JarvisCoreState:
         if provider is not None:
             cand = provider.strip().lower()
             if cand:
-                if cand not in {"gemini", "openrouter", "ollama"}:
+                if cand not in {"gemini", "openrouter", "ollama", "freellm"}:
                     raise HTTPException(
                         status_code=422,
-                        detail="Fournisseur invalide (attendu : gemini, openrouter ou ollama).",
+                        detail="Fournisseur invalide (attendu : gemini, openrouter, ollama ou freellm).",
                     )
                 norm_provider = cand
         runtime = self.ensure_runtime()
@@ -2536,6 +2549,15 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
     return f"Commande /{cmd} reçue."
 
 
+class PersonaSettings(BaseModel):
+    enabled: bool
+    samples_count: int = 0
+
+
+class PersonaSettingsUpdate(BaseModel):
+    enabled: bool
+
+
 def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         load_dotenv(override=False)
@@ -2574,6 +2596,8 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                         rt.attention.check_escalations()
                         if int(now_ts) % 300 < 30:
                             await rt.attention.flush_triage_batch(current_hour=datetime.now().hour)
+                    if rt and getattr(rt, "goal_manager", None):
+                        await rt.goal_manager.tick_sleeping_goals()
                 except asyncio.CancelledError:
                     break
                 except Exception as exc:
@@ -3142,6 +3166,14 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     def update_tts_settings(payload: TtsSettingsUpdate) -> TtsSettings:
         return TtsSettings(**core_state.tts_settings.update_settings(speed=payload.speed))
 
+    @application.get("/api/persona/settings", response_model=PersonaSettings)
+    def get_persona_settings() -> PersonaSettings:
+        return PersonaSettings(**core_state.style_profile.get_settings())
+
+    @application.put("/api/persona/settings", response_model=PersonaSettings)
+    def update_persona_settings(payload: PersonaSettingsUpdate) -> PersonaSettings:
+        return PersonaSettings(**core_state.style_profile.set_enabled(payload.enabled))
+
     @application.get("/api/voice/profiles", response_model=VoiceProfilesConfig)
     def get_voice_profiles() -> VoiceProfilesConfig:
         return core_state.voice_profiles.get_config()
@@ -3439,6 +3471,16 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 elif existing_ol is None:
                     runtime.router.providers["ollama"] = OllamaProvider(base_url=ollama_url)
 
+            from ..llm.freellm import FreeLLMProvider
+
+            free_key = core_state.secrets.get_secret("FREELLM_API_KEY")
+            if free_key:
+                existing_free = runtime.router.providers.get("freellm")
+                if isinstance(existing_free, FreeLLMProvider):
+                    existing_free.api_key = free_key
+                elif existing_free is None:
+                    runtime.router.providers["freellm"] = FreeLLMProvider(api_key=free_key)
+
         cleared = runtime.router.reset_provider_health()
         providers_list = runtime.router.describe_providers()
         by_id = {p["id"]: p for p in providers_list}
@@ -3493,11 +3535,144 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 by_id["ollama"]["available"] = False
                 by_id["ollama"]["detail"] = "Ollama hors ligne"
 
+        free_prov = runtime.router.providers.get("freellm")
+        if (
+            free_prov is not None
+            and runtime.router._is_provider_configured(free_prov)
+            and "freellm" in by_id
+        ):
+            try:
+                caps = await asyncio.wait_for(free_prov.fetch_available_models(), timeout=5.0)
+                if isinstance(caps, dict) and caps:
+                    runtime.router.capabilities.update(caps)
+                    by_id["freellm"]["models_count"] = sum(
+                        1 for c in runtime.router.capabilities.values() if c.provider == "freellm"
+                    )
+            except Exception:
+                pass
+
         return {
             "refreshed_at": datetime.now(timezone.utc).isoformat(),
             "cleared_exhausted": cleared,
             "providers": providers_list,
         }
+
+    _MANUAL_API_KEY_PROVIDERS: tuple[tuple[str, str, str], ...] = (
+        ("openrouter", "OpenRouter", "OPENROUTER_API_KEY"),
+        ("console_cloud", "Console Cloud", "GEMINI_API_KEY"),
+        ("freellm", "FreeLLM API", "FREELLM_API_KEY"),
+    )
+    _MANUAL_API_KEY_BY_ID: dict[str, tuple[str, str]] = {
+        pid: (label, env_var) for pid, label, env_var in _MANUAL_API_KEY_PROVIDERS
+    }
+
+    def _read_manual_api_key(env_var: str) -> str:
+        if core_state._is_isolated_test:
+            return os.environ.get(env_var, "").strip()
+        return core_state.secrets.get_secret(env_var).strip()
+
+    def _build_api_key_item(provider_id: str, label: str, env_var: str) -> dict[str, Any]:
+        raw = _read_manual_api_key(env_var)
+        configured = bool(raw)
+        return {
+            "provider": provider_id,
+            "label": label,
+            "env_var": env_var,
+            "configured": configured,
+            "masked_key": mask_api_key(raw) if configured else None,
+        }
+
+    def _sync_router_api_key(provider_id: str, api_key: str) -> None:
+        rt = core_state.runtime
+        if rt is None:
+            return
+        if provider_id == "openrouter":
+            from ..llm.openrouter import OpenRouterProvider
+
+            existing_or = rt.router.providers.get("openrouter")
+            if api_key:
+                if isinstance(existing_or, OpenRouterProvider):
+                    existing_or.api_key = api_key
+                elif existing_or is None:
+                    rt.router.providers["openrouter"] = OpenRouterProvider(api_key=api_key)
+            elif isinstance(existing_or, OpenRouterProvider):
+                existing_or.api_key = ""
+        elif provider_id == "console_cloud":
+            existing_gem = rt.router.providers.get("gemini")
+            use_vertex = os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "false").lower() in (
+                "true",
+                "1",
+                "yes",
+            )
+            if use_vertex and not os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip():
+                use_vertex = False
+            if api_key:
+                if isinstance(existing_gem, GeminiProvider):
+                    existing_gem.api_key = api_key
+                    existing_gem.vertexai = use_vertex or api_key.startswith("AQ.")
+                    existing_gem._client = None
+                elif existing_gem is None:
+                    rt.router.providers["gemini"] = GeminiProvider(api_key=api_key)
+            elif isinstance(existing_gem, GeminiProvider):
+                existing_gem.api_key = ""
+                existing_gem.vertexai = use_vertex
+                existing_gem._client = None
+        elif provider_id == "freellm":
+            from ..llm.freellm import FreeLLMProvider
+
+            existing_free = rt.router.providers.get("freellm")
+            if api_key:
+                if isinstance(existing_free, FreeLLMProvider):
+                    existing_free.api_key = api_key
+                elif existing_free is None:
+                    rt.router.providers["freellm"] = FreeLLMProvider(api_key=api_key)
+            elif isinstance(existing_free, FreeLLMProvider):
+                existing_free.api_key = ""
+        rt.router.reset_provider_health()
+
+    @application.get("/api/config/api-keys")
+    def get_manual_api_keys() -> dict[str, Any]:
+        return {
+            "keys": [
+                _build_api_key_item(pid, label, env_var)
+                for pid, label, env_var in _MANUAL_API_KEY_PROVIDERS
+            ]
+        }
+
+    @application.put("/api/config/api-keys/{provider}")
+    def set_manual_api_key(provider: str, payload: ApiKeyUpdateRequest) -> dict[str, Any]:
+        meta = _MANUAL_API_KEY_BY_ID.get(provider)
+        if meta is None:
+            raise HTTPException(status_code=404, detail="Fournisseur de clé API inconnu.")
+        label, env_var = meta
+        cleaned = (payload.api_key or "").strip()
+        if not cleaned:
+            raise HTTPException(status_code=400, detail="La clé API ne peut pas être vide.")
+        if any(ch in cleaned for ch in ("\x00", "\n", "\r")):
+            raise HTTPException(status_code=400, detail="Format de clé API invalide.")
+        if len(cleaned) < 4:
+            raise HTTPException(status_code=400, detail="La clé API est trop courte.")
+        _persist_env(env_var, cleaned)
+        _sync_router_api_key(provider, cleaned)
+        return {"ok": True, "key": _build_api_key_item(provider, label, env_var)}
+
+    @application.delete("/api/config/api-keys/{provider}")
+    def delete_manual_api_key(provider: str) -> dict[str, Any]:
+        meta = _MANUAL_API_KEY_BY_ID.get(provider)
+        if meta is None:
+            raise HTTPException(status_code=404, detail="Fournisseur de clé API inconnu.")
+        label, env_var = meta
+        os.environ.pop(env_var, None)
+        if not core_state._is_isolated_test:
+            delete_secret_env_0600(core_state.env_file, env_var)
+            try:
+                import keyring  # type: ignore
+
+                keyring.delete_password(core_state.secrets.service_name, env_var)
+            except Exception:
+                pass
+        _sync_router_api_key(provider, "")
+        return {"ok": True, "key": _build_api_key_item(provider, label, env_var)}
 
     @application.get("/api/usage/daily", response_model=list[DailyUsageItem])
     def get_daily_usage(days: int = Query(default=14, ge=1, le=90)) -> list[DailyUsageItem]:
@@ -4752,6 +4927,8 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 orchestrator_model=payload.orchestrator_model,
                 allowed_models=payload.allowed_models,
                 notify_on_finish=payload.notify_on_finish,
+                autonomy_scope=payload.autonomy_scope,
+                revenue_oracle=payload.revenue_oracle,
             )
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -4805,6 +4982,86 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         if not rec:
             raise HTTPException(status_code=404, detail="Objectif introuvable")
         return rec
+
+    @application.post("/api/goals/{goal_id}/secret", response_model=GoalRecord)
+    async def submit_goal_secret_endpoint(
+        goal_id: str, payload: GoalSecretSubmitRequest
+    ) -> GoalRecord:
+        runtime = core_state.ensure_runtime()
+        assert runtime.goal_manager is not None
+        try:
+            rec = runtime.goal_manager.submit_goal_secret(goal_id, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not rec:
+            raise HTTPException(status_code=404, detail="Objectif introuvable")
+        return rec
+
+    @application.post("/api/goals/{goal_id}/wake", response_model=GoalRecord)
+    async def wake_goal_endpoint(goal_id: str, payload: GoalWakeRequest) -> GoalRecord:
+        runtime = core_state.ensure_runtime()
+        assert runtime.goal_manager is not None
+        rec = runtime.goal_manager.wake_goal(
+            goal_id, reason=payload.reason, event_payload=payload.event_payload
+        )
+        if not rec:
+            raise HTTPException(status_code=404, detail="Objectif introuvable")
+        return rec
+
+    @application.get("/api/vault/secrets", response_model=list[VaultSecretMetadata])
+    def list_vault_secrets_endpoint() -> list[VaultSecretMetadata]:
+        runtime = core_state.ensure_runtime()
+        assert runtime.secret_vault is not None
+        return runtime.secret_vault.list_keys()
+
+    @application.post("/api/vault/secrets", response_model=VaultSecretMetadata)
+    def put_vault_secret_endpoint(payload: VaultSecretCreate) -> VaultSecretMetadata:
+        runtime = core_state.ensure_runtime()
+        assert runtime.secret_vault is not None
+        try:
+            return runtime.secret_vault.put_secret(
+                payload.key,
+                payload.value,
+                category=payload.category,
+                label=payload.label,
+                domain=payload.domain,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.delete("/api/vault/secrets/{key}")
+    def delete_vault_secret_endpoint(key: str) -> dict[str, bool]:
+        runtime = core_state.ensure_runtime()
+        assert runtime.secret_vault is not None
+        try:
+            deleted = runtime.secret_vault.delete_secret(key)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": deleted}
+
+    @application.post("/api/revenue/record")
+    async def record_revenue_endpoint(payload: RevenueEventCreate) -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        assert runtime.revenue_oracle is not None
+        entry = runtime.revenue_oracle.record_manual_payment(
+            payload.amount_eur,
+            source=payload.source,
+            reference=payload.reference,
+            goal_id=payload.goal_id,
+        )
+        woken: list[str] = []
+        if runtime.goal_manager is not None:
+            for g in runtime.goal_manager.list_goals(limit=30):
+                if g.status == "sleeping" and g.revenue_oracle is not None:
+                    res = await runtime.revenue_oracle.check(g.revenue_oracle, goal_id=g.id)
+                    runtime.goal_manager._persist_goal(g)
+                    if res.achieved:
+                        runtime.goal_manager.wake_goal(
+                            g.id,
+                            reason=f"Paiement recu ({payload.amount_eur:.2f} EUR via {payload.source})",
+                        )
+                        woken.append(g.id)
+        return {"ok": True, "entry": entry, "woken_goals": woken}
 
     class HeartbeatOrchestrateRequest(BaseModel):
         mission: str = Field(min_length=1, max_length=4000)

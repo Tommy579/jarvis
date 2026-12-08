@@ -473,22 +473,44 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
     set((prev) => {
       const next: Record<string, GoalRecord> = {};
       const terminalIds = new Set<string>();
+      let goalsChanged = Object.keys(prev.goals).length !== goalList.length;
+
       for (const g of goalList) {
-        next[g.id] = g;
+        const existing = prev.goals[g.id];
+        if (existing && JSON.stringify(existing) === JSON.stringify(g)) {
+          next[g.id] = existing;
+        } else {
+          next[g.id] = g;
+          goalsChanged = true;
+        }
         if (g.status === "completed" || g.status === "failed" || g.status === "cancelled") {
           terminalIds.add(g.id);
         }
       }
-      if (terminalIds.size === 0) {
-        return { goals: next };
-      }
-      const cleanedLive: Record<string, SubagentStatusPayload> = {};
-      for (const [runId, run] of Object.entries(prev.liveSubagents)) {
-        if (!terminalIds.has(run.goal_id)) {
-          cleanedLive[runId] = run;
+
+      let liveChanged = false;
+      let cleanedLive = prev.liveSubagents;
+      if (terminalIds.size > 0) {
+        for (const run of Object.values(prev.liveSubagents)) {
+          if (terminalIds.has(run.goal_id)) {
+            liveChanged = true;
+            break;
+          }
+        }
+        if (liveChanged) {
+          cleanedLive = {};
+          for (const [runId, run] of Object.entries(prev.liveSubagents)) {
+            if (!terminalIds.has(run.goal_id)) {
+              cleanedLive[runId] = run;
+            }
+          }
         }
       }
-      return { goals: next, liveSubagents: cleanedLive };
+
+      if (!goalsChanged && !liveChanged) {
+        return prev;
+      }
+      return liveChanged ? { goals: next, liveSubagents: cleanedLive } : { goals: next };
     }),
   upsertGoal: (goal) =>
     set((prev) => {

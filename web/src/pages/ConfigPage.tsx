@@ -36,11 +36,12 @@ const THINKING_OPTIONS: { value: ThinkingMode; label: string }[] = [
   { value: "high", label: "Raisonnement : Profond" },
 ];
 
-type ConfigTab = "appearance" | "models" | "autonomy" | "integrations" | "alerts";
+type ConfigTab = "appearance" | "models" | "skills" | "autonomy" | "integrations" | "alerts";
 
 const CONFIG_TABS: { value: ConfigTab; label: string }[] = [
   { value: "appearance", label: "Apparence & Système" },
   { value: "models", label: "Modèles" },
+  { value: "skills", label: "Skills" },
   { value: "autonomy", label: "Autonomie" },
   { value: "integrations", label: "Intégrations" },
   { value: "alerts", label: "Alertes, Voix & Capteurs" },
@@ -48,8 +49,11 @@ const CONFIG_TABS: { value: ConfigTab; label: string }[] = [
 
 const HASH_TO_TAB: Record<string, ConfigTab> = {
   "#apparence": "appearance",
+  "#personnalite": "appearance",
   "#systeme": "appearance",
   "#modeles": "models",
+  "#cles-api": "models",
+  "#skills": "skills",
   "#couts": "models",
   "#autonomie": "autonomy",
   "#integrations": "integrations",
@@ -120,6 +124,18 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
   const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
   const [customSubagentModel, setCustomSubagentModel] = useState("");
   const [refreshingProviders, setRefreshingProviders] = useState(false);
+  const [apiKeyDrafts, setApiKeyDrafts] = useState<Record<string, string>>({});
+  const [savingApiKey, setSavingApiKey] = useState<string | null>(null);
+  const [skillSearch, setSkillSearch] = useState("");
+
+  useEffect(() => {
+    const onHash = () => {
+      const next = HASH_TO_TAB[window.location.hash];
+      if (next) setActiveTab(next);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
 
   const subagentModelsQuery = useQuery({
     queryKey: ["subagent_models"],
@@ -130,6 +146,23 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
     queryKey: ["model_providers"],
     queryFn: apiClient.getModelProviders,
     enabled: activeTab === "models",
+  });
+  // Seuls les fournisseurs configures (cle active) sont proposes ; tant que la liste
+  // n'est pas chargee on garde la liste statique pour ne pas bloquer l'interface.
+  const activeProviderIds = (providersQuery.data?.providers ?? []).map((p) => p.id);
+  const providerOptions =
+    activeProviderIds.length > 0
+      ? LLM_PROVIDER_OPTIONS.filter((opt) => activeProviderIds.includes(opt.value))
+      : LLM_PROVIDER_OPTIONS;
+  const apiKeysQuery = useQuery({
+    queryKey: ["api_keys"],
+    queryFn: apiClient.getApiKeys,
+    enabled: activeTab === "models",
+  });
+  const skillsQuery = useQuery({
+    queryKey: ["skills"],
+    queryFn: apiClient.getSkills,
+    enabled: activeTab === "skills",
   });
   const integrationsQuery = useQuery({
     queryKey: ["integrations"],
@@ -160,6 +193,11 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
     queryKey: ["tts_settings"],
     queryFn: apiClient.getTtsSettings,
     enabled: activeTab === "alerts",
+  });
+  const personaQuery = useQuery({
+    queryKey: ["persona_settings"],
+    queryFn: apiClient.getPersonaSettings,
+    enabled: activeTab === "appearance",
   });
   const autostartQuery = useQuery({
     queryKey: ["autostart"],
@@ -289,6 +327,45 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
                     options={[
                       { value: "jarvis-blue", label: "Bleu Jarvis" },
                       { value: "amber", label: "Ambre et laiton" },
+                    ]}
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Personnalite */}
+          <section id="personnalite" className="settings__section">
+            <h2>Personnalité</h2>
+            <p>
+              Choisis si Jarvis te tutoie comme un pote et s'adapte discrètement à ta façon de parler.
+            </p>
+            <div className="card card--flush">
+              <div className="setting">
+                <div className="setting__text">
+                  <div className="setting__label">Mode pote adaptatif</div>
+                  <div className="setting__desc">
+                    Tutoie l'utilisateur et apprend progressivement son style d'expression (hors
+                    mémoire, impact minimal sur le contexte).
+                  </div>
+                </div>
+                <div className="setting__control">
+                  <Segmented<"on" | "off">
+                    label="Mode pote adaptatif"
+                    value={(personaQuery.data?.enabled ?? true) ? "on" : "off"}
+                    onChange={(next) => {
+                      const nextEnabled = next === "on";
+                      void runMutation(async () => {
+                        const updated = await apiClient.updatePersonaSettings({
+                          enabled: nextEnabled,
+                        });
+                        qc.setQueryData(["persona_settings"], updated);
+                        return nextEnabled ? "Mode pote activé." : "Mode pote désactivé.";
+                      });
+                    }}
+                    options={[
+                      { value: "on", label: "Activé" },
+                      { value: "off", label: "Désactivé" },
                     ]}
                   />
                 </div>
@@ -669,6 +746,125 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
               query={modelsQuery}
               fallback="Impossible de charger la configuration des modèles."
             />
+            {/* Clés API */}
+          <section id="cles-api" className="settings__section">
+            <div>
+              <h2>Clés API des fournisseurs</h2>
+              <p>
+                Ajoutez ou supprimez manuellement vos clés OpenRouter, Console Cloud et FreeLLM API.
+                Les clés enregistrées restent toujours masquées.
+              </p>
+            </div>
+            <div className="card card--flush">
+              <ul className="list">
+                {(apiKeysQuery.data?.keys ?? []).map((item) => {
+                  const draft = apiKeyDrafts[item.provider] ?? "";
+                  const busy = savingApiKey === item.provider;
+                  return (
+                    <li
+                      key={item.provider}
+                      className="apikey-row"
+                      data-testid={`api-key-row-${item.provider}`}
+                    >
+                      <div className="apikey-row__meta">
+                        <div className="apikey-row__head">
+                          <span className="apikey-row__title">{item.label}</span>
+                          <span className="badge mono">{item.env_var}</span>
+                          <span className={`badge ${item.configured ? "badge--ok" : ""}`}>
+                            {item.configured ? "Configurée" : "Non configurée"}
+                          </span>
+                        </div>
+                        {item.configured && item.masked_key ? (
+                          <code
+                            className="apikey-row__preview"
+                            data-testid={`api-key-masked-${item.provider}`}
+                          >
+                            {item.masked_key}
+                          </code>
+                        ) : (
+                          <span className="apikey-row__preview apikey-row__preview--empty">
+                            Aucune clé enregistrée
+                          </span>
+                        )}
+                      </div>
+                      <form
+                        className="apikey-row__form"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const trimmed = draft.trim();
+                          if (!trimmed) return;
+                          setSavingApiKey(item.provider);
+                          void runMutation(async () => {
+                            await apiClient.setApiKey(item.provider, trimmed);
+                            setApiKeyDrafts((prev) => ({ ...prev, [item.provider]: "" }));
+                            await Promise.all([
+                              qc.invalidateQueries({ queryKey: ["api_keys"] }),
+                              qc.invalidateQueries({ queryKey: ["model_providers"] }),
+                              qc.invalidateQueries({ queryKey: ["models"] }),
+                              qc.invalidateQueries({ queryKey: ["subagent_models"] }),
+                            ]);
+                            return `Clé ${item.label} enregistrée.`;
+                          }).finally(() => setSavingApiKey(null));
+                        }}
+                      >
+                        <input
+                          type="password"
+                          autoComplete="off"
+                          spellCheck={false}
+                          className="input mono"
+                          aria-label={`Clé API ${item.label}`}
+                          placeholder={
+                            item.configured
+                              ? "Nouvelle clé pour remplacer…"
+                              : `Clé API ${item.label}…`
+                          }
+                          value={draft}
+                          disabled={busy}
+                          onChange={(e) =>
+                            setApiKeyDrafts((prev) => ({
+                              ...prev,
+                              [item.provider]: e.target.value,
+                            }))
+                          }
+                        />
+                        <button
+                          type="submit"
+                          className="btn btn--primary btn--sm"
+                          disabled={busy || !draft.trim()}
+                        >
+                          {item.configured ? "Remplacer" : "Ajouter"}
+                        </button>
+                        {item.configured && (
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--danger btn--sm"
+                            aria-label={`Supprimer la clé ${item.label}`}
+                            disabled={busy}
+                            onClick={() => {
+                              setSavingApiKey(item.provider);
+                              void runMutation(async () => {
+                                await apiClient.deleteApiKey(item.provider);
+                                setApiKeyDrafts((prev) => ({ ...prev, [item.provider]: "" }));
+                                await Promise.all([
+                                  qc.invalidateQueries({ queryKey: ["api_keys"] }),
+                                  qc.invalidateQueries({ queryKey: ["model_providers"] }),
+                                  qc.invalidateQueries({ queryKey: ["models"] }),
+                                  qc.invalidateQueries({ queryKey: ["subagent_models"] }),
+                                ]);
+                                return `Clé ${item.label} supprimée.`;
+                              }).finally(() => setSavingApiKey(null));
+                            }}
+                          >
+                            Supprimer
+                          </button>
+                        )}
+                      </form>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          </section>
             {/* Modeles */}
           <section id="modeles" className="settings__section">
             <div className="cluster" style={{ justifyContent: "space-between", alignItems: "flex-end" }}>
@@ -734,6 +930,15 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
               <option value="z-ai/glm-5.3">OpenRouter · GLM 5.3</option>
               <option value="minimax/minimax-m3">OpenRouter · MiniMax M3</option>
               <option value="moonshotai/kimi-k3">OpenRouter · Kimi K3</option>
+              <option value="auto">FreeLLM · Auto</option>
+              <option value="fusion">FreeLLM · Fusion</option>
+              <option value="claude-opus-4-5">FreeLLM · Claude Opus 4.5</option>
+              <option value="claude-sonnet-4-5">FreeLLM · Claude Sonnet 4.5</option>
+              <option value="claude-haiku-4-5">FreeLLM · Claude Haiku 4.5</option>
+              <option value="gpt-oss-120b">FreeLLM · GPT-OSS 120B</option>
+              <option value="llama-3.3-70b">FreeLLM · Llama 3.3 70B</option>
+              <option value="qwen3.8-27b">FreeLLM · Qwen 3.8 27B</option>
+              <option value="free-router">FreeLLM · Router</option>
             </datalist>
             {LLM_PROVIDER_OPTIONS.map((prov) => (
               <datalist key={prov.value} id={`jarvis-model-suggestions-${prov.value}`}>
@@ -781,12 +986,12 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
                           });
                         }}
                       >
-                        {LLM_PROVIDER_OPTIONS.map((opt) => (
+                        {providerOptions.map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.label}
                           </option>
                         ))}
-                        {!LLM_PROVIDER_OPTIONS.some((opt) => opt.value === cfg.provider) && (
+                        {!providerOptions.some((opt) => opt.value === cfg.provider) && (
                           <option value={cfg.provider}>{cfg.provider}</option>
                         )}
                       </select>
@@ -1051,6 +1256,99 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
               );
             })()}
           </section>
+          </>
+        )}
+
+        {activeTab === "skills" && (
+          <>
+            <QueryErrorBanner
+              query={skillsQuery}
+              fallback="Impossible de charger la liste des skills."
+            />
+            <section id="skills" className="settings__section">
+              <div
+                className="cluster"
+                style={{ justifyContent: "space-between", alignItems: "flex-end" }}
+              >
+                <div>
+                  <div className="cluster" style={{ gap: "var(--sp-2)", alignItems: "center" }}>
+                    <h2>Skills chargés</h2>
+                    <span className="badge badge--ok mono" data-testid="skills-count-badge">
+                      {skillsQuery.data?.count ?? 0} skill(s)
+                    </span>
+                  </div>
+                  <p className="mono muted" style={{ fontSize: "var(--fs-xs)" }}>
+                    {skillsQuery.data?.skills_dir ?? "Dossier skills/"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  disabled={skillsQuery.isFetching}
+                  onClick={() => {
+                    void skillsQuery.refetch();
+                  }}
+                >
+                  {skillsQuery.isFetching ? "Actualisation…" : "Actualiser"}
+                </button>
+              </div>
+
+              <input
+                type="search"
+                className="input"
+                aria-label="Filtrer les skills"
+                placeholder="Rechercher un skill par nom ou description…"
+                value={skillSearch}
+                onChange={(e) => setSkillSearch(e.target.value)}
+              />
+
+              {(() => {
+                const allSkills = skillsQuery.data?.skills ?? [];
+                const q = skillSearch.trim().toLowerCase();
+                const filtered = q
+                  ? allSkills.filter(
+                      (s) =>
+                        s.name.toLowerCase().includes(q) ||
+                        s.description.toLowerCase().includes(q)
+                    )
+                  : allSkills;
+
+                if (!skillsQuery.isLoading && !skillsQuery.isError && filtered.length === 0) {
+                  return (
+                    <div className="muted" style={{ fontSize: "var(--fs-sm)" }}>
+                      {allSkills.length === 0
+                        ? "Aucun skill local chargé."
+                        : `Aucun skill ne correspond à « ${skillSearch.trim()} ».`}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="grid-2">
+                    {filtered.map((skill) => (
+                      <div key={skill.name} className="card stack" data-testid={`skill-card-${skill.name}`}>
+                        <div className="cluster" style={{ justifyContent: "space-between" }}>
+                          <strong className="mono">{skill.name}</strong>
+                        </div>
+                        <p className="muted" style={{ fontSize: "var(--fs-sm)", margin: 0 }}>
+                          {skill.description || "Aucune description."}
+                        </p>
+                        <span
+                          className="mono muted"
+                          style={{
+                            fontSize: "var(--fs-xs)",
+                            marginTop: "auto",
+                            wordBreak: "break-all",
+                          }}
+                        >
+                          {skill.path}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </section>
           </>
         )}
 

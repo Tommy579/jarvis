@@ -1,5 +1,6 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  GENERAL_SUBAGENT_NODE_ID,
   HEARTBEAT_ORCHESTRATOR_NODE_ID,
   type AgentScene,
   type HeartbeatOrchestratorStatus,
@@ -54,6 +55,66 @@ const JOURNAL_FILTERS: Array<{ id: string; label: string; kinds?: GoalEventRecor
   { id: "error", label: "Erreur", kinds: ["error", "pause"] },
 ];
 
+const THINKING_MODE_LABELS: Record<string, string> = {
+  auto: "Auto",
+  off: "Off",
+  low: "Léger",
+  medium: "Moyen",
+  high: "Profond",
+};
+
+function ExpandableText({
+  text,
+  className,
+  resetKey,
+  testId,
+}: {
+  text: string;
+  className: string;
+  resetKey: string;
+  testId?: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  const ref = useRef<HTMLParagraphElement | null>(null);
+
+  useEffect(() => {
+    setExpanded(false);
+  }, [resetKey, text]);
+
+  const heuristicLong = text.split(/\r?\n/).length > 5 || text.length > 260;
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || expanded) return;
+    setOverflows(el.scrollHeight > el.clientHeight + 1);
+  }, [text, expanded]);
+
+  const isLong = heuristicLong || overflows;
+
+  return (
+    <div className="agent-detail__expandable">
+      <p
+        ref={ref}
+        data-testid={testId}
+        className={`${className}${!expanded && isLong ? " agent-detail__text--clamped" : ""}`}
+      >
+        {text}
+      </p>
+      {isLong && (
+        <button
+          type="button"
+          className="agent-detail__more-btn"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded ? "Voir moins" : "Voir plus"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function formatRelativeTime(iso: string): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return "";
@@ -65,8 +126,10 @@ function formatRelativeTime(iso: string): string {
 }
 
 function formatMinuteBucket(iso: string): string {
+  if (!iso) return "";
   try {
     const d = new Date(iso);
+    if (!Number.isFinite(d.getTime())) return "";
     const now = new Date();
     const isToday =
       d.getFullYear() === now.getFullYear() &&
@@ -83,6 +146,24 @@ function formatMinuteBucket(iso: string): string {
     return "";
   }
 }
+
+type CurrentTaskItem = {
+  id: string;
+  title: string;
+  description: string | null;
+  lastTool: string | null;
+  model?: string | null;
+  statusLabel: string;
+  badgeClass: string;
+  goalTitle: string | null;
+};
+
+type CurrentTasksState = {
+  active: boolean;
+  statusLabel: string;
+  badgeClass: string;
+  items: CurrentTaskItem[];
+};
 
 type JournalEventItem = GoalEventRecord & { goalTitle?: string };
 
@@ -166,7 +247,7 @@ export function SidePanel({
 
   const roleProfile = useMemo(() => extractRoleProfile(selectedNode), [selectedNode]);
 
-  const currentTask = useMemo(() => {
+  const currentTasks = useMemo<CurrentTasksState | null>(() => {
     if (!selectedNode) return null;
 
     if (selectedNode.kind === "worker") {
@@ -179,74 +260,102 @@ export function SidePanel({
         ) {
           return {
             active: true,
-            title: sub.title,
-            description: sub.description || sub.instructions || null,
-            lastTool: selectedNode.detail.lastTool ?? null,
             statusLabel: selectedNode.detail.statusLabel,
             badgeClass: selectedNode.detail.statusBadgeClass,
-            goalTitle: focusGoal.title,
+            items: [
+              {
+                id: sub.id,
+                title: sub.title,
+                description: sub.description || sub.instructions || null,
+                lastTool: selectedNode.detail.lastTool ?? null,
+                model: selectedNode.detail.model || null,
+                statusLabel: selectedNode.detail.statusLabel,
+                badgeClass: selectedNode.detail.statusBadgeClass,
+                goalTitle: focusGoal.title,
+              },
+            ],
           };
         }
       }
 
       if (roleProfile && liveSubagents) {
-        const live = Object.values(liveSubagents).find(
+        const lives = Object.values(liveSubagents).filter(
           (ls) => ls.role_profile === roleProfile && ACTIVE_TASK_STATUSES.has(ls.status)
         );
-        if (live) {
+        if (lives.length > 0) {
           return {
             active: true,
-            title: live.title,
-            description: null,
-            lastTool: live.last_tool || null,
-            statusLabel: "En cours",
+            statusLabel: lives.length > 1 ? `${lives.length} en cours` : "En cours",
             badgeClass: "badge--accent",
-            goalTitle: null,
+            items: lives.map((live) => ({
+              id: live.run_id,
+              title: live.title,
+              description: null,
+              lastTool: live.last_tool || null,
+              model: live.model || null,
+              statusLabel: live.status === "retrying" ? "Nouvelle tentative" : "En cours",
+              badgeClass: "badge--accent",
+              goalTitle: null,
+            })),
           };
         }
       }
 
       if (roleProfile) {
+        const items: CurrentTaskItem[] = [];
         for (const g of effectiveGoals) {
           if (!ACTIVE_TASK_STATUSES.has(g.status)) continue;
-          const activeSub = g.subtasks.find(
-            (s) => s.role_profile === roleProfile && ACTIVE_TASK_STATUSES.has(s.status)
-          );
-          if (activeSub) {
-            const activeRun = activeSub.runs[activeSub.runs.length - 1];
-            return {
-              active: true,
-              title: activeSub.title,
-              description: activeSub.description || activeSub.instructions || null,
-              lastTool: activeRun?.last_tool || null,
-              statusLabel: "En cours",
-              badgeClass: "badge--accent",
-              goalTitle: g.title,
-            };
+          for (const activeSub of g.subtasks) {
+            if (activeSub.role_profile === roleProfile && ACTIVE_TASK_STATUSES.has(activeSub.status)) {
+              const activeRun = activeSub.runs[activeSub.runs.length - 1];
+              items.push({
+                id: activeSub.id,
+                title: activeSub.title,
+                description: activeSub.description || activeSub.instructions || null,
+                lastTool: activeRun?.last_tool || null,
+                model: activeRun?.model || null,
+                statusLabel: "En cours",
+                badgeClass: "badge--accent",
+                goalTitle: g.title,
+              });
+            }
           }
+        }
+        if (items.length > 0) {
+          return {
+            active: true,
+            statusLabel: items.length > 1 ? `${items.length} en cours` : "En cours",
+            badgeClass: "badge--accent",
+            items,
+          };
         }
       }
 
       if (ACTIVE_TASK_STATUSES.has(selectedNode.status)) {
         return {
           active: true,
-          title: selectedNode.label,
-          description: selectedNode.detail.reason || null,
-          lastTool: selectedNode.detail.lastTool ?? null,
           statusLabel: selectedNode.detail.statusLabel,
           badgeClass: selectedNode.detail.statusBadgeClass,
-          goalTitle: null,
+          items: [
+            {
+              id: selectedNode.id,
+              title: selectedNode.label,
+              description: selectedNode.detail.reason || null,
+              lastTool: selectedNode.detail.lastTool ?? null,
+              model: selectedNode.detail.model || null,
+              statusLabel: selectedNode.detail.statusLabel,
+              badgeClass: selectedNode.detail.statusBadgeClass,
+              goalTitle: null,
+            },
+          ],
         };
       }
 
       return {
         active: false,
-        title: "Aucune tâche en cours",
-        description: null,
-        lastTool: null,
         statusLabel: selectedNode.detail.statusLabel,
         badgeClass: selectedNode.detail.statusBadgeClass,
-        goalTitle: null,
+        items: [],
       };
     }
 
@@ -257,27 +366,40 @@ export function SidePanel({
       if (activeHb) {
         return {
           active: true,
-          title: activeHb.title,
-          description: activeHb.current_phase || activeHb.goal,
-          lastTool: null,
           statusLabel: "En cours",
           badgeClass: "badge--accent",
-          goalTitle: null,
+          items: [
+            {
+              id: activeHb.id,
+              title: activeHb.title,
+              description: activeHb.current_phase || activeHb.goal,
+              lastTool: null,
+              statusLabel: "En cours",
+              badgeClass: "badge--accent",
+              goalTitle: null,
+            },
+          ],
         };
       }
     } else if (roleProfile && liveSubagents) {
-      const live = Object.values(liveSubagents).find(
+      const lives = Object.values(liveSubagents).filter(
         (ls) => ls.role_profile === roleProfile && ACTIVE_TASK_STATUSES.has(ls.status)
       );
-      if (live) {
+      if (lives.length > 0) {
         return {
           active: true,
-          title: live.title,
-          description: null,
-          lastTool: live.last_tool || null,
-          statusLabel: "En cours",
+          statusLabel: lives.length > 1 ? `${lives.length} en cours` : "En cours",
           badgeClass: "badge--accent",
-          goalTitle: null,
+          items: lives.map((live) => ({
+            id: live.run_id,
+            title: live.title,
+            description: null,
+            lastTool: live.last_tool || null,
+            model: live.model || null,
+            statusLabel: live.status === "retrying" ? "Nouvelle tentative" : "En cours",
+            badgeClass: "badge--accent",
+            goalTitle: null,
+          })),
         };
       }
     } else if (
@@ -287,40 +409,73 @@ export function SidePanel({
     ) {
       return {
         active: true,
-        title: focusGoal.title,
-        description: focusGoal.current_phase || focusGoal.goal,
-        lastTool: null,
         statusLabel: selectedNode.detail.statusLabel,
         badgeClass: selectedNode.detail.statusBadgeClass,
-        goalTitle: null,
+        items: [
+          {
+            id: focusGoal.id,
+            title: focusGoal.title,
+            description: focusGoal.current_phase || focusGoal.goal,
+            lastTool: null,
+            statusLabel: selectedNode.detail.statusLabel,
+            badgeClass: selectedNode.detail.statusBadgeClass,
+            goalTitle: null,
+          },
+        ],
       };
     }
 
     if (ACTIVE_TASK_STATUSES.has(selectedNode.status)) {
       return {
         active: true,
-        title: selectedNode.label,
-        description: selectedNode.detail.reason || null,
-        lastTool: selectedNode.detail.lastTool ?? null,
         statusLabel: selectedNode.detail.statusLabel,
         badgeClass: selectedNode.detail.statusBadgeClass,
-        goalTitle: null,
+        items: [
+          {
+            id: selectedNode.id,
+            title: selectedNode.label,
+            description: selectedNode.detail.reason || null,
+            lastTool: selectedNode.detail.lastTool ?? null,
+            model: selectedNode.detail.model || null,
+            statusLabel: selectedNode.detail.statusLabel,
+            badgeClass: selectedNode.detail.statusBadgeClass,
+            goalTitle: null,
+          },
+        ],
       };
     }
 
     return {
       active: false,
-      title: "Aucune tâche en cours",
-      description: null,
-      lastTool: null,
       statusLabel: selectedNode.detail.statusLabel,
       badgeClass: selectedNode.detail.statusBadgeClass,
-      goalTitle: null,
+      items: [],
     };
   }, [selectedNode, focusGoal, roleProfile, liveSubagents, effectiveGoals]);
 
   const events = useMemo(() => {
     if (selectedNode?.kind === "system") return [];
+
+    if (selectedNode?.id === GENERAL_SUBAGENT_NODE_ID) {
+      return Object.values(liveSubagents ?? {})
+        .filter((ls) => ls.role_profile === "general_subagent")
+        .reverse()
+        .map<JournalEventItem>((ls) => ({
+          id: ls.run_id,
+          goal_id: GENERAL_SUBAGENT_NODE_ID,
+          subtask_id: ls.subtask_id,
+          run_id: ls.run_id,
+          ts: "",
+          kind:
+            ls.status === "failed"
+              ? "error"
+              : ls.status === "completed"
+                ? "complete"
+                : "spawn",
+          message: ls.error ? `${ls.title} — ${ls.error}` : ls.title,
+          metadata: {},
+        }));
+    }
 
     const collected: JournalEventItem[] = [];
     const seenEventIds = new Set<string>();
@@ -373,7 +528,7 @@ export function SidePanel({
 
     collected.sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts));
     return collected;
-  }, [effectiveGoals, focusGoal, selectedNode, roleProfile]);
+  }, [effectiveGoals, focusGoal, selectedNode, roleProfile, liveSubagents]);
   const filteredEvents = useMemo(() => {
     const activeFilter = JOURNAL_FILTERS.find((f) => f.id === filterId);
     if (!activeFilter?.kinds) return events;
@@ -384,7 +539,7 @@ export function SidePanel({
   const groupedEvents = useMemo(() => {
     const groups: Array<{ minute: string; items: JournalEventItem[] }> = [];
     for (const ev of filteredEvents) {
-      const minute = formatMinuteBucket(ev.ts) || "—";
+      const minute = formatMinuteBucket(ev.ts) || "Session";
       const last = groups[groups.length - 1];
       if (last && last.minute === minute) {
         last.items.push(ev);
@@ -480,6 +635,17 @@ export function SidePanel({
                         {formatModelLabel(selectedNode.detail.model)}
                       </span>
                     )}
+                    {selectedNode.detail.model && selectedNode.detail.thinkingMode && (
+                      <span
+                        className="tag agent-detail__thinking-tag"
+                        data-testid="agent-detail-thinking"
+                        title={`Taux de raisonnement : ${THINKING_MODE_LABELS[selectedNode.detail.thinkingMode] ?? selectedNode.detail.thinkingMode}`}
+                      >
+                        Raisonnement ·{" "}
+                        {THINKING_MODE_LABELS[selectedNode.detail.thinkingMode] ??
+                          selectedNode.detail.thinkingMode}
+                      </span>
+                    )}
                     {selectedNode.detail.escalatedFrom && (
                       <span className="badge badge--warn">
                         Escalade depuis {formatModelLabel(selectedNode.detail.escalatedFrom)}
@@ -492,7 +658,12 @@ export function SidePanel({
                 </header>
 
                 {selectedNode.detail.reason && (
-                  <p className="agent-detail__text">{selectedNode.detail.reason}</p>
+                  <ExpandableText
+                    text={selectedNode.detail.reason}
+                    className="agent-detail__text"
+                    resetKey={selectedNode.id}
+                    testId="agent-detail-reason"
+                  />
                 )}
 
                 {selectedNode.detail.stats.length > 0 && (
@@ -506,11 +677,84 @@ export function SidePanel({
                   </div>
                 )}
 
+                {selectedNode.detail.activeTasks && selectedNode.detail.activeTasks.length > 0 && (
+                  <div className="goal-inspector__block" data-testid="agent-active-tasks">
+                    <span className="goal-inspector__label">
+                      {selectedNode.detail.activeTasks.length > 1
+                        ? `Tâches en cours (${selectedNode.detail.activeTasks.length})`
+                        : "Tâche en cours"}
+                    </span>
+                    <ul className="agent-journal__current-list">
+                      {selectedNode.detail.activeTasks.map((task) => (
+                        <li key={task.id} className="agent-journal__current-item">
+                          <div className="agent-journal__current-item-head">
+                            <span className="agent-journal__current-title">{task.title}</span>
+                            {task.model && (
+                              <span className="tag" title={task.model}>
+                                {formatModelLabel(task.model)}
+                              </span>
+                            )}
+                          </div>
+                          {task.lastTool && (
+                            <span className="agent-journal__current-tool mono">
+                              Outil : {task.lastTool}
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {(() => {
+                  const isHocsNode =
+                    selectedNode.kind === "verifier" || selectedNode.id === "agent:hocs";
+                  const criteria = selectedNode.detail.criteria ?? [];
+                  if (!isHocsNode && criteria.length === 0) return null;
+                  const verifiedCount = criteria.filter((c) => c.verified).length;
+                  return (
+                    <div className="goal-inspector__block" data-testid="hocs-criteria-list">
+                      <span className="goal-inspector__label">
+                        Critères de validation
+                        {criteria.length > 0 ? ` (${verifiedCount}/${criteria.length})` : ""}
+                      </span>
+                      {criteria.length > 0 ? (
+                        <ul className="agent-detail__criteria">
+                          {criteria.map((c) => (
+                            <li key={c.label} data-verified={c.verified ? "true" : "false"}>
+                              <span className="agent-detail__criterion-main">
+                                <Icon name={c.verified ? "check" : "x"} size={12} />
+                                <span>{c.label}</span>
+                              </span>
+                              <span
+                                className={`agent-detail__criterion-status badge ${
+                                  c.verified ? "badge--ok" : ""
+                                }`}
+                              >
+                                {c.verified ? "Validé" : "Non validé"}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="agent-detail__text">
+                          Aucun critère déclaré pour cet objectif.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {selectedNode.detail.instructions &&
                   selectedNode.detail.instructions !== selectedNode.detail.reason && (
                     <div className="goal-inspector__block">
                       <span className="goal-inspector__label">Mission</span>
-                      <p className="goal-inspector__text">{selectedNode.detail.instructions}</p>
+                      <ExpandableText
+                        text={selectedNode.detail.instructions}
+                        className="goal-inspector__text"
+                        resetKey={`${selectedNode.id}:instructions`}
+                        testId="agent-detail-instructions"
+                      />
                     </div>
                   )}
 
@@ -525,20 +769,6 @@ export function SidePanel({
                   <div className="goal-inspector__block">
                     <span className="goal-inspector__label">Erreur</span>
                     <p className="goal-inspector__error">{selectedNode.detail.error}</p>
-                  </div>
-                )}
-
-                {selectedNode.detail.criteria && selectedNode.detail.criteria.length > 0 && (
-                  <div className="goal-inspector__block">
-                    <span className="goal-inspector__label">Critères de validation</span>
-                    <ul className="agent-detail__criteria">
-                      {selectedNode.detail.criteria.map((c) => (
-                        <li key={c.label} data-verified={c.verified ? "true" : "false"}>
-                          <Icon name={c.verified ? "check" : "minus"} size={12} />
-                          <span>{c.label}</span>
-                        </li>
-                      ))}
-                    </ul>
                   </div>
                 )}
 
@@ -687,25 +917,40 @@ export function SidePanel({
             {selectedNode && (
               <div className="agent-journal__current" data-testid="subagent-current-task">
                 <div className="agent-journal__current-head">
-                  <span className="goal-inspector__label">Tâche actuelle</span>
-                  {currentTask && (
-                    <span className={`badge ${currentTask.badgeClass}`}>
-                      {currentTask.statusLabel}
+                  <span className="goal-inspector__label">
+                    {currentTasks && currentTasks.items.length > 1
+                      ? `Tâches actuelles (${currentTasks.items.length})`
+                      : "Tâche actuelle"}
+                  </span>
+                  {currentTasks && (
+                    <span className={`badge ${currentTasks.badgeClass}`}>
+                      {currentTasks.statusLabel}
                     </span>
                   )}
                 </div>
-                {currentTask?.active ? (
-                  <div className="agent-journal__current-body">
-                    <div className="agent-journal__current-title">{currentTask.title}</div>
-                    {currentTask.description && (
-                      <p className="agent-journal__current-desc">{currentTask.description}</p>
-                    )}
-                    {currentTask.lastTool && (
-                      <div className="agent-journal__current-tool mono">
-                        Outil : {currentTask.lastTool}
-                      </div>
-                    )}
-                  </div>
+                {currentTasks?.active ? (
+                  <ul className="agent-journal__current-list">
+                    {currentTasks.items.map((item) => (
+                      <li key={item.id} className="agent-journal__current-item">
+                        <div className="agent-journal__current-item-head">
+                          <span className="agent-journal__current-title">{item.title}</span>
+                          {item.model && (
+                            <span className="tag" title={item.model}>
+                              {formatModelLabel(item.model)}
+                            </span>
+                          )}
+                        </div>
+                        {item.description && (
+                          <p className="agent-journal__current-desc">{item.description}</p>
+                        )}
+                        {item.lastTool && (
+                          <div className="agent-journal__current-tool mono">
+                            Outil : {item.lastTool}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
                 ) : (
                   <p className="agent-journal__current-idle">
                     Aucune tâche en cours pour {selectedNode.label}.

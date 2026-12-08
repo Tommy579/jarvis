@@ -6,6 +6,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from jarvis_shared.models import (
@@ -18,9 +19,14 @@ from jarvis_shared.models import (
     utc_now_iso,
 )
 from jarvis_shared.rest_models import (
+    GoalAutonomyScope,
     GoalEventKind,
     GoalEventRecord,
     GoalRecord,
+    GoalSecretSubmitRequest,
+    PendingSecretRequest,
+    RevenueOracleConfig,
+    SecretCategory,
     SubagentRunRecord,
     SubtaskRecord,
 )
@@ -37,7 +43,7 @@ from jarvis_core.attention.engine import AttentionDecision
 from jarvis_core.llm.base import BudgetExceededError
 from jarvis_core.llm.catalog import ModelSelectionCatalog
 from jarvis_core.llm.router import LLMRouter
-from jarvis_core.tools.autonomy import AutonomyPolicy
+from jarvis_core.tools.autonomy import AutonomyPolicy, scoped_goal_autonomy
 from jarvis_core.tools.cli_agents import CLIAgentToolkit
 from jarvis_core.tools.registry import ToolRegistry, extract_ask_flag
 from jarvis_core.tools.registry import ToolSpec as RegistryToolSpec
@@ -126,6 +132,28 @@ class RequestUserInputArgs(BaseModel):
     reason: str = "clarification"
 
 
+class SleepGoalArgs(BaseModel):
+    minutes: int = Field(ge=1, le=10080, description="Duree de mise en veille en minutes (max 7 jours).")
+    reason: str = Field(min_length=1, max_length=1000)
+    check_revenue_on_wake: bool = True
+
+
+class PivotStrategyArgs(BaseModel):
+    reason: str = Field(min_length=1, max_length=1000)
+    new_direction: str = Field(min_length=1, max_length=2000)
+
+
+class RequestSecretArgs(BaseModel):
+    key: str = Field(min_length=1, max_length=120)
+    category: SecretCategory = "password"
+    reason: str = Field(min_length=1, max_length=1000)
+    domain: str = ""
+
+
+class CheckRevenueArgs(BaseModel):
+    pass
+
+
 class GetGoalStateArgs(BaseModel):
     pass
 
@@ -204,6 +232,8 @@ class GoalOrchestrator:
         default_stall_timeout_s: float = 140.0,
         default_step_timeout_s: float = 120.0,
         max_orchestrator_steps: int | None = None,
+        secret_vault: Any = None,
+        revenue_oracle: Any = None,
     ) -> None:
         self.goal = goal
         self.router = router
@@ -214,6 +244,8 @@ class GoalOrchestrator:
         self.on_subagent_update = on_subagent_update
         self.on_event = on_event
         self.max_orchestrator_steps: int | None = max_orchestrator_steps
+        self.secret_vault = secret_vault
+        self.revenue_oracle = revenue_oracle
 
         self.cancel_event = asyncio.Event()
         self.pause_event = asyncio.Event()
@@ -814,6 +846,26 @@ class GoalOrchestrator:
                         "Exécute-les, corrige-les ou clôture-les avant `complete_goal`."
                     ),
                 }
+            if self.goal.revenue_oracle is not None and self.revenue_oracle is not None:
+                rev_res = await self.revenue_oracle.check(
+                    self.goal.revenue_oracle, goal_id=self.goal.id
+                )
+                self._record_event(
+                    "revenue_check",
+                    f"Oracle financier : {rev_res.delta_eur:.2f} EUR / {rev_res.target_eur:.2f} EUR (atteint={rev_res.achieved}).",
+                    metadata=rev_res.model_dump(),
+                )
+                self._emit_goal()
+                if not rev_res.achieved:
+                    return {
+                        "ok": False,
+                        "revenue_check": rev_res.model_dump(),
+                        "error": (
+                            f"Objectif financier non atteint ({rev_res.delta_eur:.2f} EUR / "
+                            f"{rev_res.target_eur:.2f} EUR). Utilise `sleep_goal` pour attendre "
+                            "une conversion ou `pivot_strategy` pour changer d'approche."
+                        ),
+                    }
             if not any(s.status == "completed" for s in self.goal.subtasks):
                 return {
                     "ok": False,
@@ -987,6 +1039,83 @@ class GoalOrchestrator:
             self._emit_goal()
             return {"ok": True, "status": "waiting_user", "question": question}
 
+        async def _sleep_goal(
+            minutes: int, reason: str, check_revenue_on_wake: bool = True
+        ) -> dict[str, Any]:
+            if self.supervisor.active_runs():
+                await self.supervisor.stop_all()
+            wake_dt = datetime.now(timezone.utc) + timedelta(minutes=int(minutes))
+            self.goal.status = "sleeping"
+            self.goal.wake_at = wake_dt.isoformat()
+            self.goal.sleep_reason = reason
+            self.goal.current_phase = f"En veille jusqu'à {self.goal.wake_at[:16]}Z"
+            self._record_event(
+                "sleep",
+                f"Mise en veille ({minutes} min) : {reason}",
+                metadata={"wake_at": self.goal.wake_at, "check_revenue_on_wake": check_revenue_on_wake},
+            )
+            self._emit_goal()
+            return {"ok": True, "status": "sleeping", "wake_at": self.goal.wake_at, "reason": reason}
+
+        async def _pivot_strategy(reason: str, new_direction: str) -> dict[str, Any]:
+            if self.supervisor.active_runs():
+                await self.supervisor.stop_all()
+            self.goal.pivot_count += 1
+            for sub in self.goal.subtasks:
+                if sub.status not in ("completed", "skipped"):
+                    sub.status = "skipped"
+                    sub.updated_at = utc_now_iso()
+            self.goal.current_phase = f"Pivot stratégique #{self.goal.pivot_count}"
+            self._record_event(
+                "pivot",
+                f"Pivot #{self.goal.pivot_count} : {reason} -> {new_direction}",
+                metadata={"pivot_count": self.goal.pivot_count, "new_direction": new_direction},
+            )
+            self._emit_goal()
+            return {
+                "ok": True,
+                "pivot_count": self.goal.pivot_count,
+                "message": "Stratégie réinitialisée. Appelle `plan_goal` avec le nouveau plan.",
+            }
+
+        async def _request_secret(
+            key: str, category: SecretCategory = "password", reason: str = "", domain: str = ""
+        ) -> dict[str, Any]:
+            if self.supervisor.active_runs():
+                await self.supervisor.stop_all()
+            req = PendingSecretRequest(
+                key=key.strip(),
+                category=category,
+                reason=reason.strip(),
+                domain=domain.strip().lower(),
+                requested_at=utc_now_iso(),
+            )
+            self.goal.status = "waiting_user"
+            self.goal.pending_secret_request = req
+            self.goal.current_phase = f"En attente du secret '{req.key}'"
+            self.goal.pause_reason = f"Secret requis ({req.key} / {req.category}) : {req.reason}"
+            self._record_event(
+                "secret_request",
+                f"Demande de secret '{req.key}' ({req.category}) : {req.reason}",
+                metadata={"key": req.key, "category": req.category, "domain": req.domain},
+            )
+            self._emit_goal()
+            return {"ok": True, "status": "waiting_user", "pending_secret_request": req.model_dump()}
+
+        async def _check_revenue() -> dict[str, Any]:
+            if self.revenue_oracle is None:
+                return {"ok": False, "error": "Oracle financier non configuré."}
+            cfg = self.goal.revenue_oracle or RevenueOracleConfig()
+            res = await self.revenue_oracle.check(cfg, goal_id=self.goal.id)
+            self.goal.revenue_oracle = cfg
+            self._record_event(
+                "revenue_check",
+                f"Vérification revenus : {res.delta_eur:.2f} EUR / {res.target_eur:.2f} EUR (atteint={res.achieved}).",
+                metadata=res.model_dump(),
+            )
+            self._emit_goal()
+            return res.model_dump()
+
         async def _get_goal_state() -> dict[str, Any]:
             return {"ok": True, "state": self._summarize_state()}
 
@@ -1050,6 +1179,30 @@ class GoalOrchestrator:
                 "Met l'objectif en pause et pose une question a l'utilisateur uniquement en cas de blocage externe reel.",
                 RequestUserInputArgs,
                 _request_user_input,
+            ),
+            (
+                "sleep_goal",
+                "Met l'objectif en veille asynchrone jusqu'a une echeance (ex: attendre un paiement ou une conversion) avant reveil automatique.",
+                SleepGoalArgs,
+                _sleep_goal,
+            ),
+            (
+                "pivot_strategy",
+                "Abandonne l'approche actuelle et prepare un nouveau plan (`plan_goal`) quand une strategie echoue.",
+                PivotStrategyArgs,
+                _pivot_strategy,
+            ),
+            (
+                "request_secret",
+                "Met l'objectif en pause pour demander un secret (mot de passe, IBAN, TOTP, cle API) stocke dans le coffre-fort sans transiter dans le LLM.",
+                RequestSecretArgs,
+                _request_secret,
+            ),
+            (
+                "check_revenue",
+                "Interroge l'oracle financier (Stripe, Polar, registre verifie) pour mesurer les gains reels de l'objectif.",
+                CheckRevenueArgs,
+                _check_revenue,
             ),
             (
                 "get_goal_state",
@@ -1134,6 +1287,7 @@ class GoalOrchestrator:
         self._emit_goal()
 
         try:
+          with scoped_goal_autonomy(self.goal.autonomy_scope):
             while (
                 self.max_orchestrator_steps is None
                 or self.max_orchestrator_steps <= 0
@@ -1340,7 +1494,7 @@ class GoalOrchestrator:
                 else:
                     consecutive_tool_error_turns = 0
 
-                if self.goal.status in ("completed", "waiting_user", "cancelled", "paused"):
+                if self.goal.status in ("completed", "waiting_user", "sleeping", "cancelled", "paused"):
                     await self.supervisor.stop_all()
                     return self.goal
 
@@ -1401,6 +1555,8 @@ class GoalManager:
         max_auto_restarts: int = 3,
         auto_restart_delay_s: float = 1.0,
         on_goal_failure_recovery: Callable[[GoalRecord, str], Awaitable[bool]] | None = None,
+        secret_vault: Any = None,
+        revenue_oracle: Any = None,
     ) -> None:
         self.router = router
         self.tool_registry = tool_registry
@@ -1417,6 +1573,9 @@ class GoalManager:
         self.max_auto_restarts = max(0, int(max_auto_restarts))
         self.auto_restart_delay_s = max(0.0, float(auto_restart_delay_s))
         self.on_goal_failure_recovery = on_goal_failure_recovery
+        self.secret_vault = secret_vault
+        self.revenue_oracle = revenue_oracle
+        self._wakeup_task: asyncio.Task[Any] | None = None
 
         self._goals: dict[str, GoalRecord] = {}
         self._orchestrators: dict[str, GoalOrchestrator] = {}
@@ -1572,6 +1731,8 @@ class GoalManager:
         orchestrator_model: str | None = None,
         allowed_models: list[str] | None = None,
         notify_on_finish: bool = True,
+        autonomy_scope: GoalAutonomyScope | None = None,
+        revenue_oracle: RevenueOracleConfig | None = None,
     ) -> GoalRecord:
         if self.policy is not None and self.policy.emergency_stop:
             raise RuntimeError(
@@ -1600,6 +1761,8 @@ class GoalManager:
             allowed_models=catalog.allowed_models,
             max_cost_usd=float(max_cost_usd),
             current_phase="Initialisation de l'orchestrateur",
+            autonomy_scope=autonomy_scope,
+            revenue_oracle=revenue_oracle,
             notify_on_finish=notify_on_finish,
             created_at=now,
             updated_at=now,
@@ -1633,6 +1796,8 @@ class GoalManager:
             watchdog_interval_s=self.watchdog_interval_s,
             default_stall_timeout_s=self.default_stall_timeout_s,
             default_step_timeout_s=self.default_step_timeout_s,
+            secret_vault=self.secret_vault,
+            revenue_oracle=self.revenue_oracle,
         )
         self._orchestrators[record.id] = orch
 
@@ -1754,9 +1919,11 @@ class GoalManager:
             self._persist_goal(record)
             return record
 
-        if resume and record.status in ("paused", "paused_budget", "waiting_user", "failed"):
+        if resume and record.status in ("paused", "paused_budget", "waiting_user", "sleeping", "failed"):
             record.status = "running"
             record.pause_reason = None
+            record.wake_at = None
+            record.sleep_reason = None
             record.current_phase = "Reprise en cours"
             self._persist_goal(record)
             self._launch_orchestrator(
@@ -1810,6 +1977,103 @@ class GoalManager:
             if self.cancel_goal(gid) is not None:
                 stopped.append(gid)
         return stopped
+
+    def submit_goal_secret(
+        self, goal_id: str, req: GoalSecretSubmitRequest
+    ) -> GoalRecord | None:
+        record = self.get_goal(goal_id)
+        if not record:
+            return None
+        if self.secret_vault is None:
+            raise RuntimeError("Coffre-fort de secrets non initialise.")
+        self.secret_vault.put_secret(
+            req.key,
+            req.value,
+            category=req.category,
+            label=req.label,
+            domain=req.domain,
+        )
+        record.pending_secret_request = None
+        record.pause_reason = None
+        self._persist_goal(record)
+        if req.resume:
+            return self.steer_goal(
+                goal_id,
+                f"Le secret demande a ete enregistre dans le coffre-fort sous '{{{{vault:{req.key}}}}}'. "
+                f"Utilise {{{{vault:{req.key}}}}} dans les outils compatibles pour continuer.",
+                resume=True,
+            )
+        return record
+
+    def wake_goal(
+        self, goal_id: str, *, reason: str = "", event_payload: str = ""
+    ) -> GoalRecord | None:
+        record = self.get_goal(goal_id)
+        if not record:
+            return None
+        if record.status not in ("sleeping", "waiting_user", "paused"):
+            return record
+        msg = "Réveil sur événement externe."
+        if reason:
+            msg += f" Raison : {reason}."
+        if event_payload:
+            msg += f" Données : {event_payload[:500]}"
+        return self.steer_goal(goal_id, msg, resume=True)
+
+    async def tick_sleeping_goals(self) -> list[str]:
+        """Reveille les objectifs en veille dont wake_at est depasse."""
+        now_iso = utc_now_iso()
+        candidates: dict[str, GoalRecord] = dict(self._goals)
+        if self.database is not None and hasattr(self.database, "list_goals"):
+            for g in self.database.list_goals(limit=50):
+                candidates.setdefault(g.id, g)
+        woken: list[str] = []
+        for gid, goal in candidates.items():
+            if goal.status != "sleeping" or not goal.wake_at:
+                continue
+            if goal.wake_at > now_iso:
+                continue
+            msg = "Échéance de veille atteinte. Vérifie l'état actuel et poursuis l'objectif."
+            if goal.revenue_oracle is not None and self.revenue_oracle is not None:
+                rev_res = await self.revenue_oracle.check(goal.revenue_oracle, goal_id=gid)
+                self._persist_goal(goal)
+                if rev_res.achieved:
+                    msg = (
+                        f"Réveil automatique : l'oracle financier confirme {rev_res.delta_eur:.2f} EUR "
+                        f"(cible {rev_res.target_eur:.2f} EUR atteinte). Appelle `complete_goal`."
+                    )
+                else:
+                    msg = (
+                        f"Réveil automatique : revenus actuels {rev_res.delta_eur:.2f} EUR / "
+                        f"{rev_res.target_eur:.2f} EUR. Vérifie les conversions, ajuste ou appelle `pivot_strategy`."
+                    )
+            self.steer_goal(gid, msg, resume=True)
+            woken.append(gid)
+        return woken
+
+    def start_wakeup_loop(self, interval_s: float = 30.0) -> None:
+        if self._wakeup_task is not None and not self._wakeup_task.done():
+            return
+
+        async def _loop() -> None:
+            while True:
+                try:
+                    await asyncio.sleep(interval_s)
+                    await self.tick_sleeping_goals()
+                except asyncio.CancelledError:
+                    break
+                except Exception:
+                    continue
+
+        try:
+            self._wakeup_task = asyncio.create_task(_loop())
+        except RuntimeError:
+            self._wakeup_task = None
+
+    def stop_wakeup_loop(self) -> None:
+        if self._wakeup_task is not None and not self._wakeup_task.done():
+            self._wakeup_task.cancel()
+        self._wakeup_task = None
 
 
 class GoalToolkit:

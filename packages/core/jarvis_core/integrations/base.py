@@ -11,7 +11,7 @@ from typing import Any, Literal
 from urllib.parse import quote, urlencode
 
 import httpx
-from dotenv import set_key
+from dotenv import set_key, unset_key
 from jarvis_shared.rest_models import IntegrationInfo
 
 from ..memory.schema import MemoryDatabase
@@ -201,6 +201,17 @@ def write_secret_env_0600(env_path: Path, key: str, value: str) -> None:
     else:
         env_path.touch(exist_ok=True)
     set_key(str(env_path), key, value)
+    if os.name != "nt":
+        os.chmod(env_path, 0o600)
+
+
+def delete_secret_env_0600(env_path: Path, key: str) -> None:
+    """Supprime une cle de .env en conservant des permissions strictes 0600."""
+    if not key or any(ch in key for ch in ("\x00", "\n", "\r", "=")):
+        raise ValueError("Cle d'environnement invalide.")
+    if not env_path.is_file():
+        return
+    unset_key(str(env_path), key)
     if os.name != "nt":
         os.chmod(env_path, 0o600)
 

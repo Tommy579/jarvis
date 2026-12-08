@@ -116,3 +116,15 @@ def test_openrouter_subagents_remain_available_alongside_vertex() -> None:
     router._mark_provider_exhausted("openrouter", ttl_s=60.0)
     ui_exhausted = {m["id"]: m for m in cat.describe_catalog_for_ui(router)}
     assert ui_exhausted["deepseek/deepseek-v4.1-flash-1017"]["available"] is False
+
+
+def test_catalog_exposes_freellm_models_and_infers_provider() -> None:
+    cat = ModelSelectionCatalog()
+    ids = {m["id"] for m in cat.describe_catalog_for_ui(None)}
+
+    assert {"auto", "gpt-oss-120b", "claude-sonnet-4-5", "qwen3.8-27b"} <= ids
+    freellm_profs = [cat.get(mid) for mid in ("auto", "gpt-oss-120b", "free-router")]
+    assert all(p is not None and p.provider == "freellm" for p in freellm_profs)
+    # Un identifiant FreeLLM ajoute a la main doit conserver son fournisseur.
+    custom = cat._build_custom_profile("claude-opus-4-5")
+    assert custom.provider == "freellm"

@@ -368,6 +368,7 @@ GoalStatus = Literal[
     "verifying",
     "waiting_user",
     "waiting_approval",
+    "sleeping",
     "paused",
     "paused_budget",
     "completed",
@@ -393,9 +394,83 @@ GoalEventKind = Literal[
     "verify",
     "pause",
     "resume",
+    "sleep",
+    "wake",
+    "pivot",
+    "revenue_check",
+    "secret_request",
     "complete",
     "error",
 ]
+
+
+SecretCategory = Literal["password", "iban", "totp", "api_key", "card", "note"]
+
+
+class VaultSecretMetadata(BaseModel):
+    key: str
+    category: SecretCategory = "password"
+    label: str = ""
+    domain: str = ""
+    created_at: str
+    updated_at: str
+
+
+class VaultSecretCreate(BaseModel):
+    key: str = Field(min_length=1, max_length=120)
+    value: str = Field(min_length=1, max_length=4096)
+    category: SecretCategory = "password"
+    label: str = ""
+    domain: str = ""
+
+
+class PendingSecretRequest(BaseModel):
+    key: str
+    category: SecretCategory = "password"
+    reason: str
+    domain: str = ""
+    requested_at: str
+
+
+class GoalSecretSubmitRequest(BaseModel):
+    key: str = Field(min_length=1, max_length=120)
+    value: str = Field(min_length=1, max_length=4096)
+    category: SecretCategory = "password"
+    label: str = ""
+    domain: str = ""
+    resume: bool = True
+
+
+class GoalAutonomyScope(BaseModel):
+    extra_allowed_domains: list[str] = Field(default_factory=list)
+    unblock_domains: list[str] = Field(default_factory=list)
+    extra_auto_approve_tools: list[str] = Field(default_factory=list)
+    max_spend_eur: float = Field(default=0.0, ge=0.0, le=10000.0)
+    spent_eur: float = Field(default=0.0, ge=0.0)
+
+
+class RevenueOracleConfig(BaseModel):
+    target_eur: float = Field(default=1.0, gt=0.0)
+    currency: str = "EUR"
+    providers: list[Literal["stripe", "polar", "manual_ledger"]] = Field(
+        default_factory=lambda: ["manual_ledger"]
+    )
+    baseline_eur: float = 0.0
+    last_observed_eur: float = 0.0
+    last_checked_at: str | None = None
+    achieved: bool = False
+
+
+class RevenueEventCreate(BaseModel):
+    amount_eur: float = Field(gt=0.0)
+    source: str = "manual"
+    reference: str = ""
+    goal_id: str | None = None
+
+
+class GoalWakeRequest(BaseModel):
+    reason: str = ""
+    event_payload: str = ""
 
 
 class GoalCreate(BaseModel):
@@ -404,6 +479,8 @@ class GoalCreate(BaseModel):
     orchestrator_model: str | None = None
     allowed_models: list[str] | None = None
     notify_on_finish: bool = True
+    autonomy_scope: GoalAutonomyScope | None = None
+    revenue_oracle: RevenueOracleConfig | None = None
 
 
 class GoalSteerRequest(BaseModel):
@@ -479,6 +556,12 @@ class GoalRecord(BaseModel):
     current_phase: str = "Planification"
     final_summary: str = ""
     pause_reason: str | None = None
+    wake_at: str | None = None
+    sleep_reason: str | None = None
+    pivot_count: int = 0
+    autonomy_scope: GoalAutonomyScope | None = None
+    revenue_oracle: RevenueOracleConfig | None = None
+    pending_secret_request: PendingSecretRequest | None = None
     notify_on_finish: bool = True
     subtasks: list[SubtaskRecord] = Field(default_factory=list)
     events: list[GoalEventRecord] = Field(default_factory=list)

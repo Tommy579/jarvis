@@ -209,6 +209,8 @@ TOOL_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "resume_goal",
             "cancel_goal",
             "run_cli_subagent",
+            "vault_list_keys",
+            "check_revenue_balance",
         ),
         (
             "objectif",
@@ -412,11 +414,13 @@ class ToolRegistry:
         current_platform: str | None = None,
         autonomy_policy: AutonomyPolicy | None = None,
         audit_recorder: Callable[[dict[str, Any]], Any] | None = None,
+        secret_vault: Any = None,
     ):
         self.approval_manager = approval_manager or ApprovalManager()
         self.current_platform = current_platform or detect_platform()
         self.autonomy_policy = autonomy_policy or AutonomyPolicy()
         self.audit_recorder = audit_recorder
+        self.secret_vault = secret_vault
         self._tools: dict[str, ToolSpec] = {}
         self.audit_log: list[dict[str, Any]] = []
 
@@ -656,34 +660,65 @@ class ToolRegistry:
                         is_error=True,
                     )
 
-        # Execution effective de l'outil sur la copie figee des arguments
+        # Injection des secrets du coffre-fort ({{vault:CLE}}) sur la copie figee uniquement,
+        # sans jamais les enregistrer dans l'audit ni les renvoyer au LLM.
+        resolved_secrets: list[str] = []
+        exec_args = frozen_args
+        if self.secret_vault is not None:
+            try:
+                exec_args, resolved_secrets = self.secret_vault.resolve_placeholders_in_args(
+                    frozen_args
+                )
+            except KeyError as missing_err:
+                self._record_audit(
+                    tool_call=tool_call,
+                    risk=spec.risk,
+                    status="missing_secret",
+                    has_untrusted_context=has_untrusted_context,
+                    task_id=task_id,
+                    error=str(missing_err),
+                )
+                return ToolResult(
+                    tool_call_id=tool_call.id,
+                    name=tool_call.name,
+                    output={"error": str(missing_err), "missing_secret": True},
+                    is_error=True,
+                )
+
+        # Execution effective de l'outil sur la copie figee (avec secrets injectes)
         try:
             if spec.pass_model:
-                frozen_model = spec.args_model.model_validate(frozen_args)
+                frozen_model = spec.args_model.model_validate(exec_args)
                 if inspect.iscoroutinefunction(spec.handler):
                     raw_out = await spec.handler(frozen_model)
                 else:
                     raw_out = await asyncio.to_thread(spec.handler, frozen_model)
             else:
                 if inspect.iscoroutinefunction(spec.handler):
-                    raw_out = await spec.handler(**frozen_args)
+                    raw_out = await spec.handler(**exec_args)
                 else:
-                    raw_out = await asyncio.to_thread(spec.handler, **frozen_args)
+                    raw_out = await asyncio.to_thread(spec.handler, **exec_args)
         except Exception as e:
+            err_msg = str(e)
+            if self.secret_vault is not None and resolved_secrets:
+                err_msg = self.secret_vault.scrub_secrets(err_msg, resolved_secrets)
             self._record_audit(
                 tool_call=tool_call,
                 risk=spec.risk,
                 status="execution_error",
                 has_untrusted_context=has_untrusted_context,
                 task_id=task_id,
-                error=str(e),
+                error=err_msg,
             )
             return ToolResult(
                 tool_call_id=tool_call.id,
                 name=tool_call.name,
-                output={"error": str(e)},
+                output={"error": err_msg},
                 is_error=True,
             )
+
+        if self.secret_vault is not None and resolved_secrets:
+            raw_out = self.secret_vault.scrub_secrets(raw_out, resolved_secrets)
 
         # Un outil peut declarer la consommation de tokens qu'il a provoquee (ex:
         # browser_analyze_media appelle Gemini) : la cle reservee sort du contexte modele

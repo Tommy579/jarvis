@@ -24,6 +24,7 @@ interface SmoothOffset {
 interface UsePointerReactiveGraphOptions {
   planeRef: RefObject<HTMLDivElement | null>;
   worldRef?: RefObject<HTMLDivElement | null>;
+  spotlightRef?: RefObject<HTMLDivElement | null>;
   transformRef?: RefObject<PanZoomTransform>;
   nodes: ReactiveGraphNode[];
   edges: ReactiveGraphEdge[];
@@ -46,6 +47,7 @@ function prefersReducedMotion(): boolean {
 export function usePointerReactiveGraph({
   planeRef,
   worldRef,
+  spotlightRef,
   transformRef,
   nodes,
   edges,
@@ -56,6 +58,10 @@ export function usePointerReactiveGraph({
   const nodeElsRef = useRef<Map<string, HTMLElement>>(new Map());
   const edgeElsRef = useRef<Map<string, SVGPathElement[]>>(new Map());
   const offsetsRef = useRef<Map<string, SmoothOffset>>(new Map());
+  const lastNodeWriteRef = useRef<Map<string, string>>(new Map());
+  const lastEdgeWriteRef = useRef<Map<string, string>>(new Map());
+  const nodeRefCallbacksRef = useRef<Map<string, (el: HTMLElement | null) => void>>(new Map());
+  const edgeRefCallbacksRef = useRef<Map<string, (el: SVGGElement | null) => void>>(new Map());
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   const rectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -70,6 +76,8 @@ export function usePointerReactiveGraph({
 
   const applyFrameToDom = useCallback(() => {
     const offsets = offsetsRef.current;
+    const lastNodeWrites = lastNodeWriteRef.current;
+    const lastEdgeWrites = lastEdgeWriteRef.current;
     const nodeById = new Map<string, ReactiveGraphNode>();
 
     for (const node of nodesRef.current) {
@@ -77,10 +85,14 @@ export function usePointerReactiveGraph({
       const off = offsets.get(node.id);
       const el = nodeElsRef.current.get(node.id);
       if (el) {
-        const dx = off ? off.dx : 0;
-        const dy = off ? off.dy : 0;
-        el.style.setProperty("--dx", `${dx.toFixed(2)}px`);
-        el.style.setProperty("--dy", `${dy.toFixed(2)}px`);
+        const dxStr = `${(off ? off.dx : 0).toFixed(2)}px`;
+        const dyStr = `${(off ? off.dy : 0).toFixed(2)}px`;
+        const sig = `${dxStr}|${dyStr}`;
+        if (lastNodeWrites.get(node.id) !== sig) {
+          lastNodeWrites.set(node.id, sig);
+          el.style.setProperty("--dx", dxStr);
+          el.style.setProperty("--dy", dyStr);
+        }
       }
     }
 
@@ -102,8 +114,11 @@ export function usePointerReactiveGraph({
           y: toNode.y + (toOff?.dy ?? 0),
         }
       );
-      for (const pathEl of paths) {
-        pathEl.setAttribute("d", nextD);
+      if (lastEdgeWrites.get(edge.id) !== nextD) {
+        lastEdgeWrites.set(edge.id, nextD);
+        for (const pathEl of paths) {
+          pathEl.setAttribute("d", nextD);
+        }
       }
     }
   }, []);
@@ -111,14 +126,17 @@ export function usePointerReactiveGraph({
   const stepSmoothing = useCallback(
     (ts: number) => {
       rafRef.current = null;
+      if (planeRef.current?.dataset.panning === "true") {
+        lastTsRef.current = 0;
+        return;
+      }
       const prevTs = lastTsRef.current || ts;
       lastTsRef.current = ts;
       const dt = Math.min(0.05, Math.max(0.004, (ts - prevTs) / 1000));
 
       const { maxDisplacement: maxPush } = sizeRef.current;
-      const isPanning = planeRef.current?.dataset.panning === "true";
       const isFarZoom = worldRef?.current?.dataset.zoomLevel === "far";
-      const ptr = isPanning || isFarZoom ? null : pointerRef.current;
+      const ptr = isFarZoom ? null : pointerRef.current;
       const radius = 250;
       // Lissage exponentiel doux (aucune oscillation, mouvement velouté et naturel)
       const alpha = 1 - Math.exp(-dt * 8.5);
@@ -225,14 +243,21 @@ export function usePointerReactiveGraph({
 
     const onPointerMove = (e: PointerEvent) => {
       if (prefersReducedMotion() || plane.dataset.panning === "true") return;
-      const rect = rectRef.current ?? plane.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+      let rect = rectRef.current;
+      if (!rect || rect.width <= 0 || rect.height <= 0) {
+        updateRect();
+        rect = rectRef.current;
+      }
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
 
       const localX = e.clientX - rect.left;
       const localY = e.clientY - rect.top;
-      plane.style.setProperty("--mouse-x", `${((localX / rect.width) * 100).toFixed(2)}%`);
-      plane.style.setProperty("--mouse-y", `${((localY / rect.height) * 100).toFixed(2)}%`);
-      plane.dataset.pointerActive = "true";
+      if (spotlightRef?.current) {
+        spotlightRef.current.style.transform = `translate3d(${(localX - 260).toFixed(1)}px, ${(localY - 260).toFixed(1)}px, 0)`;
+      }
+      if (plane.dataset.pointerActive !== "true") {
+        plane.dataset.pointerActive = "true";
+      }
 
       const tf = transformRef?.current;
       if (tf) {
@@ -250,19 +275,38 @@ export function usePointerReactiveGraph({
       ensureRunning();
     };
 
+    const settleOffsetsIfNeeded = () => {
+      for (const off of offsetsRef.current.values()) {
+        if (Math.abs(off.dx) > 0.01 || Math.abs(off.dy) > 0.01) {
+          ensureRunning();
+          return;
+        }
+      }
+    };
+
     const onPointerLeave = () => {
       pointerRef.current = null;
       delete plane.dataset.pointerActive;
-      ensureRunning();
+      settleOffsetsIfNeeded();
+    };
+
+    const onPointerFinish = () => {
+      if (plane.dataset.panning === "true" || pointerRef.current !== null) {
+        settleOffsetsIfNeeded();
+      }
     };
 
     plane.addEventListener("pointermove", onPointerMove, { passive: true });
     plane.addEventListener("pointerleave", onPointerLeave, { passive: true });
+    window.addEventListener("pointerup", onPointerFinish, { passive: true });
+    window.addEventListener("pointercancel", onPointerFinish, { passive: true });
     window.addEventListener("scroll", updateRect, { passive: true });
 
     return () => {
       plane.removeEventListener("pointermove", onPointerMove);
       plane.removeEventListener("pointerleave", onPointerLeave);
+      window.removeEventListener("pointerup", onPointerFinish);
+      window.removeEventListener("pointercancel", onPointerFinish);
       window.removeEventListener("scroll", updateRect);
       ro?.disconnect();
       if (rafRef.current !== null) {
@@ -270,35 +314,48 @@ export function usePointerReactiveGraph({
         rafRef.current = null;
       }
     };
-  }, [planeRef, transformRef, ensureRunning]);
+  }, [planeRef, spotlightRef, transformRef, ensureRunning]);
 
-  const registerNodeRef = useCallback(
-    (id: string) => (el: HTMLElement | null) => {
-      if (el) {
-        nodeElsRef.current.set(id, el);
-        const off = offsetsRef.current.get(id);
-        if (off) {
-          el.style.setProperty("--dx", `${off.dx.toFixed(2)}px`);
-          el.style.setProperty("--dy", `${off.dy.toFixed(2)}px`);
+  const registerNodeRef = useCallback((id: string) => {
+    let cb = nodeRefCallbacksRef.current.get(id);
+    if (!cb) {
+      cb = (el: HTMLElement | null) => {
+        if (el) {
+          nodeElsRef.current.set(id, el);
+          const off = offsetsRef.current.get(id);
+          if (off) {
+            const dxStr = `${off.dx.toFixed(2)}px`;
+            const dyStr = `${off.dy.toFixed(2)}px`;
+            lastNodeWriteRef.current.set(id, `${dxStr}|${dyStr}`);
+            el.style.setProperty("--dx", dxStr);
+            el.style.setProperty("--dy", dyStr);
+          }
+        } else {
+          nodeElsRef.current.delete(id);
+          lastNodeWriteRef.current.delete(id);
         }
-      } else {
-        nodeElsRef.current.delete(id);
-      }
-    },
-    []
-  );
+      };
+      nodeRefCallbacksRef.current.set(id, cb);
+    }
+    return cb;
+  }, []);
 
-  const registerEdgeGroupRef = useCallback(
-    (id: string) => (el: SVGGElement | null) => {
-      if (el) {
-        const paths = Array.from(el.querySelectorAll<SVGPathElement>("path"));
-        edgeElsRef.current.set(id, paths);
-      } else {
-        edgeElsRef.current.delete(id);
-      }
-    },
-    []
-  );
+  const registerEdgeGroupRef = useCallback((id: string) => {
+    let cb = edgeRefCallbacksRef.current.get(id);
+    if (!cb) {
+      cb = (el: SVGGElement | null) => {
+        if (el) {
+          const paths = Array.from(el.querySelectorAll<SVGPathElement>("path"));
+          edgeElsRef.current.set(id, paths);
+        } else {
+          edgeElsRef.current.delete(id);
+          lastEdgeWriteRef.current.delete(id);
+        }
+      };
+      edgeRefCallbacksRef.current.set(id, cb);
+    }
+    return cb;
+  }, []);
 
   return { registerNodeRef, registerEdgeGroupRef };
 }

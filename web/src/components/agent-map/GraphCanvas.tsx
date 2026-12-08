@@ -83,7 +83,12 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
 ) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<HTMLDivElement | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const spotlightRef = useRef<HTMLDivElement | null>(null);
   const nodeButtonRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const combinedNodeRefs = useRef<Map<string, (el: HTMLElement | null) => void>>(new Map());
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
 
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string>(MAIN_AGENT_NODE_ID);
@@ -168,6 +173,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     useGraphPanZoom({
       viewportRef,
       worldRef,
+      gridRef,
       viewportWidth: viewportSize.width,
       viewportHeight: viewportSize.height,
       bounds,
@@ -216,6 +222,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   const { registerNodeRef, registerEdgeGroupRef } = usePointerReactiveGraph({
     planeRef: viewportRef,
     worldRef,
+    spotlightRef,
     transformRef,
     nodes: reactiveNodes,
     edges: reactiveEdges,
@@ -223,6 +230,35 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     height: bounds.maxY - bounds.minY,
     maxDisplacement: 6,
   });
+
+  const handleNodeSelect = useCallback(
+    (id: string) => {
+      setFocusedId(id);
+      onSelect(selectedIdRef.current === id ? null : id);
+    },
+    [onSelect]
+  );
+
+  const handleNodeHoverChange = useCallback((id: string, hovered: boolean) => {
+    setHoveredId((prev) => (hovered ? id : prev === id ? null : prev));
+  }, []);
+
+  const getCombinedNodeRef = useCallback(
+    (id: string) => {
+      let cb = combinedNodeRefs.current.get(id);
+      if (!cb) {
+        const regReactive = registerNodeRef(id);
+        cb = (el: HTMLElement | null) => {
+          if (el) nodeButtonRefs.current.set(id, el);
+          else nodeButtonRefs.current.delete(id);
+          regReactive(el);
+        };
+        combinedNodeRefs.current.set(id, cb);
+      }
+      return cb;
+    },
+    [registerNodeRef]
+  );
 
   const activeFocusId = hoveredId ?? selectedId;
   const connectedNodeIds = useMemo(() => {
@@ -314,8 +350,8 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
           }
         }}
       >
-        <div className="agent-map__grid" aria-hidden="true" />
-        <div className="agent-map__spotlight" aria-hidden="true" />
+        <div ref={gridRef} className="agent-map__grid" aria-hidden="true" />
+        <div ref={spotlightRef} className="agent-map__spotlight" aria-hidden="true" />
 
         <div ref={worldRef} className="agent-map__world" data-zoom-level="mid">
           <svg className="agent-map__svg" aria-hidden="true">
@@ -340,11 +376,6 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
             const id = item.node.id;
             const isSelected = selectedId === id;
             const isDimmed = connectedNodeIds !== null && !connectedNodeIds.has(id);
-            const registerBoth = (el: HTMLElement | null) => {
-              if (el) nodeButtonRefs.current.set(id, el);
-              else nodeButtonRefs.current.delete(id);
-              registerNodeRef(id)(el);
-            };
             const stagger =
               item.node.kind === "main"
                 ? 0
@@ -360,13 +391,9 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
                 dimmed={isDimmed}
                 tabIndex={id === activeTabNodeId ? 0 : -1}
                 staggerIndex={stagger}
-                registerRef={registerBoth}
-                onSelect={() => {
-                  setFocusedId(id);
-                  const nextId = selectedId === id ? null : id;
-                  onSelect(nextId);
-                }}
-                onHoverChange={(hovered) => setHoveredId(hovered ? id : null)}
+                registerRef={getCombinedNodeRef(id)}
+                onSelect={handleNodeSelect}
+                onHoverChange={handleNodeHoverChange}
               />
             );
           })}

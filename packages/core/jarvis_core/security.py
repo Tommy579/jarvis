@@ -91,6 +91,20 @@ def redact_sensitive_text(text: str) -> str:
     return out
 
 
+def mask_api_key(value: str) -> str:
+    """Masque une cle API pour affichage sur (debut visible + asterisques, jamais la cle complete)."""
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) <= 4:
+        return "*" * 16
+    if len(cleaned) <= 8:
+        return f"{cleaned[:2]}{'*' * 18}"
+    if len(cleaned) <= 12:
+        return f"{cleaned[:4]}{'*' * 20}"
+    return f"{cleaned[:6]}{'*' * 24}"
+
+
 class SecretStore:
     """Gestionnaire de secrets : systemd-creds (/run/credentials) -> keyring/KWallet -> env."""
 

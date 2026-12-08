@@ -178,4 +178,53 @@ describe("UsagePage", () => {
 
     spy.mockRestore();
   });
+
+  it("affiche une subdivision horaire sur 24h dans Usage Trend en vue Day", async () => {
+    const hourly = Array.from({ length: 24 }, (_, h) => ({
+      hour: h,
+      label: `${String(h).padStart(2, "0")}h`,
+      total_tokens: h === 9 ? 2_500_000 : h === 18 ? 1_000_000 : 0,
+      input_tokens: h === 9 ? 2_000_000 : h === 18 ? 800_000 : 0,
+      output_tokens: h === 9 ? 500_000 : h === 18 ? 200_000 : 0,
+      cached_tokens: 0,
+      cost_usd: h === 9 ? 1.5 : h === 18 ? 0.6 : 0,
+      calls: h === 9 ? 4 : h === 18 ? 2 : 0,
+    }));
+
+    const spy = vi.spyOn(apiClient, "getUsageSummary").mockImplementation(({ period }) => {
+      if (period === "day") {
+        return Promise.resolve({
+          ...SAMPLE_SUMMARY,
+          period: "day",
+          start_date: "2026-12-07",
+          end_date: "2026-12-07",
+          hourly_breakdown: hourly,
+        });
+      }
+      return Promise.resolve({ ...SAMPLE_SUMMARY, period });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <UsagePage />
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText("VERTEX")).toBeDefined();
+    fireEvent.click(screen.getByRole("tab", { name: "Day" }));
+
+    const barsWrap = await screen.findByTestId("usage-trend-bars");
+    expect(barsWrap.className).toContain("usage-trend-bars--hourly");
+    const bars = barsWrap.querySelectorAll(".usage-trend-bar");
+    expect(bars.length).toBe(24);
+    expect(bars[9].getAttribute("title")).toContain("09h · 2.5M tokens ($1.50) · 4 appels");
+    expect(bars[0].getAttribute("data-empty")).toBe("true");
+    expect(screen.getByText("24h")).toBeDefined();
+    expect(screen.getByText("00h")).toBeDefined();
+    expect(screen.getByText("12h")).toBeDefined();
+    expect(screen.getByText("23h")).toBeDefined();
+
+    spy.mockRestore();
+  });
 });

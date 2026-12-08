@@ -71,16 +71,22 @@ _COMPLEXITY_MARKERS = (
 )
 
 
+_CONTINUATION_COMMANDS = frozenset({"reprends", "continue", "relance", "recommence"})
+
+
 def is_trivial_turn(text: str) -> bool:
     """Vrai pour une demande courte et simple (heure, meteo, oui/non, politesse).
 
     Sert a couper le raisonnement explicite sur ces tours : le modele n'a rien a planifier,
     et les tokens de reflexion sont du temps d'attente pur pour Tom.
     """
-    words = re.findall(r"[\w'-]+", text or "")
+    cleaned = re.sub(r"^\[Workspace actif\s*:[^\]]*\]\s*", "", text or "").strip()
+    words = re.findall(r"[\w'-]+", cleaned)
     if not words or len(words) > 14:
         return False
-    lowered = (text or "").lower()
+    lowered = cleaned.lower()
+    if any(cmd in lowered for cmd in _CONTINUATION_COMMANDS):
+        return False
     if any(marker in lowered for marker in _COMPLEXITY_MARKERS):
         return False
     if has_family_match(lowered):
@@ -1262,10 +1268,24 @@ class AgentLoop:
                         p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
                     )
                     trivial_turn = iteration == 1 and is_trivial_turn(user_input)
+                    active_route_provider: str | None = None
+                    get_route = getattr(self.router, "get_role_route", None)
+                    if callable(get_route):
+                        try:
+                            active_route_provider = getattr(get_route(role_name), "provider", None)
+                        except Exception:
+                            active_route_provider = None
+                    fast_provider_compatible = (
+                        not self.fast_chat_provider
+                        or active_route_provider is None
+                        or active_route_provider == self.fast_chat_provider
+                    )
                     if (
                         trivial_turn
                         and self.fast_chat_model
+                        and fast_provider_compatible
                         and not model_override
+                        and not provider_override
                         and not autonomous_run
                         and not supervised_subagent
                     ):
@@ -1512,6 +1532,8 @@ class AgentLoop:
                     results = await asyncio.gather(*[_await_or_exec(tc) for tc in turn_tool_calls])
                 except BaseException:
                     await self._cancel_in_flight(in_flight_tool_tasks)
+                    if self.history and self.history[-1] is assistant_tc_msg:
+                        self.history.pop()
                     raise
                 tr_cb = on_tool_result or self.on_tool_result
                 iter_all_failed = bool(results)
@@ -1599,6 +1621,14 @@ class AgentLoop:
                             effective_max_iters + self.ADAPTIVE_STEP_INCREMENT,
                             adaptive_cap,
                         )
+
+            if not completed_normally and self.history and self.history[-1].role == Role.TOOL:
+                self.history.append(
+                    Message(
+                        role=Role.ASSISTANT,
+                        content=final_text or "Tour interrompu.",
+                    )
+                )
         finally:
             _CURRENT_SUBAGENT_DEPTH.reset(depth_token)
             _CURRENT_HAS_UNTRUSTED.reset(untrusted_token)
@@ -1616,6 +1646,24 @@ class AgentLoop:
                 f"Limite d'étapes atteinte ({iteration}/{effective_max_iters}) avant la fin complète de la tâche. "
                 "Demande-moi de continuer sur les onglets ouverts pour reprendre sans tout refaire."
             )
+
+        # Apprentissage discret du style d'expression de l'utilisateur (hors memoire)
+        if (
+            self.subagent_depth == 0
+            and not autonomous_run
+            and not skip_memory_write
+            and not has_untrusted
+            and effective_channel != "system"
+            and self.memory_engine is not None
+        ):
+            style_profile = getattr(self.memory_engine, "style_profile", None)
+            if style_profile is not None:
+                try:
+                    should_refresh = style_profile.observe_user_message(user_input)
+                    if should_refresh and self.router is not None:
+                        asyncio.create_task(style_profile.refresh_summary_async(self.router))
+                except Exception:
+                    pass
 
         # Persistance selective : jamais d'extraction automatique sur contexte non fiable (<untrusted>)
         if (

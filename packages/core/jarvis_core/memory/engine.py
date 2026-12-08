@@ -12,6 +12,7 @@ from jarvis_shared.models import Episode, Fact, Message, Role, Sensitivity
 
 from .embeddings import EmbeddingEngine
 from .storage import MemoryStorage
+from .style_profile import StyleProfileStore
 from .wiki import MarkdownWiki
 
 # Mots vides ignores par la detection de changement de sujet (evite un faux positif
@@ -204,8 +205,20 @@ class MemoryEngine:
         self.wiki = wiki
         self.embedder = embedder or EmbeddingEngine()
         self.persona_prompt = persona_prompt or DEFAULT_PERSONA_PROMPT
+        self.style_profile = StyleProfileStore(self.storage.db)
         if self.embedder.using_fastembed:
             self.reindex_mismatched_embeddings()
+
+    def _apply_buddy_persona(self, stable_system: str) -> str:
+        """Injecte le mode pote adaptatif et retire le ton guinde si actif."""
+        buddy_block = self.style_profile.render_prompt_block()
+        if not buddy_block:
+            return stable_system
+        cleaned = stable_system.replace(
+            "Ton ton est pose, precis, poli et legerement pince-sans-rire.", ""
+        )
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+        return f"{cleaned}\n\n{buddy_block}".strip() if cleaned else buddy_block
 
     def reindex_mismatched_embeddings(self) -> tuple[int, int]:
         """Re-encode les faits et episodes dont la dimension d'embedding differe du modele actif."""
@@ -797,6 +810,8 @@ class MemoryEngine:
         if topic_changed and len(prepared) > 4:
             dropped = prepared[:-4]
             kept = prepared[-4:]
+            while len(kept) > 1 and kept[0].role == Role.TOOL:
+                dropped.append(kept.pop(0))
             recap = self._recap_dropped(dropped)
             if recap:
                 return [
@@ -820,6 +835,9 @@ class MemoryEngine:
         kept = list(reversed(kept_reversed))
 
         dropped_count = len(prepared) - len(kept)
+        while len(kept) > 1 and kept[0].role == Role.TOOL:
+            kept.pop(0)
+            dropped_count += 1
         if dropped_count > 0:
             recap = self._recap_dropped(prepared[:dropped_count])
             if recap:
@@ -845,6 +863,7 @@ class MemoryEngine:
         stable_system = "\n\n".join(
             part for part in [self.persona_prompt.strip(), rules_md] if part
         )
+        stable_system = self._apply_buddy_persona(stable_system)
         effective_channel = str(channel or (live_state or {}).get("channel") or "").strip().lower()
         if effective_channel.startswith("telegram"):
             stable_system = strip_telegram_suite_prompt_instructions(stable_system)
@@ -904,6 +923,7 @@ class MemoryEngine:
         stable_system = "\n\n".join(
             part for part in [self.persona_prompt.strip(), rules_md] if part
         )
+        stable_system = self._apply_buddy_persona(stable_system)
         effective_channel = str(channel or (live_state or {}).get("channel") or "").strip().lower()
         if effective_channel.startswith("telegram"):
             stable_system = strip_telegram_suite_prompt_instructions(stable_system)
