@@ -109,18 +109,22 @@ class TestPlanCoeurComplete(unittest.IsolatedAsyncioTestCase):
             name="openrouter",
             fail_models={"deepseek/deepseek-v4.1-flash-1017"},
         )
-        gem_prov = _FakeProvider(name="gemini", trusted=True)
+        gem_prov = _FakeProvider(
+            name="gemini",
+            trusted=True,
+            fail_models={"gemini-4-hydrogen"},
+        )
         router = LLMRouter(
             providers={"openrouter": or_prov, "gemini": gem_prov},
             daily_budget_usd=0.01,
         )
 
-        # Fallback automatique quand deepseek renvoie 429 -> bascule sur z-ai/glm-5.3
+        # Fallback automatique quand gemini-4-hydrogen echoue -> bascule sur gemini-4-argon
         delta = await router.complete(
             role="agent",
             messages=[Message(role=Role.USER, content="Bonjour")],
         )
-        self.assertEqual(delta.text, "Reponse de z-ai/glm-5.3")
+        self.assertEqual(delta.text, "Reponse de gemini-4-argon")
 
         # Changement a chaud vers Gemini 4 Hydrogen puis MiniMax M3
         route_h = router.set_role_model("agent", "4-hydrogen")
@@ -301,10 +305,11 @@ class TestPlanCoeurComplete(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(is_sensitive_app("keepassxc", "Base de mots de passe"))
         self.assertFalse(is_sensitive_app("code", "main.py - VS Code"))
 
-        # Execution complete des 22 scenarios du banc d'essai (jarvis eval)
+        # Execution complete des scenarios du banc d'essai (jarvis eval)
         harness = EvalHarness()
         results = await harness.run_all()
-        self.assertEqual(len(results), 22)
+        self.assertGreaterEqual(len(results), 23)
+        self.assertIn("earn_one_euro_dry_run", {r.scenario_id for r in results})
         failed = [r for r in results if not r.passed]
         self.assertEqual(failed, [], f"Scenarios en echec : {failed}")
 

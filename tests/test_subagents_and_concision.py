@@ -110,10 +110,21 @@ async def test_subagent_tool_execution(tmp_path: Path) -> None:
     assert spec is not None
     assert spec.name == "delegate_subagent"
 
-    # Execution directe du handler de l'outil (mode synchrone explicite wait=True)
+    # Execution a profondeur 0 : lance le sous-agent en arriere-plan sans bloquer l'agent principal
     res = await spec.handler(task="Verifier la charge du serveur", role="deep", wait=True)
     assert res["ok"] is True
-    assert "Sous-tache analysee" in res["result"]
+    assert res["status"] == "started"
+    assert res["background"] is True
+    assert res["subagent_id"]
+
+    # Execution synchrone quand le sous-agent est deja a profondeur >= 1
+    sync_registry = ToolRegistry()
+    AgentLoop(router=router, tool_registry=sync_registry, subagent_depth=1)
+    sync_spec = sync_registry.get("delegate_subagent")
+    assert sync_spec is not None
+    sync_res = await sync_spec.handler(task="Verifier la charge du serveur", role="deep", wait=True)
+    assert sync_res["ok"] is True
+    assert "Sous-tache analysee" in sync_res["result"]
 
 
 @pytest.mark.asyncio

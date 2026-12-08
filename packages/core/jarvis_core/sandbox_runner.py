@@ -7,6 +7,7 @@ import os
 import re
 import socketserver
 import subprocess
+import tempfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -17,11 +18,12 @@ _MAX_TIMEOUT_S = 120
 _DEFAULT_MAX_OUTPUT_BYTES = 65536
 
 
-def _clean_sandbox_env() -> dict[str, str]:
+def _clean_sandbox_env(mission_home: Path | None = None) -> dict[str, str]:
     """Environnement minimal strictement depourvu de secrets."""
+    fallback_home = str(mission_home) if mission_home is not None else tempfile.gettempdir()
     env: dict[str, str] = {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-        "HOME": os.environ.get("HOME", "/tmp"),
+        "HOME": os.environ.get("HOME") or fallback_home,
         "LANG": os.environ.get("LANG", "C.UTF-8"),
         "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
         "TERM": "xterm-256color",
@@ -66,7 +68,7 @@ def execute_local_in_mission_dir(
         proc = subprocess.run(
             ["/bin/sh", "-c", command],
             cwd=str(target),
-            env=_clean_sandbox_env(),
+            env=_clean_sandbox_env(target),
             capture_output=True,
             timeout=timeout,
             check=False,
@@ -166,7 +168,7 @@ def create_sandbox_server(
         if sock_file.exists():
             sock_file.unlink()
         server = UnixSandboxServer(str(sock_file), handler)
-        os.chmod(sock_file, 0o660)
+        os.chmod(sock_file, 0o600)
         return server
     return TcpSandboxServer((host, port), handler)
 

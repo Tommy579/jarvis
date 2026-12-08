@@ -11,7 +11,7 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /sandbox
 COPY packages/core/jarvis_core/sandbox_runner.py /sandbox/sandbox_runner.py
 
-RUN useradd --create-home --uid 1001 --shell /usr/sbin/nologin sandbox \
+RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin sandbox \
     && mkdir -p /data/missions /run/jarvis-sandbox \
     && chown -R sandbox:sandbox /sandbox /data/missions /run/jarvis-sandbox
 

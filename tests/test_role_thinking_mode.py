@@ -205,10 +205,10 @@ async def test_router_never_sends_openrouter_slug_to_gemini() -> None:
         "deepseek/deepseek-v4.1-flash-1017",
         provider="gemini",
     )
-    assert route.provider == "openrouter"
+    assert route.provider == "gemini"
 
     await router.complete("agent", [Message(role=Role.USER, content="Salut")])
-    assert gem_prov.calls == [("gemini-3.5-flash-lite", "auto")]
+    assert gem_prov.calls == [("gemini-4-argon", "auto")]
 
 
 def test_router_candidate_chain_uses_lightweight_fallbacks() -> None:
@@ -223,6 +223,6 @@ def test_router_candidate_chain_uses_lightweight_fallbacks() -> None:
     chain = router._candidate_chain(router.get_role_route("agent"))
     assert [(p.name, m) for p, m in chain] == [
         ("gemini", "gemini-4-hydrogen"),
-        ("openrouter", "deepseek/deepseek-v4.1-flash-1017"),
+        ("gemini", "gemini-4-argon"),
         ("gemini", "gemini-3.5-flash-lite"),
     ]

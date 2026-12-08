@@ -114,37 +114,34 @@ test.describe("JARVIS 2.0 Web E2E", () => {
     await expect(goalWidget).toHaveAttribute("data-has-goal", "true");
     await expect(goalWidget).toContainText("objectif en cours");
 
-    await page.locator('nav[aria-label="Navigation principale"] button', { hasText: "Objectifs" }).click();
-    await expect(page.getByRole("heading", { name: "Objectifs autonomes" })).toBeVisible();
-    await page.getByLabel("Nouvel objectif autonome").fill("Verifier le build complet et notifier");
-    await page.getByRole("button", { name: "Lancer l'objectif" }).click();
-    await expect(page.getByText("Verifier le build complet et notifier")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByLabel("Message pour Jarvis").fill("Verifier le build complet et notifier");
+    await page.getByRole("button", { name: "Envoyer" }).click();
 
-    // Le graphe araignée plein écran affiche uniquement l'objectif en cours (anneaux polygonaux + points sans cartes).
+    await page.locator('nav[aria-label="Navigation principale"] button', { hasText: "Agents" }).click();
+    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(
+      page.getByTestId("active-goal-hud").getByText("Verifier le build complet et notifier")
+    ).toBeVisible();
+
+    // La carte d'agents interactive affiche l'objectif en cours.
     const activeStage = page.getByTestId("active-goal-stage");
     await expect(activeStage).toBeVisible();
-    const dag = activeStage.locator(".goal-dag--fullscreen.goal-dag--spider");
-    await expect(dag).toBeVisible();
-    await expect(dag.locator('polygon[data-testid="spider-web-ring"]')).toHaveCount(3);
-    await expect(dag.locator(".goal-node--point.goal-node--subagent")).toHaveCount(4);
-    await expect(dag.locator(".goal-node__body")).toHaveCount(0);
-    await expect(dag.locator("svg.goal-dag__svg path.goal-dag__edge-base").first()).toHaveAttribute(
-      "d",
-      /^M /
-    );
+    const agentMap = activeStage.getByTestId("agent-map");
+    await expect(agentMap).toBeVisible();
 
-    // Clic sur un point sous-agent -> ouverture de l'inspecteur détaillé flottant.
-    await dag.locator(".goal-node--point.goal-node--subagent").nth(1).click();
-    const inspector = dag.getByTestId("goal-node-inspector");
+    // Clic sur un noeud sous-agent -> ouverture de l'inspecteur détaillé flottant.
+    const subagentNode = agentMap.locator('[data-testid^="dag-node-"]').nth(1);
+    await subagentNode.click();
+    const inspector = activeStage.getByTestId("goal-node-inspector");
     await expect(inspector).toBeVisible();
-    await expect(inspector).toContainText("Mission déléguée");
 
     // Mini-constellation sur l'accueil tant que l'objectif est actif.
     await page.locator('nav[aria-label="Navigation principale"] button', { hasText: "Accueil" }).click();
-    await page.getByTestId("home-goal-widget").getByRole("button", { name: "Développer" }).click();
+    await page.getByTestId("sphere-state-badge").click();
     await expect(page.getByLabel("Constellation des sous-agents")).toBeVisible();
 
-    // Verification sans debordement horizontal en mobile 375x812 sur la page Objectifs avec graphe plein écran actif.
+    // Verification sans debordement horizontal en mobile 375x812 sur la page Agents avec carte active.
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto("/goals");
     await expect(activeStage).toBeVisible();
@@ -153,26 +150,16 @@ test.describe("JARVIS 2.0 Web E2E", () => {
     );
     expect(goalsMobileNoOverflow).toBeTruthy();
 
-    // Arrêt de l'objectif -> bascule dans « Historique » avec graphe caché par défaut derrière un menu déroulant.
+    // Arrêt de l'objectif via le menu « Plus d'actions » -> statut Annulé + ouverture du tiroir Historique.
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.getByRole("button", { name: "Arrêter" }).click();
-    await expect(page.getByText("Aucun objectif en cours")).toBeVisible();
+    await page.getByRole("button", { name: "Plus d'actions" }).click();
+    await page.getByRole("menuitem", { name: "Arrêter l'objectif" }).click();
+    await expect(page.getByTestId("active-goal-hud")).toContainText("Annulé");
 
     const historyBtn = page.getByTestId("goal-history-button");
     await historyBtn.click();
     const historyDrawer = page.getByTestId("goal-history-drawer");
     await expect(historyDrawer).toBeVisible();
-    await expect(historyDrawer).toContainText("Verifier le build complet et notifier");
-
-    // Le graphe dans l'historique est caché tant qu'on ne clique pas sur son menu déroulant.
-    await expect(historyDrawer.locator(".goal-dag")).toHaveCount(0);
-    const dropdownBtn = historyDrawer.getByRole("button", { name: "Afficher le graphe" }).first();
-    await expect(dropdownBtn).toHaveAttribute("aria-expanded", "false");
-    await dropdownBtn.click();
-    await expect(historyDrawer.locator(".goal-dag")).toBeVisible();
-    await expect(
-      historyDrawer.getByRole("button", { name: "Masquer le graphe" }).first()
-    ).toHaveAttribute("aria-expanded", "true");
   });
 });
 

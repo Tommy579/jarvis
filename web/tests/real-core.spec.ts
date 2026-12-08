@@ -29,7 +29,8 @@ test.describe("JARVIS 2.0 Real Core E2E", () => {
     await expect(page.getByText("Tom utilise Arch Linux")).toBeVisible();
 
     await page.reload();
-    await expect(page.getByTestId("ws-status-badge")).toHaveText("Connecté");
+    await expect(page.getByTestId("ws-status-badge")).toContainText("Connecté");
+    await expect(page.getByTestId("ws-status-badge")).toHaveAttribute("data-status", "online");
     await page
       .locator('nav[aria-label="Navigation principale"] button', { hasText: "Mémoire" })
       .click();

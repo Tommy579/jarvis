@@ -396,7 +396,7 @@ def test_fastapi_endpoints_auth_and_ws(tmp_path: Path, monkeypatch) -> None:
     )
     assert client.post(f"/api/alerts/{alert.id}/ack").json()["status"] == "acked"
     assert client.get("/api/sensors/blacklist").status_code == 200
-    assert len(client.get("/api/integrations").json()) == 13
+    assert len(client.get("/api/integrations").json()) == 14
 
     with client.websocket_connect("/ws") as ws:
         init = ws.receive_json()
@@ -508,8 +508,16 @@ def test_integrations_oauth_urls_and_callback(tmp_path: Path, monkeypatch) -> No
         async def __aexit__(self, exc_type, exc, tb) -> None:
             _ = (exc_type, exc, tb)
 
-        async def post(self, url: str, data: dict[str, str]):
+        async def post(
+            self,
+            url: str,
+            data: dict[str, str] | None = None,
+            headers: dict[str, str] | None = None,
+            **kwargs,
+        ):
+            _ = (headers, kwargs)
             assert url == "https://oauth2.googleapis.com/token"
+            assert data is not None
             assert data["code"] == "auth-code-123"
             assert data["client_id"] == "g-client-id"
             assert data["client_secret"] == "g-client-secret"
@@ -605,8 +613,16 @@ def test_outlook_oauth_and_apple_calendar_ics(tmp_path: Path, monkeypatch) -> No
         async def __aexit__(self, exc_type, exc, tb) -> None:
             _ = (exc_type, exc, tb)
 
-        async def post(self, url: str, data: dict[str, str]):
+        async def post(
+            self,
+            url: str,
+            data: dict[str, str] | None = None,
+            headers: dict[str, str] | None = None,
+            **kwargs,
+        ):
+            _ = (headers, kwargs)
             assert url == "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+            assert data is not None
             assert data["code"] == "ms-code-456"
             return _FakeMsTokenResponse()
 
@@ -856,8 +872,16 @@ def test_oauth_auto_refresh_on_401(tmp_path: Path, monkeypatch) -> None:
                 return _FakeResp(401, {})
             return _FakeResp(200, {"messages": [{"id": "m-1"}]})
 
-        async def post(self, url: str, data: dict):
+        async def post(
+            self,
+            url: str,
+            data: dict | None = None,
+            headers: dict[str, str] | None = None,
+            **kwargs,
+        ):
+            _ = (headers, kwargs)
             assert url == "https://oauth2.googleapis.com/token"
+            assert data is not None
             assert data["refresh_token"] == "1//refresh-tok"
             return _FakeResp(200, {"access_token": "fresh-tok"})
 

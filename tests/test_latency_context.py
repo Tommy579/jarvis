@@ -78,14 +78,17 @@ def test_trim_history_compacts_old_tool_outputs_instead_of_dropping_them() -> No
     with tempfile.TemporaryDirectory() as tmp:
         engine = _engine(tmp)
         history = [
+            Message(role=Role.USER, content="Inspecte la page web"),
             _tool_message("browser_snapshot", "y" * 5000),
             Message(role=Role.ASSISTANT, content="page analysee"),
             _tool_message("browser_snapshot", "dernier snapshot"),
         ]
         trimmed = engine._trim_history(history, topic_changed=False)
-        first_tool = [m for m in trimmed if m.role == Role.TOOL][0]
-        assert len(first_tool.tool_results[0].output) <= engine.TOOL_RESULT_MAX_CHARS + 32
-        assert "tronque" in first_tool.tool_results[0].output
+        tool_msgs = [m for m in trimmed if m.role == Role.TOOL]
+        assert len(tool_msgs) == 2
+        assert len(tool_msgs[0].tool_results[0].output) <= engine.TOOL_RESULT_MAX_CHARS + 32
+        assert "tronque" in tool_msgs[0].tool_results[0].output
+        assert tool_msgs[1].tool_results[0].output == "dernier snapshot"
 
 
 def test_trim_history_on_topic_change_keeps_only_recent_messages() -> None:
