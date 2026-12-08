@@ -16,6 +16,7 @@ from jarvis_shared.rest_models import AutonomyPolicyConfig, AutonomyPolicyUpdate
 from ..security import is_forbidden_ip_address, validate_http_target_host
 
 __all__ = [
+    "ACTIVE_GOAL_ID",
     "ACTIVE_GOAL_SCOPE",
     "AUTONOMY_SETTING_KEY",
     "AutonomyPolicy",
@@ -31,16 +32,21 @@ __all__ = [
 ACTIVE_GOAL_SCOPE: ContextVar[GoalAutonomyScope | None] = ContextVar(
     "jarvis_active_goal_scope", default=None
 )
+ACTIVE_GOAL_ID: ContextVar[str | None] = ContextVar("jarvis_active_goal_id", default=None)
 
 
 @contextmanager
-def scoped_goal_autonomy(scope: GoalAutonomyScope | None) -> Iterator[None]:
+def scoped_goal_autonomy(
+    scope: GoalAutonomyScope | None, *, goal_id: str | None = None
+) -> Iterator[None]:
     """Active temporairement une portee d'autonomie scopee pour l'objectif courant."""
-    token = ACTIVE_GOAL_SCOPE.set(scope)
+    scope_token = ACTIVE_GOAL_SCOPE.set(scope)
+    id_token = ACTIVE_GOAL_ID.set(goal_id)
     try:
         yield
     finally:
-        ACTIVE_GOAL_SCOPE.reset(token)
+        ACTIVE_GOAL_ID.reset(id_token)
+        ACTIVE_GOAL_SCOPE.reset(scope_token)
 
 
 def check_and_record_spend(
@@ -76,6 +82,7 @@ NEVER_AUTO_APPROVE_TOOLS: frozenset[str] = frozenset(
         "run_command",
         "write_file",
         "browser_upload_file",
+        "spend_money",
         "heartbeat_retry_notifications",
         "heartbeat_set_monitor_paused",
         "heartbeat_restart_service",

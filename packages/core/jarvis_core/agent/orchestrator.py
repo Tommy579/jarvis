@@ -1288,7 +1288,7 @@ class GoalOrchestrator:
         self._emit_goal()
 
         try:
-          with scoped_goal_autonomy(self.goal.autonomy_scope):
+          with scoped_goal_autonomy(self.goal.autonomy_scope, goal_id=self.goal.id):
             while (
                 self.max_orchestrator_steps is None
                 or self.max_orchestrator_steps <= 0
@@ -1973,6 +1973,17 @@ class GoalManager:
             record.finished_at = utc_now_iso()
             self._persist_goal(record)
         return record
+
+    def persist_goal_scope(
+        self, goal_id: str | None, scope: GoalAutonomyScope
+    ) -> None:
+        if not goal_id:
+            return
+        record = self.get_goal(goal_id)
+        if not record:
+            return
+        record.autonomy_scope = scope
+        self._persist_goal(record)
 
     def emergency_stop_all(self) -> list[str]:
         stopped: list[str] = []

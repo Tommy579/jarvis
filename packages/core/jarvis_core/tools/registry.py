@@ -211,6 +211,7 @@ TOOL_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "run_cli_subagent",
             "vault_list_keys",
             "check_revenue_balance",
+            "spend_money",
         ),
         (
             "objectif",

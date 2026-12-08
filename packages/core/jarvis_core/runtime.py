@@ -34,6 +34,7 @@ from jarvis_core.channels.telegram import (
     strip_telegram_continuation_markers,
 )
 from jarvis_core.integrations.revenue_oracle import RevenueOracle, RevenueOracleToolkit
+from jarvis_core.integrations.spending import LedgerOnlyProvider, SpendingToolkit
 from jarvis_core.llm.base import LLMProvider
 from jarvis_core.llm.catalog import ModelSelectionCatalog
 from jarvis_core.llm.freellm import FreeLLMProvider
@@ -568,6 +569,13 @@ def build_runtime(
         revenue_oracle=revenue_oracle,
     )
     GoalToolkit(goal_manager).register_all(registry)
+    spending_provider = LedgerOnlyProvider(database=db)
+    for spec in SpendingToolkit(
+        spending_provider,
+        autonomy_policy=autonomy_policy,
+        on_spend_recorded=goal_manager.persist_goal_scope,
+    ).tool_specs():
+        registry.register(spec)
     heartbeat_orchestrator = HeartbeatOrchestrator(goal_manager=goal_manager)
     HeartbeatToolkit(orchestrator=heartbeat_orchestrator).register_all(registry)
 

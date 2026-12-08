@@ -1,6 +1,7 @@
 """Registre d'outils, matrice de permissions 0..3 et defense anti-injection."""
 
 from .approvals import ApprovalManager
+from ..integrations.spending import SpendingToolkit
 from .integrations import IntegrationToolkit
 from .registry import (
     ToolRegistry,
@@ -12,6 +13,7 @@ from .registry import (
 __all__ = [
     "ApprovalManager",
     "IntegrationToolkit",
+    "SpendingToolkit",
     "ToolRegistry",
     "ToolSpec",
     "contains_untrusted_tags",
