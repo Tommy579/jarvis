@@ -43,6 +43,11 @@ const EVENT_ICON: Record<GoalEventRecord["kind"], IconName> = {
   verify: "shield",
   pause: "pause",
   resume: "play",
+  sleep: "pause",
+  wake: "play",
+  pivot: "workflow",
+  revenue_check: "shield",
+  secret_request: "alert",
   complete: "check",
   error: "x",
 };

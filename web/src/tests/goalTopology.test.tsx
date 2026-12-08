@@ -43,6 +43,13 @@ function buildSampleGoal(overrides: Partial<GoalRecord> = {}): GoalRecord {
     current_phase: "Exécution parallèle — Vague 1/2",
     final_summary: "",
     pause_reason: null,
+    wake_at: null,
+    sleep_reason: null,
+    pivot_count: 0,
+    autonomy_scope: null,
+    revenue_oracle: null,
+    mission_config: null,
+    pending_secret_request: null,
     notify_on_finish: true,
     subtasks: [
       {

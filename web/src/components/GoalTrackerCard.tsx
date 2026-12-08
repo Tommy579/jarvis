@@ -23,10 +23,12 @@ const STATUS_META: Record<GoalRecord["status"], { label: string; cls: string }> 
   verifying: { label: "Audit HOCS", cls: "badge badge--warn" },
   waiting_user: { label: "Attente réponse", cls: "badge badge--warn" },
   waiting_approval: { label: "Approbation requise", cls: "badge badge--warn" },
+  sleeping: { label: "En veille", cls: "badge badge--info" },
   paused: { label: "En pause", cls: "badge" },
   paused_budget: { label: "Budget atteint", cls: "badge badge--danger" },
   completed: { label: "Accompli", cls: "badge badge--ok" },
   failed: { label: "Échec", cls: "badge badge--danger" },
+  abandoned: { label: "Abandonné", cls: "badge badge--danger" },
   cancelled: { label: "Annulé", cls: "badge" },
 };
 

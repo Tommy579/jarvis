@@ -450,12 +450,17 @@ class GoalAutonomyScope(BaseModel):
     spent_eur: float = Field(default=0.0, ge=0.0)
 
 
+RevenueProviderLiteral = Literal["stripe", "polar", "manual_ledger"]
+
+
+def _default_revenue_providers() -> list[RevenueProviderLiteral]:
+    return ["manual_ledger"]
+
+
 class RevenueOracleConfig(BaseModel):
     target_eur: float = Field(default=1.0, gt=0.0)
     currency: str = "EUR"
-    providers: list[Literal["stripe", "polar", "manual_ledger"]] = Field(
-        default_factory=lambda: ["manual_ledger"]
-    )
+    providers: list[RevenueProviderLiteral] = Field(default_factory=_default_revenue_providers)
     baseline_eur: float = 0.0
     last_observed_eur: float = 0.0
     last_checked_at: str | None = None

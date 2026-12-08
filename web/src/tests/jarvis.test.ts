@@ -940,6 +940,13 @@ describe("GoalTrackerCard compteur de sous-agents actifs", () => {
           : "Sous-agent actif : Tâche 1",
       final_summary: "",
       pause_reason: null,
+      wake_at: null,
+      sleep_reason: null,
+      pivot_count: 0,
+      autonomy_scope: null,
+      revenue_oracle: null,
+      mission_config: null,
+      pending_secret_request: null,
       notify_on_finish: true,
       subtasks: Array.from({ length: runningCount }, (_, i) => ({
         id: `s${i + 1}`,

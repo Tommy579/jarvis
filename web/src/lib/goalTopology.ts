@@ -135,6 +135,11 @@ export const EVENT_KIND_LABELS: Record<GoalEventRecord["kind"], string> = {
   verify: "Audit",
   pause: "Pause",
   resume: "Reprise",
+  sleep: "Veille",
+  wake: "Réveil",
+  pivot: "Pivot",
+  revenue_check: "Oracle financier",
+  secret_request: "Secret requis",
   complete: "Succès",
   error: "Erreur",
 };
