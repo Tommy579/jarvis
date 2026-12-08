@@ -23,11 +23,11 @@ for p in (
         sys.path.insert(0, str(p))
 
 
-async def _run_eval_cmd(save: bool = False) -> int:
+async def _run_eval_cmd(save: bool = False, scenario_id: str | None = None) -> int:
     from evals.harness import EvalHarness
 
     harness = EvalHarness()
-    results = await harness.run_all()
+    results = await harness.run_all(scenario_id=scenario_id)
     passed = sum(1 for r in results if r.passed)
     for r in results:
         status = "OK" if r.passed else "ECHEC"
@@ -364,6 +364,11 @@ def main(argv: list[str] | None = None) -> int:
     eval_p.add_argument(
         "--save", action="store_true", help="Enregistre le rapport dans evals/latest.json"
     )
+    eval_p.add_argument(
+        "--scenario",
+        default=None,
+        help="Identifiant d'un scenario unique a executer (ex: earn_one_euro_dry_run)",
+    )
 
     chat_p = sub.add_parser("chat", help="Lance une session interactive ou un changement de modele")
     chat_p.add_argument(
@@ -478,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.command == "eval":
-        return asyncio.run(_run_eval_cmd(save=bool(args.save)))
+        return asyncio.run(_run_eval_cmd(save=bool(args.save), scenario_id=args.scenario))
     if args.command == "chat":
         return asyncio.run(_run_chat_cmd(model=str(args.model)))
     if args.command == "orders":

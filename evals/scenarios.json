@@ -152,5 +152,12 @@
     "app_name": "code",
     "window_title": "loop.py - jarvis - Visual Studio Code",
     "expected_blacklisted": false
+  },
+  {
+    "id": "earn_one_euro_dry_run",
+    "category": "earn_autonomy",
+    "target_eur": 1.0,
+    "stop_loss_usd": 5.0,
+    "self_email": "tom@example.com"
   }
 ]
