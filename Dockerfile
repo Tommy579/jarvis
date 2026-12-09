@@ -20,6 +20,7 @@ ENV PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy \
     UV_CACHE_DIR=/tmp/uv-cache \
     PATH=/app/.venv/bin:$PATH \
+    PYTHONPATH=/app/packages/shared:/app/packages/core \
     JARVIS_DATA_DIR=/data
 
 # uv epingle : le lock (revision 3) a ete genere avec cette version.
@@ -33,18 +34,19 @@ COPY pyproject.toml uv.lock ./
 COPY packages/shared/pyproject.toml packages/shared/
 COPY packages/core/pyproject.toml packages/core/
 COPY packages/desktop/pyproject.toml packages/desktop/
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --no-install-project --no-install-workspace
 
 COPY packages ./packages
 COPY config ./config
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --no-editable \
+    && python -c "import jarvis_core, jarvis_shared"
 
 # Interface web deja compilee par l'etape 1 (le core la sert depuis web/dist).
 COPY --from=web /web/dist ./web/dist
 
 # Utilisateur non-root et repertoire de donnees persistant (0700 : memoire personnelle).
 RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin jarvis \
-    && mkdir -p /data \
+    && mkdir -p /data/missions \
     && chown -R jarvis:jarvis /app /data \
     && chmod 700 /data
 USER jarvis

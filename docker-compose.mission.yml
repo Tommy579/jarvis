@@ -37,16 +37,22 @@ services:
       - mission-sandbox
     # Aucun env_file .env ni JARVIS_API_TOKEN en clair :
     # uniquement le condensat SHA-256 (JARVIS_API_TOKEN_HASH) et Docker secrets:.
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=1
     environment:
       JARVIS_DATA_DIR: /data
       JARVIS_SANDBOXED: "1"
       JARVIS_SANDBOX_URL: unix:///run/jarvis-sandbox/sandbox.sock
       JARVIS_API_TOKEN_HASH: ${JARVIS_API_TOKEN_HASH:?Definissez JARVIS_API_TOKEN_HASH (SHA-256 hex du token)}
       CREDENTIALS_DIRECTORY: /run/credentials/jarvis-core.service
+      JARVIS_MISSION_SELF_EMAILS: tom.cantarel@gmail.com;tomdhappy@gmail.com
+      OPENROUTER_API_KEY: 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
+      POLAR_ACCESS_TOKEN: polar_oat_yS9h7Ss6OqTYbnWvayLsMp30LNaMRxlnHLfHO2LwXni
     ports:
       - "127.0.0.1:8765:8765"
     volumes:
-      - ${JARVIS_MISSION_DATA_HOST:-${HOME}/jarvis-mission-data}:/data
+      # Volume nomme persistant (initialise depuis l'image avec le proprietaire jarvis), ecrit malgre read_only: true.
+      - jarvis_mission_data:/data
       - jarvis_missions_data:/data/missions
       - jarvis_sandbox_sock:/run/jarvis-sandbox
     networks:
@@ -68,6 +74,7 @@ services:
     pids_limit: 256
 
 volumes:
+  jarvis_mission_data:
   jarvis_missions_data:
   jarvis_sandbox_sock:
 

@@ -32,6 +32,8 @@ SENSITIVE_ENV_TOKENS: tuple[str, ...] = (
     "OPENROUTER",
 )
 
+STANDARD_IMAGE_ENV_ALLOWLIST: frozenset[str] = frozenset({"GPG_KEY"})
+
 
 @dataclass(frozen=True)
 class PreflightCheck:
@@ -284,6 +286,56 @@ def _compose_cmd(compose_file: Path, env_path: Path, *args: str) -> list[str]:
     ]
 
 
+def _resolve_service_container_id(
+    compose_path: Path,
+    env_path: Path,
+    service: str,
+    *,
+    run_fn: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> str:
+    """Resout l'identifiant Docker du conteneur associe a un service Compose."""
+    proc = run_fn(
+        _compose_cmd(compose_path, env_path, "ps", "-q", service),
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return ""
+    for line in (proc.stdout or "").splitlines():
+        cid = line.strip()
+        if cid:
+            return cid
+    return ""
+
+
+def _check_container_running(
+    compose_path: Path,
+    env_path: Path,
+    service: str,
+    *,
+    run_fn: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> tuple[bool, str]:
+    """Verifie que le conteneur Compose cible est bien a l'etat 'running'."""
+    cid = _resolve_service_container_id(compose_path, env_path, service, run_fn=run_fn)
+    if not cid:
+        return False, f"conteneur '{service}' introuvable (ps -q vide)"
+    proc = run_fn(
+        ["docker", "inspect", "-f", "{{.State.Status}}", cid],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False, (proc.stderr or proc.stdout or "echec docker inspect").strip()
+    status = (proc.stdout or "").strip()
+    if status != "running":
+        return False, f"conteneur '{service}' non actif (etat={status or 'inconnu'})"
+    return True, cid
+
+
 def _wait_for_health(
     api_url: str,
     *,
@@ -359,6 +411,23 @@ def run_preflight(
             print(f"[FAIL] compose_up: {detail}")
             return report
 
+        running_before, state_detail = _check_container_running(
+            compose_path, env_path, "jarvis-mission", run_fn=run_fn
+        )
+        if not running_before:
+            logs_proc = run_fn(
+                _compose_cmd(compose_path, env_path, "logs", "--tail=40"),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            logs_tail = (logs_proc.stdout or logs_proc.stderr or "").strip()
+            msg = f"jarvis-mission non actif ({state_detail}). Logs:\n{logs_tail}"
+            checks.append(PreflightCheck("health", "FAIL", msg))
+            print(f"[FAIL] health: {msg}")
+            return report
+
         healthy, health_detail = _wait_for_health(
             base_url, timeout_s=health_timeout_s, http_get=http_get
         )
@@ -372,6 +441,26 @@ def run_preflight(
             )
             logs_tail = (logs_proc.stdout or logs_proc.stderr or "").strip()
             msg = f"jarvis-core non healthy ({health_detail}). Logs:\n{logs_tail}"
+            checks.append(PreflightCheck("health", "FAIL", msg))
+            print(f"[FAIL] health: {msg}")
+            return report
+
+        running_after, state_detail_after = _check_container_running(
+            compose_path, env_path, "jarvis-mission", run_fn=run_fn
+        )
+        if not running_after:
+            logs_proc = run_fn(
+                _compose_cmd(compose_path, env_path, "logs", "--tail=40"),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            logs_tail = (logs_proc.stdout or logs_proc.stderr or "").strip()
+            msg = (
+                f"jarvis-mission arrete pendant le controle sante ({state_detail_after}) "
+                f"— port 8765 probablement occupe par un processus hote. Logs:\n{logs_tail}"
+            )
             checks.append(PreflightCheck("health", "FAIL", msg))
             print(f"[FAIL] health: {msg}")
             return report
@@ -474,6 +563,8 @@ def run_preflight(
                 if "=" not in line:
                     continue
                 key = line.split("=", 1)[0].strip().upper()
+                if key in STANDARD_IMAGE_ENV_ALLOWLIST:
+                    continue
                 if any(tok in key for tok in SENSITIVE_ENV_TOKENS):
                     leaked_keys.append(key)
             if not leaked_keys:
@@ -547,54 +638,66 @@ def run_preflight(
             )
 
         # 5. Persistance du volume /data/missions (pas un tmpfs)
-        inspect_proc = run_fn(
-            [
-                "docker",
-                "inspect",
-                "-f",
-                "{{json .Mounts}}",
-                "mission-sandbox",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
+        sandbox_cid = _resolve_service_container_id(
+            compose_path, env_path, "mission-sandbox", run_fn=run_fn
         )
-        if inspect_proc.returncode == 0:
-            try:
-                mounts = json.loads((inspect_proc.stdout or "[]").strip())
-                mission_mount = next(
-                    (m for m in mounts if m.get("Destination") == "/data/missions"), None
-                )
-                mtype = (mission_mount or {}).get("Type", "")
-                if mission_mount and mtype in ("volume", "bind"):
-                    checks.append(
-                        PreflightCheck(
-                            "volume_persistence",
-                            "PASS",
-                            f"/data/missions monte en type '{mtype}' ({mission_mount.get('Name') or mission_mount.get('Source')}).",
-                        )
-                    )
-                else:
-                    checks.append(
-                        PreflightCheck(
-                            "volume_persistence",
-                            "FAIL",
-                            f"Montage /data/missions non persistant (type={mtype!r}).",
-                        )
-                    )
-            except Exception as exc:
-                checks.append(
-                    PreflightCheck("volume_persistence", "FAIL", f"Inspect invalide: {exc}")
-                )
-        else:
+        if not sandbox_cid:
             checks.append(
                 PreflightCheck(
                     "volume_persistence",
                     "FAIL",
-                    (inspect_proc.stderr or inspect_proc.stdout or "echec docker inspect").strip(),
+                    "Conteneur mission-sandbox introuvable (docker compose ps -q vide).",
                 )
             )
+        else:
+            inspect_proc = run_fn(
+                [
+                    "docker",
+                    "inspect",
+                    "-f",
+                    "{{json .Mounts}}",
+                    sandbox_cid,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if inspect_proc.returncode == 0:
+                try:
+                    mounts = json.loads((inspect_proc.stdout or "[]").strip())
+                    mission_mount = next(
+                        (m for m in mounts if m.get("Destination") == "/data/missions"), None
+                    )
+                    mtype = (mission_mount or {}).get("Type", "")
+                    if mission_mount and mtype in ("volume", "bind"):
+                        checks.append(
+                            PreflightCheck(
+                                "volume_persistence",
+                                "PASS",
+                                f"/data/missions monte en type '{mtype}' ({mission_mount.get('Name') or mission_mount.get('Source')}).",
+                            )
+                        )
+                    else:
+                        checks.append(
+                            PreflightCheck(
+                                "volume_persistence",
+                                "FAIL",
+                                f"Montage /data/missions non persistant (type={mtype!r}).",
+                            )
+                        )
+                except Exception as exc:
+                    checks.append(
+                        PreflightCheck("volume_persistence", "FAIL", f"Inspect invalide: {exc}")
+                    )
+            else:
+                checks.append(
+                    PreflightCheck(
+                        "volume_persistence",
+                        "FAIL",
+                        (inspect_proc.stderr or inspect_proc.stdout or "echec docker inspect").strip(),
+                    )
+                )
 
         # 6. Oracle financier live pret
         vault_keys: set[str] = set()

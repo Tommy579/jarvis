@@ -22,6 +22,8 @@ from jarvis_shared.models import (
 
 from .base import LLMProvider, ProviderError, RateLimitError
 
+OPENROUTER_MAX_MODELS = 3  # limite imposee par l'API OpenRouter pour le champ "models"
+
 DEFAULT_KNOWN_OPENROUTER_MODELS: dict[str, ModelCapabilities] = {
     "deepseek/deepseek-v4.1-flash-1017": ModelCapabilities(
         model_id="deepseek/deepseek-v4.1-flash-1017",
@@ -185,8 +187,13 @@ class OpenRouterProvider(LLMProvider):
             },
         }
         if fallback_models:
-            all_models = [model] + [m for m in fallback_models if m != model]
-            payload["models"] = all_models
+            all_models: list[str] = []
+            for m in [model, *fallback_models]:
+                if m and m not in all_models:
+                    all_models.append(m)
+            all_models = all_models[:OPENROUTER_MAX_MODELS]
+            if len(all_models) > 1:
+                payload["models"] = all_models
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"

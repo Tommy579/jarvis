@@ -543,6 +543,7 @@ class JarvisCoreState:
             data_dir
             or Path(os.environ.get("JARVIS_DATA_DIR", str(base_root / "jarvis-data"))).expanduser()
         )
+        self.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.wiki_dir = self.data_dir / "wiki"
         self.secrets = SecretStore()
         self.db = MemoryDatabase(self.data_dir / "jarvis.db")

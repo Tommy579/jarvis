@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+import yaml
 from jarvis_core.mission_cli import (
     run_init_sandbox,
     run_launch,
@@ -86,6 +87,7 @@ def _make_preflight_mocks(
     net_isolated: bool = True,
     mount_type: str = "volume",
     vault_keys: list[dict[str, str]] | None = None,
+    core_status: str = "running",
 ) -> tuple[Any, Any]:
     def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         joined = " ".join(cmd)
@@ -99,6 +101,14 @@ def _make_preflight_mocks(
             return _cp(cmd, 0, "")
         if "down" in cmd:
             return _cp(cmd, 0, "")
+        if "ps" in cmd and "-q" in cmd:
+            if cmd[-1] == "jarvis-mission":
+                return _cp(cmd, 0, "cid_jarvis_mission\n")
+            if cmd[-1] == "mission-sandbox":
+                return _cp(cmd, 0, "cid_mission_sandbox\n")
+            return _cp(cmd, 0, "")
+        if "logs" in cmd:
+            return _cp(cmd, 0, "ModuleNotFoundError: No module named 'jarvis_core'\n")
         if "jarvis-mission" in cmd and "execute_in_sandbox" in joined:
             return _cp(
                 cmd,
@@ -113,13 +123,20 @@ def _make_preflight_mocks(
                 ),
             )
         if "mission-sandbox" in cmd and cmd[-1] == "env":
-            base_env = "PATH=/usr/local/bin:/usr/bin:/bin\nHOME=/home/sandbox\n"
+            base_env = (
+                "PATH=/usr/local/bin:/usr/bin:/bin\n"
+                "HOME=/home/sandbox\n"
+                "GPG_KEY=7169605F62C751356D054A26A821E680E5FA6305\n"
+            )
             return _cp(cmd, 0, base_env + leaked_env)
         if "mission-sandbox" in cmd and "ISOLATED" in joined:
             if net_isolated:
                 return _cp(cmd, 0, "ISOLATED\n")
             return _cp(cmd, 2, "REACHABLE:http://jarvis-core:8765/api/health\n")
         if cmd[:2] == ["docker", "inspect"]:
+            if "{{.State.Status}}" in cmd:
+                return _cp(cmd, 0, f"{core_status}\n")
+            assert cmd[-1] == "cid_mission_sandbox"
             return _cp(
                 cmd,
                 0,
@@ -287,9 +304,46 @@ def test_launch_refuses_when_oracle_not_ready_and_succeeds_when_ready(
     assert "tok_123" not in out
 
 
+def test_preflight_fails_health_when_container_not_running_despite_http_200(
+    tmp_path: Path,
+) -> None:
+    token_path = tmp_path / "tok"
+    token_path.write_text("tok_123\n", encoding="utf-8")
+    env_file = tmp_path / ".env.mission"
+    env_file.write_text(f"JARVIS_API_TOKEN_HASH={hash_api_token('tok_123')}\n", encoding="utf-8")
+    compose_file = tmp_path / "docker-compose.mission.yml"
+    compose_file.write_text("services: {}\n", encoding="utf-8")
+
+    fake_run, fake_get = _make_preflight_mocks(core_status="exited")
+    store = SecretStore(service_name="test-mission-cli-exited", credentials_dir=tmp_path / "creds")
+    report = run_preflight(
+        project_root=tmp_path,
+        compose_file=compose_file,
+        env_file=env_file,
+        token_path=token_path,
+        run_fn=fake_run,
+        http_get=fake_get,
+        secret_store=store,
+    )
+    assert report.passed is False
+    assert report.checks[0].name == "health"
+    assert report.checks[0].status == "FAIL"
+
+
 def test_mission_cli_commands_not_exposed_in_agent_toolkit() -> None:
     registry = ToolRegistry()
     StandardToolkit().register_all(registry)
     tool_names = set(registry._tools.keys())
     for forbidden in ("init_sandbox", "init-sandbox", "preflight", "mission_launch"):
         assert forbidden not in tool_names
+
+
+def test_mission_compose_uses_named_data_volume() -> None:
+    compose_path = Path(__file__).resolve().parents[1] / "docker-compose.mission.yml"
+    cfg = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+    volumes = cfg["services"]["jarvis-mission"]["volumes"]
+    assert "jarvis_mission_data:/data" in volumes
+    assert "jarvis_mission_data" in cfg["volumes"]
+    assert all(
+        "${HOME}" not in str(v) and "JARVIS_MISSION_DATA_HOST" not in str(v) for v in volumes
+    )

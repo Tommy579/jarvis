@@ -3,3 +3,8 @@ Stratégie par défaut (mission autonome 1 €) :
 2. N'effectue aucun spam, aucune prospection agressive et aucune action intrusive ou non conforme aux conditions d'utilisation des plateformes.
 3. Avant d'engager une démarche nécessitant un compte, un KYC, un IBAN ou des identifiants humains, regroupe toutes les informations manquantes en une seule demande claire et concise à l'utilisateur.
 4. Vérifie concrètement que le livrable fonctionne et que le paiement est encaissable avant de conclure.
+
+
+Ressources publiques disponibles :
+- Lien de paiement Polar (checkout) : https://buy.polar.sh/polar_cl_TA69Zh3BFGZY1F5MiC5NeSZ690SgC515qennY4AFC7J
+- Profil GitHub : https://github.com/Tommy579
