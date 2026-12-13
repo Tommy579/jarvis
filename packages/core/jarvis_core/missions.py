@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 from jarvis_shared.models import utc_now_iso
@@ -21,6 +22,14 @@ DEFAULT_EARN_AUTO_APPROVE_TOOLS: tuple[str, ...] = (
 DEFAULT_EARN_SHELL_TOOLS: tuple[str, ...] = ("write_file", "run_command")
 DEFAULT_EARN_UNBLOCK_DOMAINS: tuple[str, ...] = ("stripe.com", "polar.sh")
 LIVE_REVENUE_PROVIDERS: tuple[RevenueProviderLiteral, ...] = ("stripe", "polar")
+
+
+def resolve_projects_root() -> Path:
+    """Retourne le repertoire racine ou Jarvis cree ses projets autonomes (un sous-dossier par projet)."""
+    raw = os.environ.get("JARVIS_PROJECTS_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (Path.home() / "Documents" / "projets" / "jarvis-projects").resolve()
 
 
 class EarnPreflightError(ValueError):
