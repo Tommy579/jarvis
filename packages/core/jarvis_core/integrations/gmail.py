@@ -46,7 +46,7 @@ class GmailIntegration(GoogleOAuthIntegration):
         self.connected = bool(self.access_token)
 
     def tools(self) -> list[str]:
-        return ["mail_search", "mail_draft", "mail_send"]
+        return ["mail_search", "mail_draft", "mail_send", "wait_for_verification_code"]
 
     async def sync(self, db: MemoryDatabase) -> dict[str, Any]:
         if not self.enabled:
@@ -98,22 +98,59 @@ class GmailIntegration(GoogleOAuthIntegration):
         mime.set_content(body)
         return base64.urlsafe_b64encode(mime.as_bytes()).decode("ascii")
 
-    async def get_message(self, message_id: str) -> dict[str, Any]:
+    @staticmethod
+    def _extract_payload_bodies(payload: dict[str, Any]) -> tuple[str, str]:
+        """Extrait recursivement les corps text/plain et text/html d'un payload Gmail."""
+        plain_parts: list[str] = []
+        html_parts: list[str] = []
+
+        def _walk(part: dict[str, Any]) -> None:
+            if not isinstance(part, dict):
+                return
+            mime = str(part.get("mimeType") or "").lower()
+            body_data = (part.get("body") or {}).get("data")
+            if isinstance(body_data, str) and body_data:
+                try:
+                    padded = body_data + "=" * (-len(body_data) % 4)
+                    decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode(
+                        "utf-8", errors="replace"
+                    )
+                    if mime == "text/html":
+                        html_parts.append(decoded)
+                    elif mime.startswith("text/") or not mime:
+                        plain_parts.append(decoded)
+                except Exception:
+                    pass
+            for sub in part.get("parts") or []:
+                _walk(sub)
+
+        _walk(payload)
+        return "\n".join(plain_parts), "\n".join(html_parts)
+
+    async def get_message(
+        self, message_id: str, *, include_body: bool = False
+    ) -> dict[str, Any]:
         if not self.access_token:
             return {}
         safe_id = quote(str(message_id).strip(), safe="")
+        params: dict[str, Any] = (
+            {"format": "full"}
+            if include_body
+            else {"format": "metadata", "metadataHeaders": ["From", "Subject", "Date"]}
+        )
         resp = await self._oauth_request(
             "GET",
             f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{safe_id}",
-            params={"format": "metadata", "metadataHeaders": ["From", "Subject", "Date"]},
+            params=params,
         )
         data = resp.json()
+        payload = data.get("payload") or {}
         headers = {
             h["name"].lower(): h["value"]
-            for h in data.get("payload", {}).get("headers", [])
+            for h in payload.get("headers", [])
             if "name" in h and "value" in h
         }
-        return {
+        result: dict[str, Any] = {
             "id": data.get("id", message_id),
             "labelIds": data.get("labelIds", []),
             "from": headers.get("from", ""),
@@ -121,6 +158,12 @@ class GmailIntegration(GoogleOAuthIntegration):
             "date": headers.get("date", ""),
             "snippet": data.get("snippet", ""),
         }
+        if include_body:
+            body_text, body_html = self._extract_payload_bodies(payload)
+            result["internalDate"] = data.get("internalDate", "")
+            result["body_text"] = body_text
+            result["body_html"] = body_html
+        return result
 
     async def create_draft(self, to: str, subject: str, body: str) -> dict[str, Any]:
         if not self.access_token:

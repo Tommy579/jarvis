@@ -145,7 +145,7 @@ async def build_earn_mission(
         f"Mission : générer au moins {target_eur:.2f} € de revenu réel vérifiable (providers actifs : {providers_label}).",
         "Règles impératives :",
         "1. Crée et déploie une offre légitime (micro-SaaS, produit numérique, script ou service réel) sans jamais contourner les CGU ni faire de spam.",
-        "2. Dès qu'un mot de passe, un IBAN ou une vérification KYC est indispensable, appelle `request_secret` (ce qui met la mission en pause `waiting_user` avec `pending_secret_request`) puis utilise `{{vault:CLE}}` sans jamais manipuler de secret en clair.",
+        "2. Dès qu'un mot de passe, un IBAN ou une vérification KYC est indispensable, appelle `request_secret` (ce qui met la mission en pause `waiting_user` avec `pending_secret_request`) puis utilise `{{vault:CLE}}` sans jamais manipuler de secret en clair. Pour un code OTP / 2FA ou magic link reçu par courriel, utilise `wait_for_verification_code` avec `sender_filter`.",
         "3. Si tu attends un paiement ou une conversion, appelle `sleep_goal` pour te mettre en veille asynchrone jusqu'au réveil automatique.",
         "4. Si une approche échoue, appelle `pivot_strategy` pour enregistrer la leçon et tenter une nouvelle stratégie.",
         "5. Ne termine par `complete_goal` que lorsque l'oracle financier live (`stripe`, `polar`) confirme l'encaissement réel.",

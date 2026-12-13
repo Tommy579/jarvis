@@ -25,7 +25,7 @@ class OutlookMailIntegration(MicrosoftOAuthIntegration):
         self.connected = bool(self.access_token)
 
     def tools(self) -> list[str]:
-        return ["mail_search", "mail_draft", "mail_send"]
+        return ["mail_search", "mail_draft", "mail_send", "wait_for_verification_code"]
 
     async def sync(self, db: MemoryDatabase) -> dict[str, Any]:
         if not self.enabled:
@@ -58,20 +58,33 @@ class OutlookMailIntegration(MicrosoftOAuthIntegration):
         return {"ok": True, "fetched": len(raw), "kept": len(filtered)}
 
     async def list_messages(
-        self, max_results: int = 10, query: str | None = None
+        self,
+        max_results: int = 10,
+        query: str | None = None,
+        *,
+        include_body: bool = False,
+        since_iso: str | None = None,
     ) -> list[dict[str, Any]]:
         if not self.access_token:
             return []
         cleaned_query = (query or "").strip()
+        select_fields = (
+            "id,subject,from,bodyPreview,body,receivedDateTime"
+            if include_body
+            else "id,subject,from,bodyPreview,receivedDateTime"
+        )
         params: dict[str, Any] = {
             "$top": max_results,
-            "$select": "id,subject,from,bodyPreview,receivedDateTime",
+            "$select": select_fields,
         }
         headers: dict[str, str] = {}
         if cleaned_query and cleaned_query.lower() != "is:unread":
             escaped = cleaned_query.replace('"', '\\"')
             params["$search"] = f'"{escaped}"'
             headers["ConsistencyLevel"] = "eventual"
+        elif since_iso:
+            params["$filter"] = f"receivedDateTime ge {since_iso}"
+            params["$orderby"] = "receivedDateTime desc"
         else:
             params["$filter"] = "isRead eq false"
         resp = await self._oauth_request(

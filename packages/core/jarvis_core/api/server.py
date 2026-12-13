@@ -3748,6 +3748,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 latency_ms=round(elapsed_ms / max(len(raw_results), 1), 1),
                 score=1.0 if r.passed else 0.0,
                 notes=r.details or ("Reussi" if r.passed else "Echec"),
+                metrics=r.metrics,
             )
             for r in raw_results
         ]

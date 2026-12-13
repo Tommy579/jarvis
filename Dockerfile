@@ -46,7 +46,7 @@ COPY --from=web /web/dist ./web/dist
 
 # Utilisateur non-root et repertoire de donnees persistant (0700 : memoire personnelle).
 RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin jarvis \
-    && mkdir -p /data/missions \
+    && mkdir -p /data/missions /data/browser_profiles \
     && chown -R jarvis:jarvis /app /data \
     && chmod 700 /data
 USER jarvis

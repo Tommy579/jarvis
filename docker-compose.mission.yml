@@ -41,6 +41,7 @@ services:
       - net.ipv6.conf.all.disable_ipv6=1
     environment:
       JARVIS_DATA_DIR: /data
+      JARVIS_BROWSER_PROFILES_DIR: /data/browser_profiles
       JARVIS_SANDBOXED: "1"
       JARVIS_SANDBOX_URL: unix:///run/jarvis-sandbox/sandbox.sock
       JARVIS_API_TOKEN_HASH: ${JARVIS_API_TOKEN_HASH:?Definissez JARVIS_API_TOKEN_HASH (SHA-256 hex du token)}
@@ -54,6 +55,7 @@ services:
       # Volume nomme persistant (initialise depuis l'image avec le proprietaire jarvis), ecrit malgre read_only: true.
       - jarvis_mission_data:/data
       - jarvis_missions_data:/data/missions
+      - jarvis_browser_profiles:/data/browser_profiles
       - jarvis_sandbox_sock:/run/jarvis-sandbox
     networks:
       - core_net
@@ -76,6 +78,7 @@ services:
 volumes:
   jarvis_mission_data:
   jarvis_missions_data:
+  jarvis_browser_profiles:
   jarvis_sandbox_sock:
 
 networks:

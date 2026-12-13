@@ -91,6 +91,7 @@ TOOL_PROFILES: dict[str, set[str]] = {
         "browser_handle_dialog",
         "browser_analyze_media",
         "browser_launch",
+        "wait_for_verification_code",
         "web_search",
         "memory_search",
     },

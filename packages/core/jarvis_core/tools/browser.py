@@ -19,9 +19,14 @@ from urllib.parse import quote, urljoin, urlparse
 import httpx
 import websockets
 from jarvis_shared.models import RiskLevel
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from .autonomy import AutonomyPolicy, extract_domain, validate_http_target_host
+from .autonomy import (
+    ACTIVE_MISSION_WORKDIR,
+    AutonomyPolicy,
+    extract_domain,
+    validate_http_target_host,
+)
 from .registry import TOOL_USAGE_KEY
 from .registry import ToolSpec as RegistryToolSpec
 
@@ -97,6 +102,7 @@ UPLOAD_FORBIDDEN_DIRS: tuple[str, ...] = (
     ".mozilla",
     "jarvis-data",
     "jarvis-browser",
+    "browser_profiles",
 )
 UPLOAD_FORBIDDEN_PREFIXES: tuple[str, ...] = (
     "/proc",
@@ -500,6 +506,72 @@ class _CDPSession:
             raise
 
 
+BROWSER_PROFILE_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,40}$")
+BROWSER_PROFILES_DIR_ENV = "JARVIS_BROWSER_PROFILES_DIR"
+
+
+def validate_profile_name(profile_name: str) -> str:
+    """Valide strictement le nom de profil navigateur (anti path-traversal)."""
+    if not isinstance(profile_name, str) or not BROWSER_PROFILE_NAME_RE.fullmatch(profile_name):
+        raise ValueError(
+            "Nom de profil navigateur invalide : uniquement ^[a-zA-Z0-9_-]{1,40}$."
+        )
+    return profile_name
+
+
+def resolve_browser_profiles_root(
+    *,
+    data_dir: Path | None = None,
+    profiles_dir: Path | None = None,
+) -> Path:
+    """Resout le repertoire racine persistant des profils navigateur (hors tmpfs et workdir)."""
+    if profiles_dir is not None:
+        return Path(profiles_dir).expanduser().resolve()
+    env_dir = os.environ.get(BROWSER_PROFILES_DIR_ENV, "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    if data_dir is not None:
+        base_data = Path(data_dir).expanduser()
+    else:
+        raw_data = os.environ.get("JARVIS_DATA_DIR", "").strip()
+        base_data = (
+            Path(raw_data).expanduser()
+            if raw_data
+            else (Path.home() / ".local" / "share" / "jarvis")
+        )
+    return (base_data / "browser_profiles").resolve()
+
+
+def resolve_browser_profile_dir(
+    profile_name: str = "default",
+    *,
+    data_dir: Path | None = None,
+    profiles_dir: Path | None = None,
+    create: bool = True,
+) -> Path:
+    """Resout le dossier persistant d'un profil navigateur et interdit tout stockage dans workdir."""
+    clean_name = validate_profile_name(profile_name)
+    root = resolve_browser_profiles_root(data_dir=data_dir, profiles_dir=profiles_dir)
+    target = (root / clean_name).resolve()
+    if target.parent != root or not target.is_relative_to(root):
+        raise ValueError("Chemin de profil navigateur hors du repertoire autorise.")
+    mission_wd = ACTIVE_MISSION_WORKDIR.get()
+    if mission_wd is not None:
+        resolved_wd = mission_wd.resolve()
+        if target == resolved_wd or target.is_relative_to(resolved_wd):
+            raise ValueError(
+                "Le profil navigateur ne peut pas etre stocke dans le workdir de la mission."
+            )
+    if create:
+        target.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            try:
+                os.chmod(target, 0o700)
+            except OSError:
+                pass
+    return target
+
+
 class BrowserStatusArgs(BaseModel):
     pass
 
@@ -516,6 +588,15 @@ class BrowserLaunchArgs(BaseModel):
     )
     port: int = Field(default=9222, ge=1024, le=65535)
     headless: bool = Field(default=False, description="Lancer sans fenetre visible.")
+    profile_name: str = Field(
+        default="default",
+        description="Nom du profil navigateur persistant (^[a-zA-Z0-9_-]{1,40}$).",
+    )
+
+    @field_validator("profile_name")
+    @classmethod
+    def _check_profile_name(cls, v: str) -> str:
+        return validate_profile_name(v)
 
 
 class BrowserListTabsArgs(BaseModel):
@@ -730,6 +811,9 @@ class BrowserToolkit:
         autonomy_policy: AutonomyPolicy | None = None,
         timeout_seconds: float = 10.0,
         apps_dir: Path | None = None,
+        profile_name: str = "default",
+        profiles_dir: Path | None = None,
+        data_dir: Path | None = None,
     ) -> None:
         self.cdp_url = (
             cdp_url or os.environ.get("JARVIS_CDP_URL", "http://127.0.0.1:9222")
@@ -737,11 +821,23 @@ class BrowserToolkit:
         self.autonomy_policy = autonomy_policy
         self.timeout_seconds = timeout_seconds
         self.apps_dir: Path = apps_dir or (Path.home() / ".local" / "share" / "applications")
+        self.profile_name: str = validate_profile_name(profile_name)
+        self._profiles_dir = profiles_dir
+        self._data_dir = data_dir
         self._ref_maps: dict[str, dict[str, int]] = {}
         self._ref_gens: dict[str, int] = {}
         self._active_tab_id: str | None = None
         self._launched_proc: subprocess.Popen[bytes] | None = None
         self._tab_locks: dict[str, asyncio.Lock] = {}
+
+    def get_profile_dir(self, profile_name: str | None = None, *, create: bool = True) -> Path:
+        target_name = self.profile_name if profile_name is None else profile_name
+        return resolve_browser_profile_dir(
+            target_name,
+            data_dir=self._data_dir,
+            profiles_dir=self._profiles_dir,
+            create=create,
+        )
 
     def _tab_lock(self, tab_id: str) -> asyncio.Lock:
         lock = self._tab_locks.get(tab_id)
@@ -904,6 +1000,7 @@ class BrowserToolkit:
 
     async def browser_status(self, args: BrowserStatusArgs) -> dict[str, Any]:
         _ = args
+        profile_dir = self.get_profile_dir(create=False)
         try:
             tabs = await self._fetch_tabs()
             return {
@@ -912,12 +1009,16 @@ class BrowserToolkit:
                 "cdp_url": self.cdp_url,
                 "tabs_count": len(tabs),
                 "active_tab_id": self._active_tab_id or (tabs[0]["id"] if tabs else None),
+                "profile_name": self.profile_name,
+                "profile_dir": str(profile_dir),
             }
         except Exception as exc:
             return {
                 "ok": False,
                 "connected": False,
                 "cdp_url": self.cdp_url,
+                "profile_name": self.profile_name,
+                "profile_dir": str(profile_dir),
                 "error": str(exc),
                 "hint": "Lancez chromium --remote-debugging-port=9222 ou appelez browser_launch.",
             }
@@ -1157,9 +1258,11 @@ class BrowserToolkit:
             browser_bin = self._find_browser_binary()
             if browser_bin:
                 app_url = shortcut.app_url or target_url
-                profile_dir = Path.home() / ".local" / "share" / "jarvis-browser"
-                profile_dir.mkdir(parents=True, exist_ok=True)
-                await asyncio.to_thread(_sync_default_profile_session, profile_dir)
+                profile_dir = self.get_profile_dir(create=True)
+                if self.profile_name == "default" and not (
+                    profile_dir / "Default" / "Preferences"
+                ).exists():
+                    await asyncio.to_thread(_sync_default_profile_session, profile_dir)
                 fallback_port = port if not before_ids else (port + 1 if port < 65535 else port - 1)
                 fallback_cmd = [
                     browser_bin,
@@ -1252,9 +1355,13 @@ class BrowserToolkit:
             return {"ok": False, "error": "Aucun binaire Chromium/Chrome trouve dans PATH."}
 
         self.close()
-        profile_dir = Path.home() / ".local" / "share" / "jarvis-browser"
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        if not args.headless:
+        self.profile_name = validate_profile_name(args.profile_name)
+        profile_dir = self.get_profile_dir(self.profile_name, create=True)
+        if (
+            not args.headless
+            and self.profile_name == "default"
+            and not (profile_dir / "Default" / "Preferences").exists()
+        ):
             await asyncio.to_thread(_sync_default_profile_session, profile_dir)
         cmd = [
             browser_bin,
@@ -1289,6 +1396,8 @@ class BrowserToolkit:
                     "binary": browser_bin,
                     "cdp_url": self.cdp_url,
                     "tabs_count": len(tabs),
+                    "profile_name": self.profile_name,
+                    "profile_dir": str(profile_dir),
                 }
             except Exception:
                 continue

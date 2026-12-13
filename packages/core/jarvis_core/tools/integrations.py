@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import os
+import re
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+from email.utils import parseaddr, parsedate_to_datetime
 from typing import Any, Literal
 
 from jarvis_shared.models import RiskLevel
@@ -116,8 +121,182 @@ class TikTokPublishStatusArgs(BaseModel):
     )
 
 
+class WaitForVerificationCodeArgs(BaseModel):
+    sender_filter: str = Field(
+        ...,
+        min_length=1,
+        max_length=200,
+        description="Sous-chaine ou domaine attendu de l'expediteur (ex: stripe.com, github.com).",
+    )
+    subject_contains: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Sous-chaine optionnelle attendue dans l'objet du courriel.",
+    )
+    timeout_seconds: int = Field(
+        default=120,
+        ge=1,
+        le=300,
+        description="Delai maximal d'attente en secondes (borne a 300s).",
+    )
+    poll_interval_seconds: int = Field(
+        default=5,
+        ge=1,
+        le=60,
+        description="Intervalle de verification en secondes.",
+    )
+    since_minutes: int = Field(
+        default=5,
+        ge=1,
+        le=1440,
+        description="Fenetre temporelle des courriels recents a inspecter (en minutes).",
+    )
+
+
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_STRICT_EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_HTML_HREF_RE = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+_PLAIN_URL_RE = re.compile(r"https?://[^\s<>\"'\]\)]+")
+_STATIC_ASSET_EXT_RE = re.compile(
+    r"\.(?:png|jpe?g|gif|svg|css|ico|woff2?|ttf)(?:$|[?#])", re.IGNORECASE
+)
+_VERIFICATION_URL_KEYWORDS = (
+    "verify",
+    "confirm",
+    "activate",
+    "auth",
+    "login",
+    "signin",
+    "sign-in",
+    "magic",
+    "validate",
+)
+_CONTEXT_OTP_RE = re.compile(
+    r"(?i)(?:code|otp|pin|passcode|verification|v[eé]rification|2fa|token|security|s[eé]curit[eé]|confirmation)"
+    r"[^\n\r]{0,40}?\b([A-Z0-9]{4,8}|[0-9]{3}-[0-9]{3})\b"
+)
+_STANDALONE_DIGIT_OTP_RE = re.compile(r"\b(\d{4,8})\b")
+
+
+def _sanitize_sender_address(raw_sender: str) -> str:
+    """Extrait uniquement l'adresse courriel nettoyee (jamais le nom d'affichage libre)."""
+    _, addr = parseaddr(str(raw_sender or ""))
+    cleaned = _CTRL_CHARS_RE.sub("", addr).strip()
+    if not cleaned:
+        m = _STRICT_EMAIL_RE.search(str(raw_sender or ""))
+        cleaned = m.group(0) if m else ""
+    return cleaned[:120]
+
+
+def _parse_message_datetime(msg: dict[str, Any]) -> datetime | None:
+    """Normalise la date de reception d'un message Gmail ou Outlook en UTC."""
+    internal_ms = msg.get("internalDate")
+    if internal_ms is not None and str(internal_ms).strip().isdigit():
+        try:
+            return datetime.fromtimestamp(int(str(internal_ms).strip()) / 1000.0, tz=timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            pass
+
+    for key in ("received_at", "receivedDateTime"):
+        raw_iso = str(msg.get(key) or "").strip()
+        if raw_iso:
+            try:
+                dt = datetime.fromisoformat(raw_iso.replace("Z", "+00:00"))
+                return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+            except ValueError:
+                pass
+
+    raw_date = str(msg.get("date") or "").strip()
+    if raw_date:
+        try:
+            dt = parsedate_to_datetime(raw_date)
+            return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def extract_verification_urls(text: str, html_text: str = "") -> list[str]:
+    """Extrait de maniere deterministe les URLs de verification / magic links."""
+    candidates: list[str] = []
+    if html_text:
+        for m in _HTML_HREF_RE.finditer(html_text):
+            candidates.append(html.unescape(m.group(1)))
+    combined_plain = f"{text or ''}\n{html.unescape(html_text or '')}"
+    for m in _PLAIN_URL_RE.finditer(combined_plain):
+        candidates.append(m.group(0))
+
+    seen: set[str] = set()
+    urls: list[str] = []
+    for raw in candidates:
+        cleaned = raw.strip().rstrip(".,;)>'\"")
+        if not cleaned or _CTRL_CHARS_RE.search(cleaned) or any(ch.isspace() for ch in cleaned):
+            continue
+        low = cleaned.lower()
+        if not low.startswith(("http://", "https://")):
+            continue
+        if _STATIC_ASSET_EXT_RE.search(low) or "unsubscribe" in low:
+            continue
+        if not any(kw in low for kw in _VERIFICATION_URL_KEYWORDS):
+            continue
+        if cleaned not in seen:
+            seen.add(cleaned)
+            urls.append(cleaned)
+    return urls
+
+
+def extract_verification_codes(text: str, html_text: str = "") -> list[str]:
+    """Extrait de maniere deterministe les codes OTP en ignorant prix, dates et annees."""
+    stripped_html = html.unescape(_HTML_TAG_RE.sub(" ", html_text or ""))
+    combined = f"{text or ''}\n{stripped_html}"
+    # Supprime URLs, adresses mail, couleurs hex, prix/devises, dates, heures, decimaux, CSS, tels.
+    scrubbed = re.sub(r"https?://\S+", " ", combined)
+    scrubbed = re.sub(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", " ", scrubbed)
+    scrubbed = re.sub(r"#[0-9a-fA-F]{3,8}\b", " ", scrubbed)
+    scrubbed = re.sub(r"(?:€|\$|£|\bEUR\b|\bUSD\b|\bGBP\b)\s*\d+(?:[.,]\d+)?", " ", scrubbed, flags=re.IGNORECASE)
+    scrubbed = re.sub(r"\d+(?:[.,]\d+)?\s*(?:€|\$|£|\bEUR\b|\bUSD\b|\bGBP\b)", " ", scrubbed, flags=re.IGNORECASE)
+    scrubbed = re.sub(r"\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b", " ", scrubbed)
+    scrubbed = re.sub(r"\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b", " ", scrubbed)
+    scrubbed = re.sub(r"\b\d{1,2}:\d{2}(?::\d{2})?\b", " ", scrubbed)
+    scrubbed = re.sub(r"\b\d+[.,]\d+\b", " ", scrubbed)
+    scrubbed = re.sub(r"\b\d+(?:px|em|rem|pt|vh|vw|%)\b", " ", scrubbed, flags=re.IGNORECASE)
+    scrubbed = re.sub(r"\+\d[\d\s-]{6,}", " ", scrubbed)
+
+    codes: list[str] = []
+    seen: set[str] = set()
+
+    def _add(cand: str) -> None:
+        normalized = cand.strip()
+        if not normalized or not any(ch.isdigit() for ch in normalized):
+            return
+        if normalized.isdigit() and len(normalized) == 4 and 1900 <= int(normalized) <= 2099:
+            return
+        if normalized not in seen:
+            seen.add(normalized)
+            codes.append(normalized)
+
+    for m in _CONTEXT_OTP_RE.finditer(scrubbed):
+        _add(m.group(1))
+    for m in _STANDALONE_DIGIT_OTP_RE.finditer(scrubbed):
+        _add(m.group(1))
+
+    # Place les codes 6 chiffres en tete s'il y en a plusieurs.
+    codes.sort(key=lambda c: (0 if (c.isdigit() and len(c) == 6) else 1))
+    return codes
+
+
 class IntegrationToolkit:
     """Expose les outils Mail et Agenda connectes dans ToolRegistry."""
+
+    def __init__(
+        self,
+        *,
+        sleep_fn: Callable[[float], Any] | None = None,
+        now_fn: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._sleep_fn = sleep_fn or asyncio.sleep
+        self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
 
     @staticmethod
     def _google_token() -> str:
@@ -171,6 +350,115 @@ class IntegrationToolkit:
             return {"ok": True, "provider": prov, "messages": list(detailed)}
         raw = await connector.list_messages(max_results=args.max_results, query=args.query)
         return {"ok": True, "provider": prov, "messages": raw}
+
+    async def wait_for_verification_code(
+        self, args: WaitForVerificationCodeArgs
+    ) -> dict[str, Any]:
+        """Attend un courriel OTP/magic-link recent et renvoie uniquement un JSON strict."""
+        prov, connector = self._pick_mail_connector("auto")
+        if connector is None or prov is None:
+            return {"ok": False, "error": "no_mail_provider_configured"}
+
+        provider_label = "gmail" if prov == "google" else "outlook"
+        timeout_s = max(1, min(int(args.timeout_seconds), 300))
+        poll_s = max(1, int(args.poll_interval_seconds))
+        sender_needle = args.sender_filter.strip().lower()
+        subject_needle = (args.subject_contains or "").strip().lower()
+
+        started_at = self._now_fn()
+        cutoff = started_at - timedelta(minutes=int(args.since_minutes))
+        elapsed = 0.0
+
+        while True:
+            candidates: list[tuple[datetime, str, list[str], list[str]]] = []
+            if isinstance(connector, GmailIntegration):
+                query = f"from:{args.sender_filter.strip()} after:{int(cutoff.timestamp())}"
+                raw_list = await connector.list_messages(query=query, max_results=10)
+                for item in raw_list[:10]:
+                    msg_id = str(item.get("id") or "")
+                    if not msg_id:
+                        continue
+                    try:
+                        msg = await connector.get_message(msg_id, include_body=True)
+                    except TypeError:
+                        msg = await connector.get_message(msg_id)
+                    raw_sender = str(msg.get("from", ""))
+                    raw_subject = str(msg.get("subject", ""))
+                    msg_dt = _parse_message_datetime(msg)
+                    if sender_needle not in raw_sender.lower():
+                        continue
+                    if subject_needle and subject_needle not in raw_subject.lower():
+                        continue
+                    if msg_dt is None or msg_dt < cutoff:
+                        continue
+                    plain = "\n".join(
+                        p
+                        for p in (
+                            raw_subject,
+                            str(msg.get("snippet", "")),
+                            str(msg.get("body_text", "")),
+                        )
+                        if p
+                    )
+                    html_body = str(msg.get("body_html", ""))
+                    codes = extract_verification_codes(plain, html_body)
+                    urls = extract_verification_urls(plain, html_body)
+                    if codes or urls:
+                        candidates.append((msg_dt, raw_sender, codes, urls))
+            else:
+                since_iso = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+                try:
+                    raw_list = await connector.list_messages(
+                        max_results=10, include_body=True, since_iso=since_iso
+                    )
+                except TypeError:
+                    raw_list = await connector.list_messages(max_results=10)
+                for msg in raw_list[:10]:
+                    raw_sender = str(
+                        (msg.get("from") or {}).get("emailAddress", {}).get("address", "")
+                        or msg.get("from", "")
+                    )
+                    raw_subject = str(msg.get("subject", ""))
+                    msg_dt = _parse_message_datetime(msg)
+                    if sender_needle not in raw_sender.lower():
+                        continue
+                    if subject_needle and subject_needle not in raw_subject.lower():
+                        continue
+                    if msg_dt is None or msg_dt < cutoff:
+                        continue
+                    body_obj = msg.get("body") or {}
+                    body_content = str(body_obj.get("content", "") or "")
+                    body_type = str(body_obj.get("contentType", "") or "").lower()
+                    html_body = body_content if body_type == "html" else ""
+                    plain_body = "" if body_type == "html" else body_content
+                    plain = "\n".join(
+                        p
+                        for p in (raw_subject, str(msg.get("bodyPreview", "")), plain_body)
+                        if p
+                    )
+                    codes = extract_verification_codes(plain, html_body)
+                    urls = extract_verification_urls(plain, html_body)
+                    if codes or urls:
+                        candidates.append((msg_dt, raw_sender, codes, urls))
+
+            if candidates:
+                candidates.sort(key=lambda c: c[0], reverse=True)
+                best_dt, best_sender, best_codes, best_urls = candidates[0]
+                return {
+                    "ok": True,
+                    "provider": provider_label,
+                    "sender": _sanitize_sender_address(best_sender),
+                    "received_at": best_dt.isoformat(),
+                    "codes": best_codes,
+                    "verification_urls": best_urls,
+                }
+
+            remaining = timeout_s - elapsed
+            if remaining <= 0:
+                return {"ok": False, "error": "timeout", "provider": provider_label}
+            step_sleep = min(float(poll_s), remaining)
+            await self._sleep_fn(step_sleep)
+            elapsed += step_sleep
 
     async def mail_draft(self, args: MailComposeArgs) -> dict[str, Any]:
         prov, connector = self._pick_mail_connector(args.provider)
@@ -337,6 +625,15 @@ class IntegrationToolkit:
                 RiskLevel.READ_ONLY,
                 True,
                 "mail",
+            ),
+            (
+                "wait_for_verification_code",
+                "Attend un courriel recent de verification (OTP / magic link) filtre par expediteur et retourne uniquement les codes et URLs extraits (sans corps brut).",
+                WaitForVerificationCodeArgs,
+                self.wait_for_verification_code,
+                RiskLevel.READ_ONLY,
+                False,
+                None,
             ),
             (
                 "mail_draft",

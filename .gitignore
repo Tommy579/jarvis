@@ -76,4 +76,5 @@ web/dist/
 jarvis-data/backups/
 **/jarvis_profile.json
 evals/latest.json
+envdiff/
 

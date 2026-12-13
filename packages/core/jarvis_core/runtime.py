@@ -495,7 +495,7 @@ def build_runtime(
             "(une seule implementation du controle navigateur a la fois)."
         )
     else:
-        browser_toolkit = BrowserToolkit(autonomy_policy=autonomy_policy)
+        browser_toolkit = BrowserToolkit(autonomy_policy=autonomy_policy, data_dir=data_dir)
         browser_toolkit.register_all(registry)
 
     alert_queue: asyncio.Queue[tuple[NotificationRecord, AttentionDecision]] = asyncio.Queue(

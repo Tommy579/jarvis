@@ -42,6 +42,12 @@ jarvis mission launch --strategy-file config/mission_earn_default.txt
 # ou : make mission-launch
 ```
 
+## Profils navigateur persistants (`jarvis_browser_profiles`)
+
+- **Chemin** : `JARVIS_BROWSER_PROFILES_DIR` (défaut : `<JARVIS_DATA_DIR>/browser_profiles`, soit `/data/browser_profiles` dans `docker-compose.mission.yml`).
+- **Persistance** : monté exclusivement sur `jarvis-mission` via le volume nommé persistant `jarvis_browser_profiles:/data/browser_profiles` (jamais dans un `tmpfs` ni dans le `workdir` `/data/missions/<goal_id>` de la mission).
+- **Isolation** : `mission-sandbox` (`sandbox_runner.py`) n'a aucun montage ni accès vers `/data/browser_profiles`. Les noms de profils sont validés par regex stricte `^[a-zA-Z0-9_-]{1,40}$` pour empêcher toute traversée de répertoire, et les outils fichiers/upload interdisent la lecture ou l'envoi depuis `browser_profiles`.
+
 ## Risques résiduels
 
 - **Réseau sortant** : `mission-sandbox` conserve l'accès réseau sortant sur `sandbox_egress` pour installer des paquets ou publier une offre ; un durcissement ultérieur peut filtrer les destinations via proxy HTTP/egress.

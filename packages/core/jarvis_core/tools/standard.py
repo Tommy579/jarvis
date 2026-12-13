@@ -122,6 +122,7 @@ _SENSITIVE_USER_DIR_NAMES = frozenset(
         "keyrings",
         "jarvis-data",
         "jarvis-browser",
+        "browser_profiles",
     }
 )
 
@@ -169,6 +170,9 @@ def _jarvis_private_roots() -> list[Path]:
     raw_data = os.environ.get("JARVIS_DATA_DIR", "").strip()
     if raw_data:
         roots.append(Path(raw_data).expanduser())
+    raw_browser_profiles = os.environ.get("JARVIS_BROWSER_PROFILES_DIR", "").strip()
+    if raw_browser_profiles:
+        roots.append(Path(raw_browser_profiles).expanduser())
     state_home = os.environ.get("XDG_STATE_HOME", "").strip() or str(
         Path.home() / ".local" / "state"
     )

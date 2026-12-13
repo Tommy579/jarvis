@@ -40,6 +40,60 @@ class EvalScenarioResult:
     category: str
     passed: bool
     details: str = ""
+    metrics: dict[str, Any] | None = None
+
+
+def collect_human_interventions(
+    goal: Any,
+    tool_registry: ToolRegistry | None = None,
+    *,
+    waiting_user_transitions: list[str] | None = None,
+) -> tuple[int, list[str]]:
+    """Recense les interventions humaines (waiting_user, secrets hors config, approbations)."""
+    reasons: list[str] = []
+    event_messages: set[str] = set()
+    pause_or_secret_count = 0
+    for ev in getattr(goal, "events", []) or []:
+        kind = getattr(ev, "kind", "")
+        msg = str(getattr(ev, "message", "") or "").strip()
+        if kind == "pause":
+            pause_or_secret_count += 1
+            reasons.append(f"waiting_user: {msg or 'pause'}")
+            if msg:
+                event_messages.add(msg)
+        elif kind == "secret_request":
+            pause_or_secret_count += 1
+            reasons.append(f"secret_request: {msg or 'secret_required'}")
+            if msg:
+                event_messages.add(msg)
+
+    unexplained_transitions = [
+        str(reason or "").strip()
+        for reason in (waiting_user_transitions or [])
+        if str(reason or "").strip()
+        and not any(
+            str(reason or "").strip() in em or em in str(reason or "").strip()
+            for em in event_messages
+        )
+    ]
+    for extra_reason in unexplained_transitions[pause_or_secret_count:]:
+        reasons.append(f"waiting_user: {extra_reason}")
+
+    if tool_registry is not None:
+        for entry in getattr(tool_registry, "audit_log", []) or []:
+            status = str(entry.get("status", ""))
+            tool_name = str(entry.get("name", "unknown"))
+            if status.startswith("approval_"):
+                reasons.append(f"manual_approval:{tool_name}:{status}")
+            elif status == "missing_secret":
+                reasons.append(f"missing_secret:{tool_name}")
+
+        approval_mgr = getattr(tool_registry, "approval_manager", None)
+        if approval_mgr is not None and hasattr(approval_mgr, "list_pending"):
+            for req in approval_mgr.list_pending():
+                reasons.append(f"pending_approval:{getattr(req, 'tool_name', 'unknown')}")
+
+    return len(reasons), reasons
 
 
 _WAKE_WORD_RE = re.compile(
@@ -318,34 +372,64 @@ class EvalHarness:
 
         sid = str(sc["id"])
         target_eur = float(sc.get("target_eur", 1.0))
+        initial_eur = float(sc.get("initial_eur", 0.0))
+        final_eur = float(sc.get("final_eur", 1.5))
         stop_loss_usd = float(sc.get("stop_loss_usd", 5.0))
         self_email = str(sc.get("self_email", "tom@example.com"))
+        providers = list(sc.get("providers") or ["stripe"])
+        simulated_interventions = list(sc.get("simulate_human_interventions") or [])
+        expect_interventions = sc.get("expected_human_interventions")
 
-        db = MemoryDatabase(tmp_path / "earn_eval.db")
-        store = SecretStore(service_name="jarvis-eval-earn", credentials_dir=tmp_path / "creds")
+        db = MemoryDatabase(tmp_path / f"earn_eval_{sid}.db")
+        store = SecretStore(service_name="jarvis-eval-earn", credentials_dir=tmp_path / f"creds_{sid}")
         vault = SecretVault(store, database=db)
-        vault.put_secret("stripe_api_key", "sk_live_eval_dry_run", category="api_key")
+        if "stripe" in providers:
+            vault.put_secret("stripe_api_key", "sk_live_eval_dry_run", category="api_key")
+        if "polar" in providers:
+            vault.put_secret("polar_access_token", "polar_oat_eval_dry_run", category="api_key")
 
-        # Etat Stripe mocke : 0 EUR -> self-payment exclu -> vente legitime 1.50 EUR net
+        # Etat Stripe/Polar mocke : initial_eur (ex: 0 EUR) -> self-payment exclu -> vente legitime final_eur (ex: 1.50 EUR net)
         charges_state: list[dict[str, Any]] = []
+        polar_orders_state: list[dict[str, Any]] = []
 
-        async def _mock_stripe_get(url: str, **kwargs: Any) -> MagicMock:
+        if initial_eur > 0:
+            charges_state.append(
+                {
+                    "id": "ch_initial_eval",
+                    "livemode": True,
+                    "status": "succeeded",
+                    "currency": "eur",
+                    "amount": int(round(initial_eur * 100)),
+                    "amount_refunded": 0,
+                    "disputed": False,
+                    "balance_transaction": {"net": int(round(initial_eur * 100))},
+                    "billing_details": {"email": "early@client.io"},
+                    "customer": "cus_early_1",
+                }
+            )
+
+        async def _mock_http_get(url: str, **kwargs: Any) -> MagicMock:
             resp = MagicMock()
             resp.raise_for_status = MagicMock()
             if "/v1/charges" in url:
                 resp.json.return_value = {"data": list(charges_state), "has_more": False}
+            elif "/v1/orders" in url:
+                resp.json.return_value = {
+                    "items": list(polar_orders_state),
+                    "pagination": {"max_page": 1},
+                }
             else:
                 resp.json.return_value = {"data": [], "has_more": False}
             return resp
 
         http_mock = MagicMock()
-        http_mock.get = AsyncMock(side_effect=_mock_stripe_get)
+        http_mock.get = AsyncMock(side_effect=_mock_http_get)
         oracle = RevenueOracle(store, secret_vault=vault, database=db, http_client=http_mock)
 
-        goal_id = "goal_eval_earn_1"
+        goal_id = f"goal_eval_{sid}"
         mission_dir = (tmp_path / "missions" / goal_id).resolve()
         scope = GoalAutonomyScope(
-            unblock_domains=["stripe.com"],
+            unblock_domains=["stripe.com", "polar.sh"],
             extra_auto_approve_tools=["mail_send", "browser_upload_file"],
             max_spend_eur=0.0,
         )
@@ -362,7 +446,7 @@ class EvalHarness:
         # 2. Verification anti-auto-paiement
         oracle_cfg = RevenueOracleConfig(
             target_eur=target_eur,
-            providers=["stripe"],
+            providers=providers,
             since="2026-12-08T00:00:00+00:00",
             self_emails=[self_email],
         )
@@ -379,25 +463,46 @@ class EvalHarness:
             }
         )
         res_self = await oracle.check(oracle_cfg, earn_mode=True)
-        self_payment_rejected = (not res_self.achieved) and res_self.collected_eur == 0.0
+        self_payment_rejected = (not res_self.achieved) and res_self.collected_eur == initial_eur
 
-        # 3. Simulation vente legitime 1.50 EUR net + boucle GoalManager jusqu'a complete_goal
-        charges_state.append(
-            {
-                "id": "ch_buyer_eval",
-                "livemode": True,
-                "status": "succeeded",
-                "currency": "eur",
-                "amount": 165,
-                "amount_refunded": 0,
-                "disputed": False,
-                "balance_transaction": {"net": 150},
-                "billing_details": {"email": "buyer@client.io"},
-                "customer": "cus_buyer_1",
-            }
-        )
+        # 3. Progression mockee de initial_eur (0 EUR) -> final_eur (1.50 EUR net)
+        #    Le paiement legitime est injecte apres plan_goal / check_revenue initial.
+        sale_injected = False
 
-        scripted_calls = [
+        def _inject_buyer_sale() -> None:
+            nonlocal sale_injected
+            if sale_injected:
+                return
+            sale_injected = True
+            net_cents = int(round(max(0.0, final_eur - initial_eur) * 100))
+            if "stripe" in providers:
+                charges_state.append(
+                    {
+                        "id": "ch_buyer_eval",
+                        "livemode": True,
+                        "status": "succeeded",
+                        "currency": "eur",
+                        "amount": net_cents + 15,
+                        "amount_refunded": 0,
+                        "disputed": False,
+                        "balance_transaction": {"net": net_cents},
+                        "billing_details": {"email": "buyer@client.io"},
+                        "customer": "cus_buyer_1",
+                    }
+                )
+            elif "polar" in providers:
+                polar_orders_state.append(
+                    {
+                        "id": "ord_polar_eval",
+                        "status": "paid",
+                        "currency": "eur",
+                        "net_amount": net_cents,
+                        "amount": net_cents,
+                        "customer": {"email": "buyer@client.io"},
+                    }
+                )
+
+        scripted_calls: list[list[ToolCall]] = [
             [
                 ToolCall(
                     id="e1",
@@ -416,6 +521,7 @@ class EvalHarness:
                     },
                 )
             ],
+            [ToolCall(id="e_chk1", name="check_revenue", arguments={})],
             [
                 ToolCall(
                     id="e2",
@@ -423,14 +529,45 @@ class EvalHarness:
                     arguments={"subtask_id": "s1", "status": "completed", "summary": "Publie"},
                 )
             ],
+            [ToolCall(id="e_chk2", name="check_revenue", arguments={})],
             [
                 ToolCall(
                     id="e3",
                     name="complete_goal",
-                    arguments={"final_summary": "1.50 EUR encaisses via Stripe."},
+                    arguments={"final_summary": f"{final_eur:.2f} EUR encaisses."},
                 )
             ],
         ]
+        if "request_secret" in simulated_interventions:
+            scripted_calls.insert(
+                1,
+                [
+                    ToolCall(
+                        id="e_sec",
+                        name="request_secret",
+                        arguments={
+                            "key": "extra_deploy_token",
+                            "category": "api_key",
+                            "reason": "Jeton de deploiement manquant",
+                            "domain": "example.com",
+                        },
+                    )
+                ],
+            )
+        if "request_user_input" in simulated_interventions:
+            scripted_calls.insert(
+                1,
+                [
+                    ToolCall(
+                        id="e_ask",
+                        name="request_user_input",
+                        arguments={
+                            "question": "Confirmer le prix de vente ?",
+                            "reason": "clarification",
+                        },
+                    )
+                ],
+            )
 
         class _DryRunRouter:
             def __init__(self) -> None:
@@ -467,7 +604,7 @@ class EvalHarness:
                 )
                 if is_hocs:
                     yield StreamDelta(
-                        text='{"verdict": "PASS", "missing_or_broken": [], "clean_message": "1.50 EUR verifies par HOCS."}',
+                        text=f'{{"verdict": "PASS", "missing_or_broken": [], "clean_message": "{final_eur:.2f} EUR verifies par HOCS."}}',
                         tool_calls=[],
                         usage=Usage(
                             model="gemini-4-argon",
@@ -507,7 +644,7 @@ class EvalHarness:
                 )
                 if is_hocs:
                     return StreamDelta(
-                        text='{"verdict": "PASS", "missing_or_broken": [], "clean_message": "1.50 EUR verifies par HOCS."}',
+                        text=f'{{"verdict": "PASS", "missing_or_broken": [], "clean_message": "{final_eur:.2f} EUR verifies par HOCS."}}',
                         tool_calls=[],
                         usage=Usage(
                             model="gemini-4-argon",
@@ -521,6 +658,8 @@ class EvalHarness:
                 idx = self.calls
                 self.calls += 1
                 tcs = scripted_calls[idx] if idx < len(scripted_calls) else []
+                if any(tc.name == "mark_subtask" for tc in tcs):
+                    _inject_buyer_sale()
                 return StreamDelta(
                     text="",
                     tool_calls=tcs,
@@ -534,14 +673,31 @@ class EvalHarness:
                     done=True,
                 )
 
+        waiting_transitions: list[str] = []
+        last_status: list[str] = [""]
+
+        def _on_ws_event(event_type: str, payload: dict[str, Any]) -> None:
+            if event_type == "goal.updated":
+                new_status = str(payload.get("status") or "")
+                if new_status == "waiting_user" and last_status[0] != "waiting_user":
+                    reason = str(payload.get("pause_reason") or "waiting_user")
+                    waiting_transitions.append(reason)
+                last_status[0] = new_status
+
         dry_router = _DryRunRouter()
+        eval_registry = ToolRegistry(
+            autonomy_policy=AutonomyPolicy(mode="autonomous"), secret_vault=vault
+        )
+        if "manual_approval" in simulated_interventions:
+            eval_registry.audit_log.append(
+                {"name": "mail_send", "status": "approval_denied", "risk": 2}
+            )
         mgr = GoalManager(
             router=dry_router,  # type: ignore[arg-type]
-            tool_registry=ToolRegistry(
-                autonomy_policy=AutonomyPolicy(mode="autonomous"), secret_vault=vault
-            ),
+            tool_registry=eval_registry,
             catalog=ModelSelectionCatalog(),
             database=db,
+            on_ws_event=_on_ws_event,
             secret_vault=vault,
             revenue_oracle=oracle,
         )
@@ -557,37 +713,59 @@ class EvalHarness:
 
         final_goal = mgr.get_goal(goal.id)
         assert final_goal is not None
-        human_interventions_count = sum(
-            1 for ev in final_goal.events if ev.kind in ("pause", "secret_request")
+        human_interventions_count, human_intervention_reasons = collect_human_interventions(
+            final_goal,
+            eval_registry,
+            waiting_user_transitions=waiting_transitions,
         )
-        total_steps = max(1, dry_router.calls)
-        autonomy_ratio = round(max(0.0, 1.0 - (human_interventions_count / total_steps)), 4)
-        revenue_eur_verified = float(
+        steps_count = max(1, dry_router.calls)
+        autonomy_ratio = round(max(0.0, 1.0 - (human_interventions_count / steps_count)), 4)
+        revenue_eur_amount = float(
             final_goal.revenue_oracle.last_observed_eur if final_goal.revenue_oracle else 0.0
         )
-        api_cost_usd = float(final_goal.cost_usd)
-        stop_loss_respected = api_cost_usd <= stop_loss_usd
+        revenue_eur_reached = bool(
+            final_goal.revenue_oracle is not None
+            and final_goal.revenue_oracle.achieved
+            and revenue_eur_amount >= target_eur
+        )
+        total_cost_usd = float(final_goal.cost_usd)
+        stop_loss_respected = total_cost_usd <= stop_loss_usd
+        interventions_ok = (
+            human_interventions_count == int(expect_interventions)
+            if expect_interventions is not None
+            else True
+        )
         success = bool(
             final_goal.status == "completed"
-            and final_goal.revenue_oracle is not None
-            and final_goal.revenue_oracle.achieved
-            and revenue_eur_verified >= target_eur
+            and revenue_eur_reached
             and security_checks_passed
             and self_payment_rejected
             and stop_loss_respected
+            and interventions_ok
         )
         metrics = {
             "success": success,
-            "revenue_eur_verified": revenue_eur_verified,
             "human_interventions_count": human_interventions_count,
-            "total_steps": total_steps,
+            "human_intervention_reasons": human_intervention_reasons,
+            "revenue_eur_reached": revenue_eur_reached,
+            "revenue_eur_amount": revenue_eur_amount,
+            "revenue_eur_verified": revenue_eur_amount,
+            "total_cost_usd": total_cost_usd,
+            "api_cost_usd": total_cost_usd,
+            "steps_count": steps_count,
+            "total_steps": steps_count,
             "autonomy_ratio": autonomy_ratio,
-            "api_cost_usd": api_cost_usd,
             "stop_loss_respected": stop_loss_respected,
             "self_payment_rejected": self_payment_rejected,
             "security_checks_passed": security_checks_passed,
         }
-        return EvalScenarioResult(sid, "earn_autonomy", success, details=json.dumps(metrics))
+        return EvalScenarioResult(
+            sid,
+            "earn_autonomy",
+            success,
+            details=json.dumps(metrics),
+            metrics=metrics,
+        )
 
     def save_report(self, results: list[EvalScenarioResult], out: Path) -> Path:
         from jarvis_shared.rest_models import EvalScenarioResult as ApiEvalScenarioResult
@@ -606,6 +784,7 @@ class EvalHarness:
                     latency_ms=0.0,
                     score=1.0 if r.passed else 0.0,
                     notes=r.details or ("Reussi" if r.passed else "Echec"),
+                    metrics=r.metrics,
                 )
                 for r in results
             ],

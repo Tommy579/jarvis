@@ -178,6 +178,7 @@ class EvalScenarioResult(BaseModel):
     latency_ms: float
     score: float
     notes: str = ""
+    metrics: dict[str, Any] | None = None
 
 
 class EvalSuiteResult(BaseModel):

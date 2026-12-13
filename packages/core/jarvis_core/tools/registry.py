@@ -172,7 +172,7 @@ TOOL_CORE_SET: frozenset[str] = frozenset(
 # Familles : prefixe(s) de noms d'outils + mots-cles declencheurs (francais et anglais).
 TOOL_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "browser": (
-        ("browser_",),
+        ("browser_", "wait_for_verification_code"),
         (
             "navigateur",
             "browser",
@@ -187,8 +187,20 @@ TOOL_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ),
     ),
     "mail": (
-        ("mail_",),
-        ("mail", "e-mail", "email", "courriel", "boite de reception", "inbox"),
+        ("mail_", "wait_for_verification_code"),
+        (
+            "mail",
+            "e-mail",
+            "email",
+            "courriel",
+            "boite de reception",
+            "inbox",
+            "otp",
+            "2fa",
+            "verification",
+            "vérification",
+            "magic link",
+        ),
     ),
     "calendar": (
         ("calendar_",),
@@ -212,6 +224,7 @@ TOOL_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "vault_list_keys",
             "check_revenue_balance",
             "spend_money",
+            "wait_for_verification_code",
         ),
         (
             "objectif",
