@@ -119,7 +119,7 @@ const ROUTES: RouteMeta[] = [
     label: "Mémoire",
     icon: "memory",
     title: "JARVIS 2.0 | Mémoire",
-    description: "Faits, wiki personnel, proches et questionnaire de profil.",
+    description: "Cerveau 3D des fiches mémoire, faits, wiki personnel, proches et questionnaire de profil.",
   },
   {
     path: "/usage",

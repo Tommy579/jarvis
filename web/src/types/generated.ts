@@ -463,6 +463,7 @@ export interface EvalScenarioResult {
   latency_ms: number;
   score: number;
   notes: string;
+  metrics: Record<string, unknown> | null;
 }
 
 export interface EvalSuiteResult {
@@ -879,6 +880,53 @@ export interface BackupConfig {
   keep: number;
   last_backup_at: string | null;
   backups: BackupRecord[];
+}
+
+export interface MemoryGraphNode {
+  id: string;
+  name: string;
+  type: string;
+  importance: number;
+  mention_count: number;
+  fact_count: number;
+}
+
+export interface MemoryGraphEdge {
+  source: string;
+  target: string;
+  relation: string;
+  weight: number;
+}
+
+export interface MemoryCardFact {
+  id: string;
+  text: string;
+  category: string;
+  updated_at: string;
+}
+
+export interface MemoryCardLink {
+  relation: string;
+  direction: "out" | "in";
+  entity_id: string;
+  name: string;
+  type: string;
+}
+
+export interface MemoryEntityCard {
+  id: string;
+  name: string;
+  type: string;
+  aliases: string[];
+  summary: string;
+  facts: MemoryCardFact[];
+  links: MemoryCardLink[];
+}
+
+export interface MemoryGraph {
+  nodes: MemoryGraphNode[];
+  edges: MemoryGraphEdge[];
+  generated_at: string;
 }
 
 export type ClientWsEvent = UserTextEvent | UserAudioEvent | ActionApproveEvent | AlertAckEvent | SettingsModelEvent | SensorsToggleEvent | UserInterruptEvent;

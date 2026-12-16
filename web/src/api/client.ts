@@ -20,7 +20,9 @@ import type {
   GoalSteerRequest,
   IntegrationInfo,
   MCPServerStatus,
+  MemoryEntityCard,
   MemoryExport,
+  MemoryGraph,
   OnboardingStatus,
   PersonRecord,
   RoleModelConfig,
@@ -444,6 +446,9 @@ export const apiClient = {
   deletePerson: (id: string) =>
     requestJson<{ deleted: boolean; id: string }>(`/api/people/${id}`, { method: "DELETE" }),
   exportMemory: () => requestJson<MemoryExport>("/api/memory/export"),
+  getMemoryGraph: () => requestJson<MemoryGraph>("/api/memory/graph"),
+  getMemoryEntity: (id: string) =>
+    requestJson<MemoryEntityCard>(`/api/memory/entities/${encodeURIComponent(id)}`),
   getOnboardingStatus: () => requestJson<OnboardingStatus>("/api/onboarding/status"),
   answerOnboarding: (moduleId: string, answers: Record<string, string>) =>
     requestJson<OnboardingStatus>(`/api/onboarding/${moduleId}/answer`, {

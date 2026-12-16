@@ -469,7 +469,8 @@ def build_runtime(
         audit_recorder=_record_db_audit,
         secret_vault=secret_vault,
     )
-    StandardToolkit(database=db, autonomy_policy=autonomy_policy).register_all(registry)
+    standard_toolkit = StandardToolkit(database=db, autonomy_policy=autonomy_policy)
+    standard_toolkit.register_all(registry)
     NotificationToolkit(database=db, policy_store=policy_store).register_all(registry)
     IntegrationToolkit().register_all(registry)
     DesktopA11yToolkit().register_all(registry)
@@ -547,6 +548,7 @@ def build_runtime(
         wiki=wiki,
         persona_prompt=persona_prompt,
     )
+    standard_toolkit.memory_engine = memory_engine
     task_manager = AutonomousTaskManager(
         router=router,
         tool_registry=registry,

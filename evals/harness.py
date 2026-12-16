@@ -281,6 +281,20 @@ class EvalHarness:
                         EvalScenarioResult(sid, cat, ok, details=f"{old.object} -> {new.object}")
                     )
 
+                elif cat == "memory_recall":
+                    # Plusieurs extractions successives, puis ce que Jarvis aura sous les yeux.
+                    for payload in sc["payloads"]:
+                        mem.apply_extraction_payload(payload)
+                    block = mem.build_memory_block(sc["query"])[0]
+                    missing = [t for t in sc.get("expected_in_context", []) if t not in block]
+                    leaked = [t for t in sc.get("forbidden_in_context", []) if t in block]
+                    ok = not missing and not leaked
+                    results.append(
+                        EvalScenarioResult(
+                            sid, cat, ok, details=f"manquants={missing} en_trop={leaked}"
+                        )
+                    )
+
                 elif cat == "memory_privacy":
                     mem.save_fact(
                         "Tom",

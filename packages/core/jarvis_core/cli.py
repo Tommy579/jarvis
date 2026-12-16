@@ -209,6 +209,31 @@ def _data_dir() -> Path:
     return Path(os.environ.get("JARVIS_DATA_DIR", str(ROOT_DIR / "jarvis-data"))).expanduser()
 
 
+async def _run_memory_migrate_cmd(args: argparse.Namespace) -> int:
+    from jarvis_core.backup import backup_dir_for
+    from jarvis_core.memory.migrate import migrate_memory
+    from jarvis_core.runtime import build_runtime
+
+    data_dir = _data_dir()
+    runtime = build_runtime(
+        data_dir=data_dir,
+        config_dir=resolve_config_dir(ROOT_DIR),
+        allow_offline=bool(args.no_llm),
+    )
+    stats = await migrate_memory(
+        runtime.memory_engine,
+        None if args.no_llm else runtime.router,
+        backup_dir_for(data_dir),
+        use_llm=not bool(args.no_llm),
+    )
+    print(
+        f"Migration terminee : {stats['facts_attached']} faits rattaches, "
+        f"{stats['entities']} entites, {stats['links']} liens, "
+        f"{stats['pages_archived']} pages archivees."
+    )
+    return 0
+
+
 def _run_backup_cmd(args: argparse.Namespace) -> int:
     from jarvis_core.backup import (
         BackupError,
@@ -414,6 +439,18 @@ def main(argv: list[str] | None = None) -> int:
     test_p.add_argument("--channel", default="telegram", help="Canal à tester (telegram)")
     test_p.add_argument("--message", default="Test de notification Jarvis", help="Message du test")
 
+    # Memoire
+    memory_p = sub.add_parser("memory", help="Outils de gestion de la memoire")
+    memory_sub = memory_p.add_subparsers(dest="memory_action", required=True)
+    mem_migrate_p = memory_sub.add_parser(
+        "migrate", help="Migre les faits et pages wiki vers le cerveau d'entites"
+    )
+    mem_migrate_p.add_argument(
+        "--no-llm",
+        action="store_true",
+        help="Saute la classification et le jardinier LLM",
+    )
+
     # Backups
     backup_p = sub.add_parser("backup", help="Sauvegarde et restaure la base memoire")
     backup_sub = backup_p.add_subparsers(dest="action", required=True)
@@ -560,6 +597,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_policy_cmd(args)
     if args.command == "notify" and args.action == "test":
         return asyncio.run(_run_notify_test_cmd(args))
+    if args.command == "memory" and args.memory_action == "migrate":
+        return asyncio.run(_run_memory_migrate_cmd(args))
     if args.command == "backup":
         return _run_backup_cmd(args)
     if args.command == "doctor":

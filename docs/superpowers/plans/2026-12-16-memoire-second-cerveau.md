@@ -71,7 +71,7 @@
   - `list_links(entity_id: str | None = None, include_archived=False) -> list[EntityLink]`
   - `archive_fact(fact_id: str, reason: str, replaced_by: str | None = None) -> None` (met `superseded_by = replaced_by or reason`)
   - `facts_for(entity_id: str) -> list[Fact]` (actifs, triés par `importance` décroissante)
-  - `merge(keep_id: str, drop_id: str) -> None` (réaffecte les faits et les liens, fusionne les alias, met `merged_into`)
+  - `merge(keep_id: str, drop_id: str) -> None` (réaffecte les faits et les liens, archive tout auto-lien `src_entity_id == dst_entity_id` avec `archived_at` et dédoublonne les liens `(src_entity_id, dst_entity_id, relation)` actifs en additionnant `weight`, fusionne les alias, met `merged_into`)
   - `modified_since(iso: str | None) -> list[Entity]`
 
 - [ ] **Step 1 : écrire les tests qui échouent** dans `tests/test_memory_entities.py`, avec une fixture `MemoryDatabase(tmp_path/"jarvis.db")` + `MemoryStorage` comme dans `tests/test_memory_unification.py` :
@@ -305,7 +305,7 @@
 - Produces : `async migrate_memory(engine: MemoryEngine, router, backup_dir: Path | None, *, use_llm: bool = True) -> dict[str, int]`. Clés du résultat : `facts_attached`, `entities`, `links`, `pages_archived`. Les étapes :
   1. sauvegarde si `backup_dir` est fourni ;
   2. `ensure_self()` ;
-  3. chaque fait actif avec `entity_id IS NULL` est rattaché. Le sujet « Tom » donne `soi`. Pour les autres, l'entité est déduite par le modèle si `use_llm` (un appel par lot de 20 faits, JSON `{"<fact_id>": {"entity": "...", "type": "..."}}`), sinon par le sujet. On fait un UPDATE de `entity_id` **sans recréer le fait**. Un fait déjà rattaché est ignoré, d'où l'idempotence ;
+  3. chaque fait actif avec `entity_id IS NULL` est rattaché. Quand `use_llm=True`, **tous** ces faits (y compris ceux ayant `subject == "Tom"`, comme les 6 faits Heartbeat en production) sont soumis par lots de 20 au modèle (`{"<fact_id>": {"entity": "...", "type": "..."}}`) ; le repli `subject == "Tom"` → `soi` ne s'applique que si `use_llm=False` ou si le modèle renvoie `"Tom"` / type `"soi"` / omet le fait. On fait un UPDATE de `entity_id` **sans recréer le fait**. Un fait déjà rattaché est ignoré, d'où l'idempotence ;
   4. chaque ligne `people` reçoit une entité `personne` (`people.entity_id`) ;
   5. jardinier `full=True` si `use_llm` ;
   6. les anciennes pages de `wiki/` qui ne sont ni générées ni dans `MANUAL_PAGES` sont déplacées dans `wiki/_archive/` en gardant le chemin relatif. Ça inclut `moi.md`, `préférences.md`, `preferences.md`, `regles.md`, `santé.md`, `famille.md`, `projets.md` et `projets/`. Leur contenu reste consultable : on ne fait **pas** de fusion de texte automatique (choix builder : ces pages sont des vidages de faits déjà présents en base) ;

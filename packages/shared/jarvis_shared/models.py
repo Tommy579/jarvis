@@ -114,6 +114,43 @@ class ModelCapabilities(BaseModel):
     output_cost_per_1m: float = 0.0
 
 
+EntityType = Literal[
+    "soi",
+    "personne",
+    "projet",
+    "lieu",
+    "organisation",
+    "outil",
+    "sujet",
+]
+
+
+class Entity(BaseModel):
+    id: str = Field(default_factory=lambda: f"ent_{uuid.uuid4().hex[:12]}")
+    name: str
+    type: EntityType = "sujet"
+    aliases: list[str] = Field(default_factory=list)
+    summary: str = ""
+    sensitivity: Sensitivity = Sensitivity.NORMAL
+    importance: float = 0.5
+    mention_count: int = 0
+    created_at: str = Field(default_factory=utc_now_iso)
+    updated_at: str = Field(default_factory=utc_now_iso)
+    last_seen_at: str | None = None
+    merged_into: str | None = None
+
+
+class EntityLink(BaseModel):
+    id: str = Field(default_factory=lambda: f"lnk_{uuid.uuid4().hex[:12]}")
+    src_entity_id: str
+    dst_entity_id: str
+    relation: str
+    weight: float = 1.0
+    fact_id: str | None = None
+    created_at: str = Field(default_factory=utc_now_iso)
+    archived_at: str | None = None
+
+
 class Fact(BaseModel):
     id: str = Field(default_factory=lambda: f"fact_{uuid.uuid4().hex[:12]}")
     subject: str = "Tom"
@@ -128,6 +165,10 @@ class Fact(BaseModel):
     updated_at: str = Field(default_factory=utc_now_iso)
     last_used_at: str | None = None
     superseded_by: str | None = None
+    entity_id: str | None = None
+    importance: float = 0.5
+    valid_from: str | None = None
+    archived_reason: str | None = None
 
 
 class Episode(BaseModel):

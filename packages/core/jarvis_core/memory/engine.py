@@ -8,12 +8,63 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from jarvis_shared.models import Episode, Fact, Message, Role, Sensitivity
+from jarvis_shared.models import EntityLink, EntityType, Episode, Fact, Message, Role, Sensitivity
 
 from .embeddings import EmbeddingEngine
+from .entities import EntityStore, normalize_name, provider_trusted_for_memory
+from .resolver import EntityResolver
+from .schema import utc_now_iso
 from .storage import MemoryStorage
 from .style_profile import StyleProfileStore
 from .wiki import MarkdownWiki
+
+_VALID_ENTITY_TYPES: frozenset[str] = frozenset(
+    {"soi", "personne", "projet", "lieu", "organisation", "outil", "sujet"}
+)
+_SELF_NAMES: frozenset[str] = frozenset({"tom", "utilisateur", "moi", "soi", "user"})
+# Mots de predicat qui n'admettent qu'une valeur a la fois : une nouvelle valeur remplace
+# l'ancienne. Tout autre predicat (utilise, aime, etudie...) accepte plusieurs valeurs.
+_SINGLE_VALUED_TOKENS: frozenset[str] = frozenset(
+    {
+        "chemin",
+        "dossier",
+        "repertoire",
+        "emplacement",
+        "path",
+        "depot",
+        "port",
+        "url",
+        "domaine",
+        "adresse",
+        "domicile",
+        "habite",
+        "ville",
+        "situe",
+        "localise",
+        "heberge",
+        "naissance",
+        "anniversaire",
+        "age",
+        "employeur",
+        "poste",
+        "metier",
+        "statut",
+        "etat",
+        "version",
+        "nom",
+        "prenom",
+        "email",
+        "mail",
+        "telephone",
+        "numero",
+        "conjoint",
+        "compagne",
+        "compagnon",
+        "femme",
+        "mari",
+        "navigateur",
+    }
+)
 
 # Mots vides ignores par la detection de changement de sujet (evite un faux positif
 # sur « et sinon », « merci », etc. qui reviennent dans toutes les phrases).
@@ -206,6 +257,8 @@ class MemoryEngine:
         self.embedder = embedder or EmbeddingEngine()
         self.persona_prompt = persona_prompt or DEFAULT_PERSONA_PROMPT
         self.style_profile = StyleProfileStore(self.storage.db)
+        self.entities = EntityStore(self.storage)
+        self.resolver = EntityResolver(self.entities, self.embedder)
         if self.embedder.using_fastembed:
             self.reindex_mismatched_embeddings()
 
@@ -263,6 +316,38 @@ class MemoryEngine:
         tokens = set(cls._tokenize(query))
         return bool(tokens & HIGHLY_PRIVATE_KEYWORDS)
 
+    def _resolve_fact_entity(
+        self,
+        subject: str,
+        entity: str | None,
+        entity_type: EntityType,
+        sensitivity: Sensitivity,
+    ) -> Any:
+        if entity and entity.strip():
+            norm_ent = normalize_name(entity)
+            if entity_type == "soi" or norm_ent in _SELF_NAMES:
+                return self.resolver.ensure_self()
+            return self.resolver.resolve(
+                entity.strip(),
+                type=entity_type,
+                sensitivity=sensitivity,
+                escalate_sensitivity=False,
+            )
+        norm_subj = normalize_name(subject)
+        if not norm_subj or norm_subj in _SELF_NAMES:
+            return self.resolver.ensure_self()
+        return self.resolver.resolve(
+            subject.strip(),
+            type=entity_type,
+            sensitivity=sensitivity,
+            escalate_sensitivity=False,
+        )
+
+    @staticmethod
+    def is_single_valued_predicate(predicate: str) -> bool:
+        """Vrai si le predicat n'admet qu'une valeur (chemin, port, ville...)."""
+        return bool(set(normalize_name(predicate).split()) & _SINGLE_VALUED_TOKENS)
+
     def save_fact(
         self,
         subject: str,
@@ -273,11 +358,19 @@ class MemoryEngine:
         confidence: float = 0.9,
         source: str = "conversation",
         sensitivity: Sensitivity = Sensitivity.NORMAL,
+        *,
+        entity: str | None = None,
+        entity_type: EntityType = "sujet",
+        importance: float = 0.5,
+        replaces: str | None = None,
     ) -> Fact:
-        """Ajoute un fait et marque superseded_by sur tout fait actif contradictoire (meme sujet + predicat, objet different)."""
-        natural_text = text or f"{subject} {predicate} {obj}"
+        """Ajoute un fait rattache a une entite et archive tout fait actif contradictoire."""
+        resolved = self._resolve_fact_entity(subject, entity, entity_type, sensitivity)
+        now_iso = utc_now_iso()
+        clamped_imp = max(0.0, min(1.0, float(importance)))
+        natural_text = text or f"{resolved.name} {predicate} {obj}"
         new_fact = Fact(
-            subject=subject,
+            subject=resolved.name,
             predicate=predicate,
             object=obj,
             text=natural_text,
@@ -285,38 +378,59 @@ class MemoryEngine:
             confidence=confidence,
             source=source,
             sensitivity=sensitivity,
+            entity_id=resolved.id,
+            importance=clamped_imp,
+            valid_from=now_iso,
         )
         emb = self.embedder.embed(natural_text)
 
-        # Detection de contradiction ou de mise a jour sur (subject, predicate)
-        active = self.storage.list_active_facts()
-        for existing, existing_emb, _ in active:
+        if replaces:
+            old_target = self.storage.get_fact_by_id(replaces)
             if (
-                existing.subject.lower() == subject.lower()
-                and existing.predicate.lower() == predicate.lower()
+                old_target is not None
+                and old_target.superseded_by is None
+                and old_target.entity_id == resolved.id
             ):
-                if existing.object.strip().lower() == obj.strip().lower():
-                    # Doublon exact : mettre a jour la confiance si superieure
-                    if confidence > existing.confidence:
-                        existing.confidence = confidence
-                        existing.updated_at = datetime.now(timezone.utc).isoformat()
-                        self.storage.insert_fact(existing, emb)
-                    return existing
-                # Fait contredit : on conserve l'ancien avec superseded_by = new_fact.id
                 self.storage.insert_fact(new_fact, emb)
-                self.storage.mark_fact_superseded(existing.id, new_fact.id)
+                self.entities.archive_fact(old_target.id, "remplace", new_fact.id)
                 return new_fact
 
-        # Deduplication semantique immediate dans la meme categorie et le meme sujet
+        pred_norm = normalize_name(predicate)
+        single_valued = self.is_single_valued_predicate(predicate)
+        active = self.storage.list_active_facts()
         for existing, existing_emb, _ in active:
-            if (
-                existing.category == category
-                and existing.subject.lower() == subject.lower()
-                and self.embedder.cosine_similarity(emb, existing_emb) >= 0.95
-            ):
+            same_entity = (
+                existing.entity_id == resolved.id
+                if existing.entity_id
+                else existing.subject.lower() == resolved.name.lower()
+            )
+            if same_entity and normalize_name(existing.predicate) == pred_norm:
+                same_object = existing.object.strip().lower() == obj.strip().lower()
+                if not same_object and not single_valued:
+                    continue
+                if same_object:
+                    if confidence > existing.confidence:
+                        existing.confidence = confidence
+                        existing.updated_at = now_iso
+                        existing.entity_id = existing.entity_id or resolved.id
+                        self.storage.insert_fact(existing, emb)
+                    return existing
+                self.storage.insert_fact(new_fact, emb)
+                self.entities.archive_fact(existing.id, "remplace", new_fact.id)
+                return new_fact
+
+        # Deduplication semantique immediate au sein de la meme entite
+        for existing, existing_emb, _ in active:
+            same_entity = (
+                existing.entity_id == resolved.id
+                if existing.entity_id
+                else existing.subject.lower() == resolved.name.lower()
+            )
+            if same_entity and self.embedder.cosine_similarity(emb, existing_emb) >= 0.95:
                 if confidence > existing.confidence:
                     existing.confidence = confidence
-                    existing.updated_at = datetime.now(timezone.utc).isoformat()
+                    existing.updated_at = now_iso
+                    existing.entity_id = existing.entity_id or resolved.id
                     self.storage.insert_fact(existing, existing_emb)
                 return existing
 
@@ -324,7 +438,7 @@ class MemoryEngine:
         return new_fact
 
     def forget_topic(self, query: str) -> int:
-        """Marque comme obsoletes tous les faits correspondant a un sujet ('Jarvis, oublie tout ce qui concerne X')."""
+        """Archive tous les faits correspondant a un sujet ('Jarvis, oublie tout ce qui concerne X')."""
         q_lower = query.strip().lower()
         if not q_lower:
             return 0
@@ -336,7 +450,7 @@ class MemoryEngine:
                 or q_lower in fact.object.lower()
                 or q_lower in fact.category.lower()
             ):
-                self.storage.mark_fact_superseded(fact.id, "forgotten_by_user")
+                self.entities.archive_fact(fact.id, "oubli_utilisateur")
                 count += 1
         return count
 
@@ -461,6 +575,7 @@ class MemoryEngine:
         query: str,
         limit: int = 12,
         provider_trusted: bool = False,
+        mark_used: bool = True,
     ) -> list[dict[str, Any]]:
         """Recherche hybride (BM25 + similarite cosinus + recence + frequence) avec filtrage de confidentialite."""
         q_vec = self.embedder.embed(query)
@@ -519,7 +634,7 @@ class MemoryEngine:
 
         scored.sort(key=lambda item: item[0], reverse=True)
         top_items = [item[1] for item in scored[:limit]]
-        for item in top_items:
+        for item in top_items if mark_used else []:
             if item["type"] == "fact":
                 self.storage.mark_fact_used(item["id"])
         return top_items
@@ -548,25 +663,59 @@ class MemoryEngine:
         "null",
     }
 
+    @staticmethod
+    def _coerce_entity_type(raw_type: Any) -> EntityType:
+        val = str(raw_type or "sujet").strip().lower()
+        if val in _VALID_ENTITY_TYPES:
+            return val  # type: ignore[return-value]
+        return "sujet"
+
+    @staticmethod
+    def _coerce_sensitivity(raw_sens: Any) -> Sensitivity:
+        val = str(raw_sens or "normal").strip().lower()
+        if val in ("tres_prive", "très_privé", "tres prive", "très privé"):
+            return Sensitivity.HIGHLY_PRIVATE
+        if val in ("prive", "privé"):
+            return Sensitivity.PRIVATE
+        return Sensitivity.NORMAL
+
     async def extract_facts_from_turn_async(
         self,
         user_text: str,
         assistant_text: str,
         router: Any,
     ) -> list[Fact]:
-        """Demande au role 'memory' d'extraire uniquement les faits durables d'un echange."""
+        """Demande au role 'memory' d'extraire entites, faits durables, remplacements et liens."""
+        cands = self.resolver.candidates(f"{user_text} {assistant_text}", limit=6)
+        trusted = provider_trusted_for_memory(router)
+        cand_lines: list[str] = []
+        for ent in cands:
+            if ent.sensitivity == Sensitivity.HIGHLY_PRIVATE and not trusted:
+                continue
+            facts = [
+                f
+                for f in self.entities.facts_for(ent.id)
+                if trusted or f.sensitivity != Sensitivity.HIGHLY_PRIVATE
+            ][:5]
+            facts_str = "; ".join(f"{f.id}: {f.text}" for f in facts) if facts else "aucun fait"
+            cand_lines.append(f"- {ent.name} ({ent.type}) : {facts_str}")
+        cands_block = (
+            "Entites connues pertinentes :\n" + "\n".join(cand_lines) + "\n\n" if cand_lines else ""
+        )
+
         prompt = (
             "Analyse cet echange et extrais UNIQUEMENT les faits durables et verifiables "
-            "concernant l'utilisateur (Tom) ou ses proches (identite, relations, preferences stables, "
-            "habitudes, projets long terme, sante/allergies, dates importantes).\n"
+            "concernant l'utilisateur (Tom), ses proches, ses projets, lieux, outils ou sujets.\n"
             "NE MEMORISE JAMAIS : les questions ponctuelles (meteo, heure, code, traduction), "
             "les commandes d'outils (lancer musique, lire mails/agenda), les taches ephemeres d'une seule session, "
             "ni les suppositions.\n"
-            "Format JSON strict : "
-            '{"facts": [{"subject": "Tom", "predicate": "...", "object": "...", "text": "...", '
-            '"category": "identite|famille|travail|sante|preferences|general", '
-            '"confidence": 0.9, "sensitivity": "normal|prive|tres_prive"}]}.\n'
-            'Dans le doute ou si aucun fait durable n\'est present, reponds {"facts": []}.\n\n'
+            f"{cands_block}"
+            "Format JSON strict :\n"
+            '{"entities":[{"name":"...","type":"soi|personne|projet|lieu|organisation|outil|sujet","aliases":["..."]}],'
+            '"facts":[{"entity":"...","predicate":"...","object":"...","text":"...","category":"...","importance":0.5,'
+            '"confidence":0.9,"sensitivity":"normal|prive|tres_prive","remplace":"fact_xxx ou null"}],'
+            '"links":[{"source":"...","relation":"...","target":"..."}]}\n'
+            'Dans le doute ou si aucun fait durable n\'est present, reponds {"entities":[],"facts":[],"links":[]}.\n\n'
             f"Utilisateur : {user_text}\nAssistant : {assistant_text}"
         )
         try:
@@ -579,6 +728,119 @@ class MemoryEngine:
         except Exception:
             return []
 
+    def apply_extraction_payload(
+        self, payload: dict[str, Any], min_confidence: float = 0.72
+    ) -> list[Fact]:
+        """Applique un payload structure (entities, facts, links) vers EntityStore et MemoryStorage."""
+        if not isinstance(payload, dict):
+            return []
+
+        entity_types: dict[str, EntityType] = {}
+        for raw_ent in payload.get("entities") or []:
+            if not isinstance(raw_ent, dict):
+                continue
+            name = str(raw_ent.get("name") or "").strip()
+            if not name:
+                continue
+            etype = self._coerce_entity_type(raw_ent.get("type"))
+            raw_aliases = raw_ent.get("aliases")
+            aliases = (
+                [str(a).strip() for a in raw_aliases if str(a).strip()]
+                if isinstance(raw_aliases, list)
+                else []
+            )
+            if etype == "soi" or normalize_name(name) in _SELF_NAMES:
+                resolved = self.resolver.ensure_self()
+            else:
+                resolved = self.resolver.resolve(name, type=etype, aliases=aliases)
+            entity_types[normalize_name(name)] = resolved.type
+            entity_types[normalize_name(resolved.name)] = resolved.type
+
+        created: list[Fact] = []
+        first_fact_by_entity: dict[str, str] = {}
+        for item in payload.get("facts") or []:
+            if not isinstance(item, dict):
+                continue
+            raw_ent_name = str(item.get("entity") or "").strip()
+            raw_subj = str(item.get("subject") or raw_ent_name or "Tom").strip()
+            pred = str(item.get("predicate") or "").strip()
+            obj = str(item.get("object") or "").strip()
+            if not pred or not obj:
+                continue
+            if self._EPHEMERAL_PREDICATE_RE.match(pred.replace(" ", "_")):
+                continue
+            if obj.lower() in self._TRIVIAL_OBJECT_VALUES:
+                continue
+            raw_conf = item.get("confidence")
+            try:
+                conf = float(raw_conf) if raw_conf is not None else 0.85
+            except (TypeError, ValueError):
+                conf = 0.85
+            if conf < min_confidence:
+                continue
+            raw_imp = item.get("importance")
+            try:
+                imp = float(raw_imp) if raw_imp is not None else 0.5
+            except (TypeError, ValueError):
+                imp = 0.5
+            sens = self._coerce_sensitivity(item.get("sensitivity"))
+
+            ent_key = normalize_name(raw_ent_name or raw_subj)
+            etype = entity_types.get(ent_key) or self._coerce_entity_type(item.get("entity_type"))
+            raw_replaces = item.get("remplace") or item.get("replaces")
+            replaces = str(raw_replaces).strip() if raw_replaces else None
+            if replaces and replaces.lower() in ("null", "none"):
+                replaces = None
+
+            fact = self.save_fact(
+                subject=raw_subj,
+                predicate=pred,
+                obj=obj,
+                text=item.get("text"),
+                category=str(item.get("category") or "general"),
+                confidence=conf,
+                source="conversation_extraction",
+                sensitivity=sens,
+                entity=raw_ent_name or None,
+                entity_type=etype,
+                importance=imp,
+                replaces=replaces,
+            )
+            created.append(fact)
+            if fact.entity_id and fact.entity_id not in first_fact_by_entity:
+                first_fact_by_entity[fact.entity_id] = fact.id
+
+        for raw_link in payload.get("links") or []:
+            if not isinstance(raw_link, dict):
+                continue
+            src_name = str(raw_link.get("source") or "").strip()
+            rel = str(raw_link.get("relation") or "").strip()
+            dst_name = str(raw_link.get("target") or "").strip()
+            if not src_name or not rel or not dst_name:
+                continue
+            src_type = entity_types.get(normalize_name(src_name), "sujet")
+            dst_type = entity_types.get(normalize_name(dst_name), "sujet")
+            src_ent = (
+                self.resolver.ensure_self()
+                if normalize_name(src_name) in _SELF_NAMES or src_type == "soi"
+                else self.resolver.resolve(src_name, type=src_type)
+            )
+            dst_ent = (
+                self.resolver.ensure_self()
+                if normalize_name(dst_name) in _SELF_NAMES or dst_type == "soi"
+                else self.resolver.resolve(dst_name, type=dst_type)
+            )
+            self.entities.add_link(
+                EntityLink(
+                    src_entity_id=src_ent.id,
+                    dst_entity_id=dst_ent.id,
+                    relation=rel,
+                    fact_id=first_fact_by_entity.get(src_ent.id),
+                )
+            )
+
+        return created
+
     def apply_extracted_facts_json(
         self, raw_json_text: str, min_confidence: float = 0.72
     ) -> list[Fact]:
@@ -590,99 +852,137 @@ class MemoryEngine:
             payload = json.loads(match.group(0))
         except json.JSONDecodeError:
             return []
-
-        created: list[Fact] = []
-        for item in payload.get("facts") or []:
-            if not isinstance(item, dict):
-                continue
-            subj = str(item.get("subject") or "Tom").strip()
-            pred = str(item.get("predicate") or "").strip()
-            obj = str(item.get("object") or "").strip()
-            if not pred or not obj:
-                continue
-            if self._EPHEMERAL_PREDICATE_RE.match(pred.replace(" ", "_")):
-                continue
-            if obj.lower() in self._TRIVIAL_OBJECT_VALUES:
-                continue
-            try:
-                conf = float(item.get("confidence") if item.get("confidence") is not None else 0.85)
-            except (TypeError, ValueError):
-                conf = 0.85
-            if conf < min_confidence:
-                continue
-            sens_raw = str(item.get("sensitivity") or "normal").lower()
-            if sens_raw in ("tres_prive", "très_privé", "tres prive"):
-                sens = Sensitivity.HIGHLY_PRIVATE
-            elif sens_raw in ("prive", "privé"):
-                sens = Sensitivity.PRIVATE
-            else:
-                sens = Sensitivity.NORMAL
-
-            fact = self.save_fact(
-                subject=subj,
-                predicate=pred,
-                obj=obj,
-                text=item.get("text"),
-                category=str(item.get("category") or "general"),
-                confidence=conf,
-                source="conversation_extraction",
-                sensitivity=sens,
-            )
-            created.append(fact)
-        return created
+        return self.apply_extraction_payload(payload, min_confidence=min_confidence)
 
     def consolidate_nightly(self, now: datetime | None = None) -> dict[str, Any]:
-        """Consolidation nocturne (3h) : deduplication, episode journalier, mise a jour wiki + commit git, purge >90j."""
+        """Consolidation nocturne synchrone (sans appel modele) : archivage bruit + vault + purge >90j."""
+        from .gardener import MemoryGardener
+        from .vault import VaultWriter
+
         ref_now = now or datetime.now(timezone.utc)
-        active = self.storage.list_active_facts()
-
-        # 1. Fusion des quasi-doublons (partitionne par categorie + sujet pour eviter le O(n^2) global)
-        merged_count = 0
-        seen: list[tuple[Fact, list[float]]] = []
-        seen_by_bucket: dict[tuple[str, str], list[tuple[Fact, list[float]]]] = {}
-        for fact, emb, _ in active:
-            bucket_key = (fact.category, fact.subject.lower())
-            bucket = seen_by_bucket.setdefault(bucket_key, [])
-            duplicate_of: Fact | None = None
-            for prev_fact, prev_emb in bucket:
-                if self.embedder.cosine_similarity(emb, prev_emb) > 0.96:
-                    duplicate_of = prev_fact
-                    break
-            if duplicate_of is not None:
-                self.storage.mark_fact_superseded(fact.id, duplicate_of.id)
-                merged_count += 1
-            else:
-                entry = (fact, emb)
-                bucket.append(entry)
-                seen.append(entry)
-
-        # 2. Regeneration de moi.md a partir des faits actifs non tres prives
-        by_category: dict[str, list[str]] = {}
-        for fact, _ in seen:
-            if fact.sensitivity == Sensitivity.HIGHLY_PRIVATE:
-                continue
-            by_category.setdefault(fact.category, []).append(f"- {fact.text}")
-
-        moi_lines = ["# Profil de Tom", ""]
-        for cat, lines in sorted(by_category.items()):
-            moi_lines.append(f"## {cat.capitalize()}")
-            moi_lines.extend(lines[:25])
-            moi_lines.append("")
-        self.wiki.write_page(
-            "moi.md",
-            "\n".join(moi_lines).strip() + "\n",
-            commit_message=f"Consolidation nocturne {ref_now.strftime('%Y-%m-%d')}",
-        )
-
-        # 3. Purge des episodes bruts de plus de 90 jours
+        gardener = MemoryGardener(self)
+        archived_noise = gardener.archive_noise(now=ref_now)
+        VaultWriter(self.wiki, self.entities).write_all()
+        self.wiki.commit_changes(f"Consolidation nocturne {ref_now.strftime('%Y-%m-%d')}")
         cutoff_90d = (ref_now - timedelta(days=90)).isoformat()
         purged = self.storage.purge_old_raw_episodes(cutoff_90d)
-
         return {
-            "merged_duplicates": merged_count,
-            "active_facts": len(seen),
+            "merged_duplicates": 0,
+            "archived_noise": archived_noise,
+            "active_facts": len(self.storage.list_active_facts()),
             "purged_episodes": purged,
         }
+
+    async def consolidate_nightly_async(
+        self,
+        router: Any,
+        now: datetime | None = None,
+        full: bool = False,
+        on_done: Any = None,
+    ) -> dict[str, int]:
+        """Consolidation nocturne asynchrone pilotee par MemoryGardener + generation du dossier Obsidian."""
+        from .gardener import MemoryGardener
+        from .vault import VaultWriter
+
+        ref_now = now or datetime.now(timezone.utc)
+
+        def _default_on_done(stats: dict[str, int]) -> None:
+            summary_text = (
+                f"- Entités fusionnées : {stats['merged_entities']}\n"
+                f"- Doublons archivés : {stats['archived_duplicates']}\n"
+                f"- Contradictions résolues : {stats['archived_contradictions']}\n"
+                f"- Bruit archivé : {stats['archived_noise']}\n"
+                f"- Résumés réécrits : {stats['summaries_rewritten']}\n"
+                f"- Épisodes purgés : {stats['purged_episodes']}"
+            )
+            VaultWriter(self.wiki, self.entities).write_all(journal_entry=summary_text)
+            self.wiki.commit_changes(f"Ménage mémoire {ref_now.strftime('%Y-%m-%d')}", force=True)
+            if on_done is not None:
+                on_done(stats)
+
+        gardener = MemoryGardener(self)
+        return await gardener.run(router=router, now=ref_now, full=full, on_done=_default_on_done)
+
+    def entity_card(self, entity_id: str) -> Any:
+        """Contenu d'une fiche pour l'interface (None si inconnue, fusionnee ou tres privee)."""
+        from jarvis_shared.rest_models import MemoryCardFact, MemoryCardLink, MemoryEntityCard
+
+        visible = {e.id: e for e in self.entities.list_visible()}
+        entity = visible.get(entity_id)
+        if entity is None:
+            return None
+        facts = [
+            MemoryCardFact(id=f.id, text=f.text, category=f.category, updated_at=f.updated_at)
+            for f in self.entities.facts_for(entity_id)
+            if f.sensitivity != Sensitivity.HIGHLY_PRIVATE
+        ]
+        links: list[MemoryCardLink] = []
+        for lnk in self.entities.list_links(entity_id):
+            outgoing = lnk.src_entity_id == entity_id
+            other = visible.get(lnk.dst_entity_id if outgoing else lnk.src_entity_id)
+            if other is None:
+                continue
+            links.append(
+                MemoryCardLink(
+                    relation=lnk.relation,
+                    direction="out" if outgoing else "in",
+                    entity_id=other.id,
+                    name=other.name,
+                    type=other.type,
+                )
+            )
+        return MemoryEntityCard(
+            id=entity.id,
+            name=entity.name,
+            type=entity.type,
+            aliases=entity.aliases,
+            summary=entity.summary,
+            facts=facts,
+            links=links,
+        )
+
+    def graph_snapshot(self) -> Any:
+        """Construit un instantane du graphe memoire (sans entites/faits tres_prive ni liens archives)."""
+        from jarvis_shared.rest_models import MemoryGraph, MemoryGraphEdge, MemoryGraphNode
+
+        visible_entities = self.entities.list_visible()
+        visible_ids = {e.id for e in visible_entities}
+
+        nodes: list[MemoryGraphNode] = []
+        for ent in visible_entities:
+            fact_count = sum(
+                1
+                for f in self.entities.facts_for(ent.id)
+                if f.sensitivity != Sensitivity.HIGHLY_PRIVATE
+            )
+            nodes.append(
+                MemoryGraphNode(
+                    id=ent.id,
+                    name=ent.name,
+                    type=ent.type,
+                    importance=ent.importance,
+                    mention_count=ent.mention_count,
+                    fact_count=fact_count,
+                )
+            )
+
+        edges: list[MemoryGraphEdge] = []
+        for lnk in self.entities.list_links(include_archived=False):
+            if lnk.src_entity_id in visible_ids and lnk.dst_entity_id in visible_ids:
+                edges.append(
+                    MemoryGraphEdge(
+                        source=lnk.src_entity_id,
+                        target=lnk.dst_entity_id,
+                        relation=lnk.relation,
+                        weight=lnk.weight,
+                    )
+                )
+
+        return MemoryGraph(
+            nodes=nodes,
+            edges=edges,
+            generated_at=utc_now_iso(),
+        )
 
     @staticmethod
     def _estimate_tokens(text: str) -> int:
@@ -850,6 +1150,136 @@ class MemoryEngine:
                 )
         return kept
 
+    def build_memory_block(
+        self, query: str, provider_trusted: bool = False
+    ) -> tuple[str, str, int]:
+        """Construit le bloc memoire (profil soi + jusqu'a 4 fiches pertinentes + souvenirs recents).
+
+        Retourne (bloc_complet, section_profil, nb_elements_rappel).
+        """
+        allow_private = provider_trusted and self.query_touches_highly_private_topic(query)
+
+        # 1. Profil de base (entite soi, plafonne a 3200 caracteres)
+        self_ent = self.resolver.ensure_self()
+        profile_lines: list[str] = ["### Profil"]
+        if self_ent.summary:
+            profile_lines.append(self_ent.summary.strip())
+        self_facts = [
+            f
+            for f in self.entities.facts_for(self_ent.id)
+            if allow_private or f.sensitivity != Sensitivity.HIGHLY_PRIVATE
+        ]
+        for fact in self_facts:
+            candidate_line = f"- {fact.text}"
+            if sum(len(x) + 1 for x in profile_lines) + len(candidate_line) > 3190:
+                break
+            profile_lines.append(candidate_line)
+        profile_section = "\n".join(profile_lines)
+        if len(profile_section) > 3200:
+            profile_section = profile_section[:3195].rstrip() + "\n[...]"
+
+        # 2. Fiches pertinentes (au plus 4 entites hors soi)
+        recalled = (
+            self.search(query=query, limit=20, provider_trusted=provider_trusted, mark_used=False)
+            if query.strip()
+            else []
+        )
+        active_entities = self.entities.list_active()
+        entities_by_id = {e.id: e for e, _ in active_entities}
+        entity_scores: dict[str, float] = {}
+
+        for item in recalled:
+            if item.get("type") != "fact":
+                continue
+            fact_obj = self.storage.get_fact_by_id(item["id"])
+            if fact_obj and fact_obj.entity_id and fact_obj.entity_id != self_ent.id:
+                entity_scores[fact_obj.entity_id] = entity_scores.get(
+                    fact_obj.entity_id, 0.0
+                ) + float(item.get("score") or 0.1)
+
+        norm_q = normalize_name(query)
+        q_emb = self.embedder.embed(query) if query.strip() else []
+        for ent, emb in active_entities:
+            if ent.id == self_ent.id:
+                continue
+            if ent.sensitivity == Sensitivity.HIGHLY_PRIVATE and not allow_private:
+                continue
+            bonus = 0.0
+            if norm_q:
+                padded_q = f" {norm_q} "
+                for alias in (ent.name, *ent.aliases):
+                    an = normalize_name(alias)
+                    if len(an) >= 2 and f" {an} " in padded_q:
+                        bonus = max(bonus, 1.0)
+                        break
+            if q_emb and emb:
+                sim = self.embedder.cosine_similarity(q_emb, emb)
+                if sim >= 0.45:
+                    bonus = max(bonus, sim)
+            if bonus > 0:
+                entity_scores[ent.id] = entity_scores.get(ent.id, 0.0) + bonus
+
+        top_entity_ids = [
+            eid
+            for eid, _ in sorted(entity_scores.items(), key=lambda kv: kv[1], reverse=True)
+            if eid in entities_by_id
+            and (allow_private or entities_by_id[eid].sensitivity != Sensitivity.HIGHLY_PRIVATE)
+        ][:4]
+
+        cards_lines: list[str] = []
+        for eid in top_entity_ids:
+            ent = entities_by_id[eid]
+            cards_lines.append(f"#### {ent.name} ({ent.type})")
+            if ent.summary:
+                cards_lines.append(ent.summary.strip())
+            ent_facts = [
+                f
+                for f in self.entities.facts_for(ent.id)
+                if allow_private or f.sensitivity != Sensitivity.HIGHLY_PRIVATE
+            ][:6]
+            for f in ent_facts:
+                cards_lines.append(f"- {f.text}")
+                self.storage.mark_fact_used(f.id)
+            neighbors_by_rel: dict[str, list[str]] = {}
+            for lnk in self.entities.list_links(ent.id):
+                other_id = lnk.dst_entity_id if lnk.src_entity_id == ent.id else lnk.src_entity_id
+                other = entities_by_id.get(other_id)
+                if other is None:
+                    continue
+                if other.sensitivity == Sensitivity.HIGHLY_PRIVATE and not allow_private:
+                    continue
+                # Lien entrant (« Tom travaille_sur Heartbeat » vu depuis Heartbeat) : sens inverse.
+                key = lnk.relation if lnk.src_entity_id == ent.id else f"← {lnk.relation}"
+                neighbors_by_rel.setdefault(key, [])
+                if other.name not in neighbors_by_rel[key]:
+                    neighbors_by_rel[key].append(other.name)
+            if neighbors_by_rel:
+                rel_parts = [
+                    f"{rel} : {', '.join(names)}"
+                    if rel.startswith("←")
+                    else f"{rel} → {', '.join(names)}"
+                    for rel, names in neighbors_by_rel.items()
+                ]
+                cards_lines.append("Liens : " + " ; ".join(rel_parts))
+
+        cards_section = (
+            "### Fiches pertinentes\n" + "\n".join(cards_lines)
+            if cards_lines
+            else "### Fiches pertinentes\nAucune fiche specifique."
+        )
+
+        # 3. Souvenirs recents (au plus 4 episodes)
+        episodes = [item for item in recalled if item.get("type") == "episode"][:4]
+        ep_lines = [f"- {ep['text']}" for ep in episodes]
+        ep_section = (
+            "### Souvenirs recents\n" + "\n".join(ep_lines)
+            if ep_lines
+            else "### Souvenirs recents\nAucun souvenir recent."
+        )
+
+        full_block = f"{profile_section}\n\n{cards_section}\n\n{ep_section}".strip()
+        return full_block, profile_section, len(top_entity_ids) + len(episodes)
+
     def assemble_context(
         self,
         query: str,
@@ -868,27 +1298,17 @@ class MemoryEngine:
         if effective_channel.startswith("telegram"):
             stable_system = strip_telegram_suite_prompt_instructions(stable_system)
 
-        moi_md = self.wiki.read_page("moi.md").strip()
-        if len(moi_md) > 4000:
-            moi_md = moi_md[:4000] + "\n[...]"
-
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         state_dict = {"datetime": now_iso, **(live_state or {})}
         state_block = "### Etat courant\n" + "\n".join(f"- {k}: {v}" for k, v in state_dict.items())
 
-        recalled = self.search(query=query, limit=12, provider_trusted=provider_trusted)
-        memory_lines = [f"- ({item['type']}) {item['text']}" for item in recalled]
-        memory_block = (
-            "### Souvenirs pertinents\n" + "\n".join(memory_lines)
-            if memory_lines
-            else "### Souvenirs pertinents\nAucun souvenir specifique."
-        )
+        memory_block, _, _ = self.build_memory_block(query=query, provider_trusted=provider_trusted)
 
-        dynamic_context = f"{moi_md}\n\n{state_block}\n\n{memory_block}".strip()
+        dynamic_context = f"{state_block}\n\n{memory_block}".strip()
         # Respect du budget de 6 000 tokens hors historique
         max_chars = self.TOKEN_BUDGET * 4
         if len(stable_system) + len(dynamic_context) > max_chars:
-            allowed_dynamic = max(1000, max_chars - len(stable_system))
+            allowed_dynamic = max(0, max_chars - len(stable_system))
             dynamic_context = dynamic_context[:allowed_dynamic]
 
         assembled: list[Message] = [
@@ -928,24 +1348,12 @@ class MemoryEngine:
         if effective_channel.startswith("telegram"):
             stable_system = strip_telegram_suite_prompt_instructions(stable_system)
 
-        moi_md = self.wiki.read_page("moi.md").strip()
-        if len(moi_md) > 4000:
-            moi_md = moi_md[:4000] + "\n[...]"
-
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         state_dict = {"datetime": now_iso, **(live_state or {})}
         state_block = "### Etat courant\n" + "\n".join(f"- {k}: {v}" for k, v in state_dict.items())
 
-        recalled = (
-            self.search(query=query, limit=12, provider_trusted=provider_trusted)
-            if query.strip()
-            else []
-        )
-        memory_lines = [f"- ({item['type']}) {item['text']}" for item in recalled]
-        memory_block = (
-            "### Souvenirs pertinents\n" + "\n".join(memory_lines)
-            if memory_lines
-            else "### Souvenirs pertinents\nAucun souvenir specifique."
+        memory_block, profile_section, recalled_items = self.build_memory_block(
+            query=query, provider_trusted=provider_trusted
         )
         recall_and_state = f"{state_block}\n\n{memory_block}"
 
@@ -973,14 +1381,14 @@ class MemoryEngine:
                 "items": 1,
             },
             "wiki_profile": {
-                "tokens": self._estimate_tokens(moi_md),
-                "chars": len(moi_md),
-                "items": 1 if moi_md else 0,
+                "tokens": self._estimate_tokens(profile_section),
+                "chars": len(profile_section),
+                "items": 1 if profile_section else 0,
             },
             "memory_recall": {
                 "tokens": self._estimate_tokens(recall_and_state),
                 "chars": len(recall_and_state),
-                "items": len(recalled),
+                "items": recalled_items,
             },
             "history_messages": {
                 "tokens": conv_tokens,

@@ -392,6 +392,50 @@ MIGRATIONS: list[tuple[int, str]] = [
         ALTER TABLE goals ADD COLUMN mission_config_json TEXT;
         """,
     ),
+    (
+        10,
+        """
+        CREATE TABLE IF NOT EXISTS entities (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            type TEXT NOT NULL DEFAULT 'sujet',
+            aliases_json TEXT NOT NULL DEFAULT '[]',
+            summary TEXT NOT NULL DEFAULT '',
+            sensitivity TEXT NOT NULL DEFAULT 'normal',
+            importance REAL NOT NULL DEFAULT 0.5,
+            mention_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_seen_at TEXT,
+            merged_into TEXT,
+            embedding BLOB,
+            embedding_json TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(type);
+        CREATE INDEX IF NOT EXISTS idx_entities_merged ON entities(merged_into);
+
+        CREATE TABLE IF NOT EXISTS entity_links (
+            id TEXT PRIMARY KEY,
+            src_entity_id TEXT NOT NULL,
+            dst_entity_id TEXT NOT NULL,
+            relation TEXT NOT NULL,
+            weight REAL NOT NULL DEFAULT 1.0,
+            fact_id TEXT,
+            created_at TEXT NOT NULL,
+            archived_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_entity_links_src ON entity_links(src_entity_id);
+        CREATE INDEX IF NOT EXISTS idx_entity_links_dst ON entity_links(dst_entity_id);
+
+        ALTER TABLE facts ADD COLUMN entity_id TEXT;
+        ALTER TABLE facts ADD COLUMN importance REAL NOT NULL DEFAULT 0.5;
+        ALTER TABLE facts ADD COLUMN valid_from TEXT;
+        ALTER TABLE facts ADD COLUMN archived_reason TEXT;
+        CREATE INDEX IF NOT EXISTS idx_facts_entity ON facts(entity_id);
+
+        ALTER TABLE people ADD COLUMN entity_id TEXT;
+        """,
+    ),
 ]
 
 

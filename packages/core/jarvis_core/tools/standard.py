@@ -571,10 +571,12 @@ class StandardToolkit:
         timeout_seconds: float = 10.0,
         database: MemoryDatabase | None = None,
         autonomy_policy: AutonomyPolicy | None = None,
+        memory_engine: Any = None,
     ) -> None:
         self.db = database or db
         self.timeout_seconds = timeout_seconds
         self.autonomy_policy = autonomy_policy
+        self.memory_engine = memory_engine
 
     def register_all(self, registry: Any) -> None:
         from jarvis_shared.models import RiskLevel
@@ -1280,7 +1282,41 @@ class StandardToolkit:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    @staticmethod
+    def _coerce_sensitivity(raw_sens: Any) -> Any:
+        from jarvis_shared.models import Sensitivity
+
+        val = str(raw_sens or "normal").strip().lower()
+        if val in ("tres_prive", "très_privé", "tres prive", "très privé"):
+            return Sensitivity.HIGHLY_PRIVATE
+        if val in ("prive", "privé"):
+            return Sensitivity.PRIVATE
+        return Sensitivity.NORMAL
+
     async def memory_search(self, args: MemorySearchArgs) -> dict[str, Any]:
+        if self.memory_engine is not None:
+
+            def _sync_engine_search() -> list[dict[str, Any]]:
+                items = self.memory_engine.search(
+                    query=args.query, limit=args.limit * 2, provider_trusted=False
+                )
+                results: list[dict[str, Any]] = []
+                for item in items:
+                    if item.get("type") != "fact":
+                        continue
+                    fact = self.memory_engine.storage.get_fact_by_id(item["id"])
+                    if fact is not None:
+                        if fact.sensitivity.value == "tres_prive":
+                            continue
+                        results.append(fact.model_dump())
+                    else:
+                        results.append(item)
+                    if len(results) >= args.limit:
+                        break
+                return results
+
+            return {"ok": True, "facts": await asyncio.to_thread(_sync_engine_search)}
+
         if not self.db:
             return {"ok": False, "error": "Base memoire non initialisee."}
 
@@ -1296,6 +1332,21 @@ class StandardToolkit:
         return {"ok": True, "facts": await asyncio.to_thread(_sync_search)}
 
     async def memory_save(self, args: MemorySaveArgs) -> dict[str, Any]:
+        if self.memory_engine is not None:
+            sens = self._coerce_sensitivity(args.sensitivity)
+            fact = await asyncio.to_thread(
+                self.memory_engine.save_fact,
+                args.subject,
+                args.predicate,
+                args.object or args.text[:80],
+                args.text,
+                args.category,
+                0.95,
+                "tool_memory_save",
+                sens,
+            )
+            return {"ok": True, "fact": fact.model_dump()}
+
         if not self.db:
             return {"ok": False, "error": "Base memoire non initialisee."}
         fact = await asyncio.to_thread(
@@ -1314,6 +1365,23 @@ class StandardToolkit:
         return {"ok": True, "fact": fact.model_dump()}
 
     async def memory_forget(self, args: MemoryForgetArgs) -> dict[str, Any]:
+        if self.memory_engine is not None:
+            if args.fact_id:
+
+                def _sync_archive_by_id() -> bool:
+                    existing = self.memory_engine.storage.get_fact_by_id(args.fact_id)
+                    if existing is None or existing.superseded_by is not None:
+                        return False
+                    self.memory_engine.entities.archive_fact(args.fact_id, "oubli_utilisateur")
+                    return True
+
+                archived = await asyncio.to_thread(_sync_archive_by_id)
+                return {"ok": archived, "deleted_count": 1 if archived else 0}
+            if args.query:
+                count = await asyncio.to_thread(self.memory_engine.forget_topic, args.query)
+                return {"ok": True, "deleted_count": count}
+            return {"ok": False, "error": "Fournir fact_id ou query."}
+
         if not self.db:
             return {"ok": False, "error": "Base memoire non initialisee."}
         if args.fact_id:

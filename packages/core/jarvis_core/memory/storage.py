@@ -25,7 +25,9 @@ _SENS_MAP = {"privé": "prive", "très privé": "tres_prive"}
 
 
 def _row_to_fact(row: sqlite3.Row) -> Fact:
+    keys = set(row.keys())
     raw_sens = str(row["sensitivity"] or "normal")
+    raw_importance = row["importance"] if "importance" in keys else None
     return Fact(
         id=str(row["id"]),
         subject=str(row["subject"]),
@@ -40,6 +42,10 @@ def _row_to_fact(row: sqlite3.Row) -> Fact:
         updated_at=str(row["updated_at"]),
         last_used_at=row["last_used_at"],
         superseded_by=row["superseded_by"],
+        entity_id=row["entity_id"] if "entity_id" in keys else None,
+        importance=float(raw_importance) if raw_importance is not None else 0.5,
+        valid_from=row["valid_from"] if "valid_from" in keys else None,
+        archived_reason=row["archived_reason"] if "archived_reason" in keys else None,
     )
 
 
@@ -80,13 +86,18 @@ class MemoryStorage:
         sql = (
             "INSERT INTO facts (id, subject, predicate, object, text, category, "
             "confidence, source, sensitivity, embedding_json, embedding, created_at, updated_at, "
-            "last_used_at, superseded_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "last_used_at, superseded_by, entity_id, importance, valid_from, archived_reason) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET subject = excluded.subject, predicate = excluded.predicate, "
             "object = excluded.object, text = excluded.text, category = excluded.category, "
             "confidence = excluded.confidence, source = excluded.source, sensitivity = excluded.sensitivity, "
             "embedding_json = excluded.embedding_json, embedding = excluded.embedding, "
             "updated_at = excluded.updated_at, last_used_at = COALESCE(excluded.last_used_at, facts.last_used_at), "
-            "superseded_by = excluded.superseded_by"
+            "superseded_by = excluded.superseded_by, "
+            "entity_id = COALESCE(excluded.entity_id, facts.entity_id), "
+            "importance = excluded.importance, "
+            "valid_from = COALESCE(excluded.valid_from, facts.valid_from), "
+            "archived_reason = COALESCE(excluded.archived_reason, facts.archived_reason)"
         )
         self._exec(
             sql,
@@ -106,6 +117,10 @@ class MemoryStorage:
                 fact.updated_at,
                 fact.last_used_at,
                 fact.superseded_by,
+                fact.entity_id,
+                fact.importance,
+                fact.valid_from,
+                fact.archived_reason,
             ),
         )
         return fact

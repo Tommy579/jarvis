@@ -680,3 +680,50 @@ class BackupConfig(BaseModel):
     keep: int
     last_backup_at: str | None = None
     backups: list[BackupRecord] = Field(default_factory=list)
+
+
+class MemoryGraphNode(BaseModel):
+    id: str
+    name: str
+    type: str
+    importance: float = 0.5
+    mention_count: int = 0
+    fact_count: int = 0
+
+
+class MemoryGraphEdge(BaseModel):
+    source: str
+    target: str
+    relation: str
+    weight: float = 1.0
+
+
+class MemoryCardFact(BaseModel):
+    id: str
+    text: str
+    category: str = "general"
+    updated_at: str
+
+
+class MemoryCardLink(BaseModel):
+    relation: str
+    direction: Literal["out", "in"]
+    entity_id: str
+    name: str
+    type: str
+
+
+class MemoryEntityCard(BaseModel):
+    id: str
+    name: str
+    type: str
+    aliases: list[str] = Field(default_factory=list)
+    summary: str = ""
+    facts: list[MemoryCardFact] = Field(default_factory=list)
+    links: list[MemoryCardLink] = Field(default_factory=list)
+
+
+class MemoryGraph(BaseModel):
+    nodes: list[MemoryGraphNode] = Field(default_factory=list)
+    edges: list[MemoryGraphEdge] = Field(default_factory=list)
+    generated_at: str

@@ -59,6 +59,8 @@ from jarvis_shared.rest_models import (
     FactCreate,
     FactRecord,
     FactUpdate,
+    MemoryEntityCard,
+    MemoryGraph,
     GoalCreate,
     GoalRecord,
     GoalSecretSubmitRequest,
@@ -1698,7 +1700,7 @@ def _build_routine_scheduler(state: "JarvisCoreState") -> "RoutineScheduler":
     async def _nightly_consolidation() -> None:
         runtime = state.ensure_runtime()
         try:
-            summary = await asyncio.to_thread(runtime.memory_engine.consolidate_nightly)
+            summary = await runtime.memory_engine.consolidate_nightly_async(runtime.router)
             logger.info("Consolidation nocturne : %s", summary)
         except Exception:
             logger.exception("Echec de la consolidation nocturne")
@@ -3258,6 +3260,19 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
 
     # === Memoire ===
 
+    @application.get("/api/memory/graph", response_model=MemoryGraph)
+    def get_memory_graph() -> MemoryGraph:
+        runtime = core_state.ensure_runtime()
+        return runtime.memory_engine.graph_snapshot()
+
+    @application.get("/api/memory/entities/{entity_id}", response_model=MemoryEntityCard)
+    def get_memory_entity(entity_id: str) -> MemoryEntityCard:
+        runtime = core_state.ensure_runtime()
+        card = runtime.memory_engine.entity_card(entity_id)
+        if card is None:
+            raise HTTPException(status_code=404, detail="Fiche introuvable.")
+        return card
+
     @application.get("/api/facts", response_model=list[FactRecord])
     def get_facts(
         q: str | None = None,
@@ -3272,6 +3287,45 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
 
     @application.post("/api/facts", response_model=FactRecord)
     def create_fact(payload: FactCreate) -> FactRecord:
+        if core_state.runtime is not None:
+            from jarvis_shared.models import Sensitivity as _Sens
+
+            raw_sens = str(
+                payload.sensitivity.value
+                if hasattr(payload.sensitivity, "value")
+                else payload.sensitivity
+            ).lower()
+            if raw_sens in ("tres_prive", "très privé", "tres prive"):
+                sens = _Sens.HIGHLY_PRIVATE
+            elif raw_sens in ("prive", "privé"):
+                sens = _Sens.PRIVATE
+            else:
+                sens = _Sens.NORMAL
+            fact = core_state.runtime.memory_engine.save_fact(
+                subject=payload.subject,
+                predicate=payload.predicate,
+                obj=payload.object,
+                text=payload.text,
+                category=payload.category,
+                confidence=payload.confidence,
+                source=payload.source,
+                sensitivity=sens,
+            )
+            return FactRecord(
+                id=fact.id,
+                subject=fact.subject,
+                predicate=fact.predicate,
+                object=fact.object,
+                text=fact.text,
+                category=fact.category,
+                confidence=fact.confidence,
+                source=fact.source,
+                sensitivity=payload.sensitivity,
+                created_at=fact.created_at,
+                updated_at=fact.updated_at,
+                last_used_at=fact.last_used_at,
+                superseded_by=fact.superseded_by,
+            )
         return core_state.db.create_fact(payload)
 
     @application.patch("/api/facts/{fact_id}", response_model=FactRecord)
@@ -3283,7 +3337,20 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
 
     @application.delete("/api/facts/{fact_id}")
     def remove_fact(fact_id: str) -> dict[str, bool]:
-        ok = core_state.db.delete_fact(fact_id)
+        if core_state.runtime is not None:
+            existing = core_state.runtime.memory_engine.storage.get_fact_by_id(fact_id)
+            if existing is None or existing.superseded_by is not None:
+                raise HTTPException(status_code=404, detail="Fait introuvable.")
+            core_state.runtime.memory_engine.entities.archive_fact(fact_id, "oubli_utilisateur")
+            return {"deleted": True}
+        with core_state.db._connect() as conn:
+            cur = conn.execute(
+                "UPDATE facts SET superseded_by = 'oubli_utilisateur', archived_reason = 'oubli_utilisateur' "
+                "WHERE id = ? AND superseded_by IS NULL",
+                (fact_id,),
+            )
+            conn.commit()
+            ok = cur.rowcount > 0
         if not ok:
             raise HTTPException(status_code=404, detail="Fait introuvable.")
         return {"deleted": True}

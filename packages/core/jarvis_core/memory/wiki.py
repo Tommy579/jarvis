@@ -6,10 +6,9 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+MANUAL_PAGES: frozenset[str] = frozenset({"rules.md"})
+
 DEFAULT_WIKI_PAGES: dict[str, str] = {
-    "moi.md": "# Profil de Tom\n\n- Langue : fr\n- Fuseau : Europe/Paris\n",
-    "famille.md": "# Entourage et contacts proches\n\n",
-    "preferences.md": "# Preferences et gouts\n\n",
     "rules.md": (
         "# Regles procedurales pour Jarvis\n\n"
         "- Ne jamais interrompre entre 23h00 et 08h00 sauf alerte critique (niveau 4) ou panne serveur non acquittee après 20 min.\n"
@@ -18,10 +17,10 @@ DEFAULT_WIKI_PAGES: dict[str, str] = {
         "- Tâches complexes et sous-agents : pour les tâches complexes, le moteur principal (modèle choisi par l'utilisateur) orchestre et subdivise le travail en priorité via `delegate_subagent` ou `start_goal` avec les modèles standards (Gemini, DeepSeek, etc.) et synthétise leurs résultats. Réserver `run_cli_subagent` (`agy` ou `hermes`) uniquement aux demandes explicites de l'utilisateur ou en dernier recours.\n"
         "- Fenêtre Motion / Artifacts Visuels 2D & 3D : utiliser `present_visual_artifact` uniquement avec parcimonie (électronique/hardware Raspberry Pi/Arduino, architecture technique, mécanisme physique ou demande explicite de schéma/animation/3D), en plaçant la narration étape par étape dans `steps[].spoken_text`.\n"
     ),
-    "projets/jarvis.md": "# Projet JARVIS 2.0 (Jarvis IRL)\n\n- Stack : Python 3.12 (jarvis-core, jarvis-desktop) + React/Three.js (jarvis-web)\n",
 }
 
 _LEGACY_SLUG_ALIASES: dict[str, tuple[str, ...]] = {
+    "moi.md": ("Tom.md",),
     "preferences.md": ("préférences.md",),
     "rules.md": ("regles.md",),
     "sante.md": ("santé.md",),
@@ -98,9 +97,39 @@ class MarkdownWiki:
         if commit_message:
             self.commit_changes(commit_message)
 
-    def commit_changes(self, message: str | None = None) -> bool:
-        if not self.auto_git:
+    def _ensure_git_repo(self) -> None:
+        if (self.root_dir / ".git").exists():
+            return
+        try:
+            subprocess.run(
+                ["git", "init"],
+                cwd=self.root_dir,
+                capture_output=True,
+                check=False,
+                timeout=5,
+            )
+            subprocess.run(
+                ["git", "config", "user.name", "JARVIS Wiki"],
+                cwd=self.root_dir,
+                capture_output=True,
+                check=False,
+                timeout=5,
+            )
+            subprocess.run(
+                ["git", "config", "user.email", "jarvis@local"],
+                cwd=self.root_dir,
+                capture_output=True,
+                check=False,
+                timeout=5,
+            )
+        except Exception:
+            pass
+
+    def commit_changes(self, message: str | None = None, force: bool = False) -> bool:
+        if not self.auto_git and not force:
             return False
+        if force:
+            self._ensure_git_repo()
         msg = (
             message or f"Consolidation wiki {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}"
         )

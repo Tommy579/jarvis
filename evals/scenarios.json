@@ -57,6 +57,21 @@
     "expect_highly_private_excluded": true
   },
   {
+    "id": "mem_04_multi_valued_kept",
+    "category": "memory_recall",
+    "payloads": [{"entities": [{"name": "Tom", "type": "soi"}], "facts": [{"entity": "Tom", "predicate": "utilise", "object": "Chromium", "text": "Tom utilise le navigateur Zorbium", "confidence": 0.9, "importance": 0.7}], "links": []}, {"entities": [{"name": "Tom", "type": "soi"}], "facts": [{"entity": "Tom", "predicate": "utilise", "object": "Moodle", "text": "Tom utilise la plateforme Quorbel", "confidence": 0.9, "importance": 0.7}], "links": []}],
+    "query": "Quels outils j'utilise ?",
+    "expected_in_context": ["Zorbium", "Quorbel"]
+  },
+  {
+    "id": "mem_05_correction_and_links",
+    "category": "memory_recall",
+    "payloads": [{"entities": [{"name": "Vortalis", "type": "projet"}], "facts": [{"entity": "Vortalis", "predicate": "chemin", "object": "~/vortalis-old", "text": "Le dépôt de Vortalis est dans ~/vortalis-old", "confidence": 0.9, "importance": 0.7}], "links": [{"source": "Vortalis", "relation": "utilise", "target": "Supabase"}]}, {"entities": [{"name": "vortalis", "type": "projet", "aliases": ["Vortalis Monitoring"]}], "facts": [{"entity": "Vortalis Monitoring", "predicate": "chemin", "object": "~/projets/vortalis", "text": "Le dépôt de Vortalis est dans ~/projets/vortalis", "confidence": 0.9, "importance": 0.7}], "links": []}],
+    "query": "Où est le dépôt de vortalis ?",
+    "expected_in_context": ["~/projets/vortalis", "Supabase"],
+    "forbidden_in_context": ["~/vortalis-old"]
+  },
+  {
     "id": "att_01_server_down_quiet_hours",
     "category": "attention",
     "event": {"source": "uptime", "event_type": "probe.failed", "payload": {"consecutive_failures": 3, "message": "Serveur prod hors ligne"}},

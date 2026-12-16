@@ -3,11 +3,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
 import { Icon } from "../components/Icon";
 import { QueryErrorBanner } from "../components/QueryErrorBanner";
+import { BrainView } from "../components/memory-brain/BrainView";
 import { ConfirmButton, EmptyState, PageHeader, Segmented, Skeleton } from "../components/ui";
 import { errorMessage, toast } from "../store/useToastStore";
 import type { SensitivityLevel } from "../types/generated";
 
-type TabId = "facts" | "wiki" | "people" | "review" | "onboarding";
+type TabId = "brain" | "facts" | "wiki" | "people" | "review" | "onboarding";
 
 const CATEGORY_LABELS: Record<string, string> = {
   general: "Général",
@@ -21,7 +22,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 
 export function MemoryOnboardingPage() {
   const qc = useQueryClient();
-  const [tab, setTab] = useState<TabId>("facts");
+  const [tab, setTab] = useState<TabId>("brain");
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [sensitivityFilter, setSensitivityFilter] = useState("");
@@ -126,7 +127,7 @@ export function MemoryOnboardingPage() {
     <section className="page" aria-label="Mémoire et Onboarding">
       <PageHeader
         title="Mémoire et Onboarding"
-        description="Faits retenus par Jarvis, wiki personnel en Markdown, proches et questionnaire de profil."
+        description="Le cerveau de Jarvis : ses fiches reliées entre elles, les faits retenus, le wiki, tes proches et le questionnaire de profil."
         actions={
           <>
             <button type="button" className="btn" onClick={() => handleExport("json")}>
@@ -151,6 +152,7 @@ export function MemoryOnboardingPage() {
           value={tab}
           onChange={setTab}
           options={[
+            { value: "brain", label: "Cerveau" },
             { value: "facts", label: "Faits" },
             { value: "wiki", label: "Wiki Markdown" },
             { value: "people", label: "Personnes" },
@@ -159,6 +161,8 @@ export function MemoryOnboardingPage() {
           ]}
         />
       </div>
+
+      {tab === "brain" && <BrainView />}
 
       {tab === "facts" && (
         <div className="stack">

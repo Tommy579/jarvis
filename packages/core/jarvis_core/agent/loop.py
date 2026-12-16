@@ -419,7 +419,7 @@ class AgentLoop:
             },
             {
                 "id": "wiki_profile",
-                "label": "Profil & Wiki (moi.md)",
+                "label": "Profil & fiches mémoire",
                 **bd["wiki_profile"],
             },
             {
