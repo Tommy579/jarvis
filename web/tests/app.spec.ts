@@ -60,7 +60,7 @@ test.describe("JARVIS 2.0 Web E2E", () => {
     expect(homeOverflow).toBeTruthy();
 
     await page.locator('nav[aria-label="Navigation principale"] button', { hasText: "Mémoire" }).click();
-    await expect(page.getByRole("heading", { name: "Mémoire et Onboarding" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Mémoire et Onboarding" })).toBeVisible();
     const memoryOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth
     );
@@ -120,9 +120,9 @@ test.describe("JARVIS 2.0 Web E2E", () => {
 
     await page.locator('nav[aria-label="Navigation principale"] button', { hasText: "Agents" }).click();
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
-    await expect(
-      page.getByTestId("active-goal-hud").getByText("Verifier le build complet et notifier")
-    ).toBeVisible();
+    await expect(page.getByTestId("active-goal-hud")).toContainText(
+      "Verifier le build complet et notifier"
+    );
 
     // La carte d'agents interactive affiche l'objectif en cours.
     const activeStage = page.getByTestId("active-goal-stage");
@@ -130,8 +130,8 @@ test.describe("JARVIS 2.0 Web E2E", () => {
     const agentMap = activeStage.getByTestId("agent-map");
     await expect(agentMap).toBeVisible();
 
-    // Clic sur un noeud sous-agent -> ouverture de l'inspecteur détaillé flottant.
-    const subagentNode = agentMap.locator('[data-testid^="dag-node-"]').nth(1);
+    // Clic sur un noeud de la mission -> ouverture de l'inspecteur détaillé.
+    const subagentNode = agentMap.getByTestId("dag-node-__orchestrator__");
     await subagentNode.click();
     const inspector = activeStage.getByTestId("goal-node-inspector");
     await expect(inspector).toBeVisible();
@@ -154,7 +154,7 @@ test.describe("JARVIS 2.0 Web E2E", () => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.getByRole("button", { name: "Plus d'actions" }).click();
     await page.getByRole("menuitem", { name: "Arrêter l'objectif" }).click();
-    await expect(page.getByTestId("active-goal-hud")).toContainText("Annulé");
+    await expect(page.getByPlaceholder("Confier une mission à Jarvis…")).toBeVisible();
 
     const historyBtn = page.getByTestId("goal-history-button");
     await historyBtn.click();

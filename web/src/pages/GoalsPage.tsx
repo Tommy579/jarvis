@@ -682,14 +682,11 @@ export function GoalsPage({ onOpenVault }: { onOpenVault?: () => void }) {
           <FamilyBar families={families} onPick={handlePickFamily} />
 
           <div className="agents-banners">
-            {goalsQuery.isError && (
-              <div data-testid="goals-error-banner">
-                <QueryErrorBanner
-                  query={goalsQuery}
-                  fallback="Impossible de charger les objectifs."
-                />
-              </div>
-            )}
+            <QueryErrorBanner
+              query={goalsQuery}
+              fallback="Impossible de charger les objectifs autonomes."
+              testId="goals-error-banner"
+            />
 
             {isArchivedReadOnly && archivedGoal && (
               <div className="goal-archive-banner" data-testid="archive-readonly-banner">

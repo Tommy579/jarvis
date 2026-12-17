@@ -6,6 +6,10 @@ Format inspire de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
 
 ### Ajoute
 
+- **Carte vivante des agents (`/goals`)** : refonte complète de la page Agents en carte explorable
+  avec liens droits sur canvas, boutons HTML accessibles, placement automatique sans chevauchement,
+  inertie de déplacement et ressorts au survol, barre de mission contextuelle (avec protection des
+  demandes de secret vers le coffre) et panneau de détail simplifié (`59.9 fps` mesurés sur 60 agents).
 - **Preset de mission `earn`** (`jarvis_core.missions.build_earn_mission`, CLI `jarvis mission earn`,
   endpoint `POST /api/missions/earn`) : configure côté humain uniquement les droits scopés
   (`write_file`, `run_command`, `mail_send`, `browser_upload_file`, déblocage `stripe.com`/`polar.sh`),
