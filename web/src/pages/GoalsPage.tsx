@@ -8,35 +8,11 @@ import { Icon } from "../components/Icon";
 import { QueryErrorBanner } from "../components/QueryErrorBanner";
 import { ConfirmButton, Skeleton } from "../components/ui";
 import { TIKTOK_AGENT_NODE_ID, computeAgentScene, layoutAgentScene } from "../lib/agentScene";
+import { ACTIVE_STATUSES, GOAL_STATUS_META } from "../lib/missionComposer";
 import { isSafeHttpUrl } from "../lib/safeUrl";
 import { useJarvisStore } from "../store/useJarvisStore";
 import { toast } from "../store/useToastStore";
 import type { GoalRecord, VentureStudioConfigUpdate } from "../types/generated";
-
-const GOAL_STATUS_META: Record<GoalRecord["status"], { label: string; cls: string }> = {
-  planning: { label: "Planification", cls: "badge badge--info" },
-  running: { label: "En cours", cls: "badge badge--info" },
-  verifying: { label: "Audit HOCS", cls: "badge badge--warn" },
-  waiting_user: { label: "Attente réponse", cls: "badge badge--warn" },
-  waiting_approval: { label: "Approbation requise", cls: "badge badge--warn" },
-  sleeping: { label: "En veille", cls: "badge badge--info" },
-  paused: { label: "En pause", cls: "badge" },
-  paused_budget: { label: "Budget atteint", cls: "badge badge--danger" },
-  completed: { label: "Accompli", cls: "badge badge--ok" },
-  failed: { label: "Échec", cls: "badge badge--danger" },
-  abandoned: { label: "Abandonné", cls: "badge badge--danger" },
-  cancelled: { label: "Annulé", cls: "badge" },
-};
-
-const ACTIVE_STATUSES = new Set<GoalRecord["status"]>([
-  "planning",
-  "running",
-  "verifying",
-  "waiting_user",
-  "waiting_approval",
-  "paused",
-  "paused_budget",
-]);
 
 const RECENT_FINISH_GRACE_MS = 5 * 60_000;
 
