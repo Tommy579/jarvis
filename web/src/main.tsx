@@ -6,6 +6,7 @@ import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { AuthGate } from "./components/AuthGate";
 import { installGlobalErrorHandlers } from "./lib/globalErrors";
 import "./styles/theme.css";
+import "./styles/agent-map.css";
 
 const queryClient = new QueryClient({
   defaultOptions: {

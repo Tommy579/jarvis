@@ -1,0 +1,623 @@
+/* Carte des agents : carte, agents, familles, zoom et barre de mission.
+   Réglages repris de la maquette validée (docs/superpowers/specs/2026-12-17-carte-agents-maquette.html).
+   Les couleurs viennent des jetons de theme.css ; seules les teintes des familles
+   (--hue, posé par le composant) et l'orange « à toi d'agir » sont propres à la carte. */
+
+@layer components {
+  :root {
+    /* Orange : ce qui attend Tom. 4,5:1 au moins sur --bg et --surface. */
+    --amap-ask: light-dark(oklch(0.52 0.15 35), oklch(0.77 0.12 45));
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Carte                                                               */
+  /* ------------------------------------------------------------------ */
+
+  .amap {
+    position: relative;
+    min-height: 0;
+    overflow: hidden;
+    /* Le focus d'un agent hors champ ne doit pas faire défiler la carte. */
+    overflow: clip;
+    background: var(--bg);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: grab;
+    contain: layout paint;
+  }
+  .amap[data-grabbing] {
+    cursor: grabbing;
+  }
+  .amap:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  /* Le canvas lit ici ses couleurs : color = accent, bordure = points de la grille. */
+  .amap__links {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    color: var(--accent);
+    border: 0 solid var(--text-3);
+  }
+  .amap__agents {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Agents                                                              */
+  /* ------------------------------------------------------------------ */
+
+  /* Le bouton fait 44 × 44 px, centré sur l'agent : c'est la zone cliquable minimale.
+     --r (rayon à l'écran, en px) est écrit par la boucle d'animation. */
+  .amap-node {
+    --k: calc(var(--r, 18) / 22);
+    /* 1 px écran, en unités du disque (100 unités = 2 × --r px). */
+    --px: calc(50 / var(--r, 18));
+    position: absolute;
+    left: -22px;
+    top: -22px;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: var(--text);
+    cursor: pointer;
+    pointer-events: auto;
+    touch-action: none;
+    transition: opacity 0.25s;
+    animation: amap-appear 0.3s var(--ease-out);
+  }
+  .amap-node:focus-visible {
+    outline: none;
+  }
+  .amap-node[data-emph],
+  .amap-node[aria-pressed="true"],
+  .amap-node:focus-visible {
+    z-index: 1;
+  }
+  @keyframes amap-appear {
+    from {
+      opacity: 0;
+    }
+  }
+
+  .amap-node__disc {
+    position: absolute;
+    inset: 0;
+    width: 44px;
+    height: 44px;
+    overflow: visible;
+    transform: scale(var(--k));
+    pointer-events: none;
+  }
+  .amap-node__face {
+    fill: var(--surface);
+    stroke: light-dark(oklch(0.74 0.03 var(--hue)), oklch(0.42 0.03 var(--hue)));
+    stroke-width: calc(1.25px * var(--px));
+    transition: stroke 0.2s, fill 0.2s;
+  }
+  .amap-node__icon {
+    color: light-dark(oklch(0.46 0.08 var(--hue)), oklch(0.8 0.07 var(--hue)));
+    stroke-width: 1.6;
+  }
+  .amap-node:hover .amap-node__face,
+  .amap-node[data-lit] .amap-node__face {
+    stroke: light-dark(oklch(0.5 0.06 var(--hue)), oklch(0.7 0.06 var(--hue)));
+  }
+
+  /* Jarvis : disque plein */
+  .amap-node[data-level="0"] .amap-node__face {
+    fill: light-dark(oklch(0.42 0.1 246), oklch(0.33 0.065 240));
+    stroke: light-dark(oklch(0.42 0.1 246), oklch(0.55 0.09 230));
+  }
+  .amap-node[data-level="0"] .amap-node__icon {
+    color: oklch(0.97 0.01 230);
+  }
+
+  /* Non configuré, en pause, arrêté, inconnu : contour pointillé */
+  .amap-node:is([data-state="unconfigured"], [data-state="paused"], [data-state="unknown"]) .amap-node__face {
+    fill: var(--bg);
+    stroke-dasharray: calc(3px * var(--px)) calc(3px * var(--px));
+  }
+  .amap-node:is([data-state="unconfigured"], [data-state="paused"], [data-state="unknown"], [data-state="checking"])
+    .amap-node__icon {
+    color: var(--text-2);
+  }
+
+  /* Au travail : contour et icône bleu accent, anneau si l'avancement est connu */
+  .amap-node[data-state="run"]:not([data-level="0"]) .amap-node__icon {
+    color: var(--accent);
+  }
+  .amap-node[data-state="run"]:not([data-level="0"]) .amap-node__face {
+    stroke: var(--accent);
+    stroke-width: calc(1.6px * var(--px));
+  }
+  .amap-node[data-ringed]:not([data-level="0"]) .amap-node__face {
+    stroke: transparent;
+  }
+  .amap-node__track,
+  .amap-node__arc {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: calc(2px * var(--px));
+    transition: stroke-dashoffset 0.4s linear;
+  }
+  .amap-node__track {
+    opacity: 0.22;
+  }
+
+  /* Focus clavier et sélection : un anneau fin à 6 px du disque */
+  .amap-node__focus {
+    r: calc(50px + 6.75px * var(--px));
+    fill: none;
+    stroke: var(--text);
+    stroke-width: calc(1.5px * var(--px));
+    opacity: 0;
+  }
+  .amap-node:focus-visible .amap-node__focus,
+  .amap-node[aria-pressed="true"] .amap-node__focus {
+    opacity: 1;
+  }
+
+  /* Pastilles : orange (à toi d'agir), rouge (bloqué), coche verte (terminé) */
+  .amap-node__badge {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 12px;
+    height: 12px;
+    margin: -6px 0 0 -6px;
+    border-radius: 50%;
+    display: none;
+    place-items: center;
+    box-shadow: 0 0 0 2.5px var(--bg);
+    transform: translate(calc(var(--r, 18) * 0.707px), calc(var(--r, 18) * -0.707px));
+  }
+  .amap-node[data-state="ask"] .amap-node__badge {
+    display: grid;
+    background: var(--amap-ask);
+  }
+  .amap-node[data-state="blocked"] .amap-node__badge {
+    display: grid;
+    background: var(--danger);
+  }
+  .amap-node[data-state="done"] .amap-node__badge {
+    display: grid;
+    width: 16px;
+    height: 16px;
+    margin: -8px 0 0 -8px;
+    background: var(--ok);
+    color: light-dark(white, oklch(0.17 0.03 160));
+  }
+  .amap-node__badge svg {
+    stroke-width: 3;
+  }
+
+  /* Nom et statut, au-dessus ou en dessous, du côté le plus libre */
+  .amap-node__label {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: max-content;
+    max-width: 220px;
+    line-height: 1.25;
+    text-align: center;
+    pointer-events: none;
+    transform: translate(-50%, calc(var(--r, 18) * 1px + 11px));
+    transition: opacity 0.2s;
+    text-shadow: 0 0 5px var(--bg), 0 0 5px var(--bg), 0 0 10px var(--bg);
+  }
+  .amap-node[data-label="up"] .amap-node__label {
+    top: auto;
+    bottom: 50%;
+    transform: translate(-50%, calc(var(--r, 18) * -1px - 11px));
+  }
+  .amap-node__name {
+    font-size: 13.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .amap-node[data-level="0"] .amap-node__name {
+    font-family: var(--font-display);
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .amap-node[data-level="1"] .amap-node__name {
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .amap-node__status {
+    display: none;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    color: var(--text-2);
+  }
+  .amap-node:is([data-state="unconfigured"], [data-state="paused"], [data-state="unknown"], [data-state="checking"])
+    .amap-node__name {
+    color: var(--text-2);
+  }
+  .amap[data-zoom="near"] .amap-node__status,
+  .amap-node:is([data-state="run"], [data-state="ask"], [data-state="blocked"], :hover, :focus-visible, [data-emph], [aria-pressed="true"])
+    .amap-node__status {
+    display: block;
+  }
+  .amap-node[data-state="run"] .amap-node__status {
+    color: var(--accent);
+  }
+  .amap-node[data-state="ask"] .amap-node__status {
+    color: var(--amap-ask);
+    font-weight: 500;
+  }
+  .amap-node[data-state="blocked"] .amap-node__status {
+    color: var(--danger);
+    font-weight: 500;
+  }
+  /* De loin, les petits agents calmes perdent leur nom. */
+  .amap[data-zoom="far"]
+    .amap-node[data-level="2"]:not([data-state="run"], [data-state="ask"], [data-state="blocked"], :hover, :focus-visible, [data-emph], [aria-pressed="true"])
+    .amap-node__label {
+    opacity: 0;
+  }
+  /* Survol : les agents non reliés s'estompent. */
+  .amap[data-dim] .amap-node:not([data-lit]) {
+    opacity: 0.38;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Zoom                                                                */
+  /* ------------------------------------------------------------------ */
+
+  .amap__zoom {
+    position: absolute;
+    z-index: 4;
+    right: calc(var(--amap-inset-right, 0px) + 24px);
+    bottom: calc(var(--amap-inset-bottom, 0px) + 22px);
+    display: flex;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+    cursor: auto;
+  }
+  .amap__zoom button {
+    display: grid;
+    place-items: center;
+    min-width: 44px;
+    height: 44px;
+    padding: 0 10px;
+    border: 0;
+    background: none;
+    color: var(--text);
+    font-size: var(--fs-sm);
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--dur);
+  }
+  .amap__zoom button:hover {
+    background: var(--surface-2);
+  }
+  .amap__zoom button:focus-visible {
+    outline-offset: -3px;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Familles                                                            */
+  /* ------------------------------------------------------------------ */
+
+  .family-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    width: max-content;
+    max-width: 100%;
+    padding: 3px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--surface);
+  }
+  .family-bar__item {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 7px;
+    background: none;
+    color: var(--text-2);
+    font-size: var(--fs-sm);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color var(--dur), color var(--dur);
+  }
+  .family-bar__item:hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+  .family-bar__dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: light-dark(oklch(0.55 0.09 var(--hue)), oklch(0.74 0.085 var(--hue)));
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Barre de mission                                                    */
+  /* ------------------------------------------------------------------ */
+
+  .mission-dock {
+    position: absolute;
+    z-index: 5;
+    left: 24px;
+    bottom: 22px;
+    width: min(560px, calc(100% - 210px));
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+    box-shadow: 0 8px 24px -16px oklch(0 0 0 / 0.5);
+  }
+  .mission-dock .btn,
+  .mission-dock .icon-btn,
+  .mission-dock .select {
+    min-height: 44px;
+  }
+  .mission-dock .btn {
+    font-size: var(--fs-md);
+  }
+  .mission-dock .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  /* Texte blanc sur l'accent foncé : 4,5:1 au moins, en clair comme en sombre. */
+  .mission-dock .btn--primary {
+    background: var(--accent);
+  }
+  .mission-dock .btn--primary:hover:not(:disabled) {
+    background: color-mix(in oklch, var(--accent) 88%, var(--text));
+  }
+
+  .mission-dock__mission {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 12px;
+    align-items: center;
+    padding: 6px 6px 10px 10px;
+  }
+  .mission-dock__heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 10px;
+    min-width: 0;
+  }
+  .mission-dock__title,
+  .mission-dock__switcher {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+  .mission-dock__title {
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mission-dock__switcher {
+    max-width: 100%;
+    font-weight: 600;
+  }
+  .mission-dock__progress {
+    color: var(--text-2);
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+  }
+  .mission-dock__actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* Plus d'actions : le menu s'ouvre au-dessus de son bouton. */
+  .mission-dock__more {
+    position: relative;
+  }
+  .mission-dock__menu {
+    position: absolute;
+    z-index: 6;
+    right: 0;
+    bottom: calc(100% + 8px);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 220px;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--surface);
+    box-shadow: var(--shadow-pop);
+  }
+  .mission-dock__menu button {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 10px;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: none;
+    color: var(--text);
+    font-size: var(--fs-sm);
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .mission-dock__menu button:hover:not(:disabled) {
+    background: var(--surface-2);
+  }
+  .mission-dock__menu button:disabled {
+    color: var(--text-2);
+    cursor: not-allowed;
+  }
+  .mission-dock__menu .btn {
+    justify-content: flex-start;
+    font-size: var(--fs-sm);
+    font-weight: 500;
+  }
+  .mission-dock__menu .is-danger,
+  .mission-dock__menu .btn--danger {
+    color: var(--danger);
+  }
+  .mission-dock__menu .btn--danger.is-armed {
+    background: var(--danger-soft);
+  }
+
+  /* Zones annoncées : toujours présentes, sans place quand elles sont vides. */
+  .mission-dock__reason,
+  .mission-dock__error,
+  .mission-dock__notices {
+    margin: 0 6px 8px;
+  }
+  .mission-dock__reason:empty,
+  .mission-dock__notices:empty {
+    margin: 0;
+  }
+  .mission-dock__reason {
+    max-height: 7.5em;
+    overflow: auto;
+    color: var(--text-2);
+    font-size: 14px;
+  }
+  .mission-dock__reason.is-ask {
+    color: var(--amap-ask);
+    font-weight: 500;
+  }
+  .mission-dock__error {
+    color: var(--danger);
+    font-size: 14px;
+  }
+  .mission-dock__notices {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 30vh;
+    overflow: auto;
+  }
+  .mission-dock__notice {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--surface-2);
+    font-size: 14px;
+  }
+  .mission-dock__notice-message {
+    color: var(--text);
+  }
+  .mission-dock__notice-text {
+    margin: 0;
+    padding-left: 10px;
+    border-left: 2px solid var(--line-strong);
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+  .mission-dock__notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .mission-dock__vault {
+    width: 100%;
+  }
+  .mission-dock__form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .mission-dock__back {
+    flex: 1 0 100%;
+  }
+  .mission-dock__input {
+    flex: 1 1 12rem;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: var(--fs-md);
+  }
+  .mission-dock__input::placeholder {
+    color: var(--text-2);
+    opacity: 1;
+  }
+  .mission-dock__input:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .mission-dock__budget {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-2);
+    font-size: 14px;
+  }
+  .mission-dock__amount {
+    width: 6.5rem;
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  @media (max-width: 760px) {
+    .family-bar {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      touch-action: pan-x;
+    }
+    .mission-dock {
+      left: 10px;
+      right: 10px;
+      bottom: 10px;
+      width: auto;
+    }
+    .amap__zoom {
+      right: calc(var(--amap-inset-right, 0px) + 10px);
+      bottom: calc(var(--amap-inset-bottom, 0px) + 10px);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .amap-node,
+    .amap-node *,
+    .amap__zoom button,
+    .family-bar__item {
+      transition: none;
+      animation: none;
+    }
+  }
+}
