@@ -14,6 +14,7 @@ cd "$ROOT_DIR"
 # Tout ce que le lanceur et jarvis-core creent (journaux, base, wiki, sauvegardes)
 # contient des donnees personnelles ou le jeton d'acces : proprietaire seul.
 umask 077
+ulimit -n 65536 2>/dev/null || true
 
 ENV_FILE="$ROOT_DIR/.env"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/jarvis"

@@ -3223,6 +3223,235 @@
     color: var(--text-2);
   }
 
+  /* Agent CEO — Venture Studio */
+  .ceo-studio {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 14px;
+    border-radius: var(--r-lg);
+    border: 1px solid var(--line);
+    background: color-mix(in oklch, var(--surface) 92%, transparent);
+    backdrop-filter: blur(10px);
+  }
+  .ceo-studio__banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 14px;
+  }
+  .ceo-studio__identity {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .ceo-studio__ceo-badge {
+    font-weight: 700;
+    letter-spacing: 0.04em;
+  }
+  .ceo-studio__title {
+    font-family: var(--font-display);
+    font-size: var(--fs-sm);
+    color: var(--text);
+  }
+  .ceo-studio__meta {
+    font-size: var(--fs-xs);
+    color: var(--text-3);
+  }
+  .ceo-studio__pause-reason {
+    font-size: var(--fs-xs);
+    color: var(--warn);
+  }
+  .ceo-studio__kpis {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+  }
+  .ceo-studio__kpi strong {
+    color: var(--text);
+  }
+  .ceo-studio__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .ceo-studio__config {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+  .ceo-studio__field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: var(--fs-xs);
+    color: var(--text-3);
+    min-width: 110px;
+  }
+  .ceo-studio__types {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    padding: 4px 0;
+  }
+  .ceo-studio__type-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+  }
+  .ceo-studio__ventures {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 8px;
+    max-height: 185px;
+    overflow-y: auto;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+  }
+  .ceo-venture-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+  }
+  .ceo-venture-card__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .ceo-venture-card__title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .ceo-venture-card__name {
+    font-size: var(--fs-xs);
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ceo-venture-card__metrics {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 0.72rem;
+    color: var(--text-2);
+  }
+  .ceo-venture-card__reason {
+    margin: 0;
+    font-size: 0.72rem;
+    color: var(--danger);
+  }
+  .ceo-venture-card__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .ceo-studio__decisions {
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+    max-height: 150px;
+    overflow-y: auto;
+  }
+  .ceo-studio__empty {
+    margin: 0;
+    font-size: var(--fs-xs);
+    color: var(--text-3);
+  }
+  .ceo-decisions-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .ceo-decision-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+  }
+  .ceo-decision-item__rationale {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ceo-decision-item__time {
+    color: var(--text-3);
+    flex-shrink: 0;
+  }
+  .ceo-sidepanel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .ceo-sidepanel__status-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ceo-sidepanel__kpis {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+  }
+  .ceo-sidepanel__kpis strong {
+    color: var(--text);
+  }
+  .ceo-sidepanel__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .ceo-sidepanel__config {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+  .ceo-sidepanel__config .ceo-studio__types,
+  .ceo-sidepanel__config button[type="submit"] {
+    grid-column: 1 / -1;
+  }
+  .ceo-sidepanel__ventures {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .ceo-venture-funnel {
+    margin: 0;
+    font-size: var(--fs-xs);
+    color: var(--text);
+  }
+
   .goal-launch-popover {
     position: absolute;
     top: calc(100% + 8px);
@@ -4165,6 +4394,10 @@
     pointer-events: none;
     transition: none;
   }
+  .agent-map__viewport[data-panning="true"] .agent-edge,
+  .agent-map__viewport[data-panning="true"] .agent-edge__base {
+    transition: none;
+  }
   .agent-map__svg {
     position: absolute;
     top: 0;
@@ -4174,6 +4407,15 @@
     overflow: visible;
     pointer-events: none;
     z-index: 1;
+  }
+  .agent-map__particles {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+    z-index: 2;
   }
 
   [data-tone="accent"] {
@@ -4245,10 +4487,27 @@
     opacity: 1;
   }
   .agent-edge__particle {
-    fill: var(--eco-tone, var(--edge-active));
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 5.2px;
+    height: 5.2px;
+    margin: -2.6px 0 0 -2.6px;
+    border-radius: 50%;
+    background: var(--eco-tone, var(--edge-active));
     offset-rotate: 0deg;
+    will-change: offset-distance, opacity, transform;
+    contain: layout style paint;
     animation: agent-edge-particle 2.4s linear infinite;
     opacity: 0.85;
+  }
+  .agent-edge__particle[data-connected="true"] {
+    width: 6.2px;
+    height: 6.2px;
+    margin: -3.1px 0 0 -3.1px;
+  }
+  .agent-edge__particle[data-dimmed="true"] {
+    opacity: 0.16;
   }
   @keyframes agent-edge-particle {
     0% {
@@ -4287,6 +4546,7 @@
     z-index: 3;
     transform: translate3d(calc(-50% + var(--dx)), calc(-50% + var(--dy)), 0);
     scale: 1;
+    contain: layout style;
     transition: scale 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
   }
   .agent-node[data-size="main"] {
@@ -4443,6 +4703,7 @@
     height: 40px;
   }
   .agent-node[data-availability="active"] .agent-node__halo {
+    will-change: transform, opacity;
     animation: goal-point-ripple 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
   }
   .agent-node[data-status="completed"] .agent-node__halo {
@@ -5478,7 +5739,7 @@
   }
   .goal-inspector__stats {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--sp-2);
   }
   .goal-inspector__stat {
@@ -6627,4 +6888,80 @@
       transition-duration: 0.01ms !important;
     }
   }
+}
+
+/* Sous-agent TikTok : compte, vidéos prêtes et carte de publication conforme. */
+.tiktok-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tiktok-panel__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.tiktok-panel__video {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.tiktok-panel__error {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--danger);
+  line-height: 1.45;
+}
+.tiktok-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.tiktok-card__preview {
+  width: 100%;
+  max-height: 320px;
+  border-radius: 8px;
+  background: #000;
+}
+.tiktok-card__account {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-1);
+}
+.tiktok-card__group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.tiktok-card__group label,
+.tiktok-card__check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.tiktok-card__consent {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--text-3);
+  line-height: 1.45;
+}
+.tiktok-card__consent a {
+  color: var(--accent);
 }

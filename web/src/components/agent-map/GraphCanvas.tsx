@@ -16,6 +16,7 @@ import {
   type ReactiveGraphNode,
 } from "../../hooks/usePointerReactiveGraph";
 import {
+  CEO_ORCHESTRATOR_NODE_ID,
   GENERAL_SUBAGENT_NODE_ID,
   HEARTBEAT_ORCHESTRATOR_NODE_ID,
   MAIN_AGENT_NODE_ID,
@@ -25,11 +26,12 @@ import {
 } from "../../lib/agentScene";
 import { buildCubicBezierPath } from "../../lib/goalTopology";
 import { formatModelLabel } from "../../lib/modelLabels";
-import { AgentEdge } from "./AgentEdge";
+import { AgentEdge, AgentEdgeParticle } from "./AgentEdge";
 import { AgentNode } from "./AgentNode";
 import { MapControls } from "./MapControls";
 
 const PERMANENT_ORCHESTRATOR_IDS = new Set([
+  CEO_ORCHESTRATOR_NODE_ID,
   HEARTBEAT_ORCHESTRATOR_NODE_ID,
   TRADING_ORCHESTRATOR_NODE_ID,
   GENERAL_SUBAGENT_NODE_ID,
@@ -132,7 +134,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
 
   useLayoutEffect(() => {
     measureViewport();
-  }, [measureViewport, laidOut]);
+  }, [measureViewport]);
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -219,7 +221,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     [edges]
   );
 
-  const { registerNodeRef, registerEdgeGroupRef } = usePointerReactiveGraph({
+  const { registerNodeRef, registerEdgeGroupRef, registerParticleRef } = usePointerReactiveGraph({
     planeRef: viewportRef,
     worldRef,
     spotlightRef,
@@ -371,6 +373,27 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
               );
             })}
           </svg>
+
+          <div className="agent-map__particles" aria-hidden="true">
+            {edges.map((item) => {
+              const isActive =
+                item.edge.availability === "active" || item.edge.state === "active";
+              if (!isActive) return null;
+              const isConnected =
+                activeFocusId !== null &&
+                (item.edge.fromId === activeFocusId || item.edge.toId === activeFocusId);
+              const isDimmed = activeFocusId !== null && !isConnected;
+              return (
+                <AgentEdgeParticle
+                  key={item.edge.id}
+                  item={item}
+                  connected={isConnected}
+                  dimmed={isDimmed}
+                  registerRef={registerParticleRef(item.edge.id)}
+                />
+              );
+            })}
+          </div>
 
           {nodes.map((item, idx) => {
             const id = item.node.id;

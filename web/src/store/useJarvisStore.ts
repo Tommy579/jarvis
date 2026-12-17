@@ -73,6 +73,7 @@ export interface JarvisStoreState {
   artifactPlaying: boolean;
   artifactMinimized: boolean;
   artifactViewMode: "2d" | "3d";
+  ventureSyncSeq: number;
 
   setTheme: (theme: JarvisTheme) => void;
   setActiveModel: (model: string) => void;
@@ -324,6 +325,7 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
   artifactPlaying: false,
   artifactMinimized: false,
   artifactViewMode: "3d",
+  ventureSyncSeq: 0,
 
   setTheme: (theme) => {
     if (typeof document !== "undefined") {
@@ -985,6 +987,12 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
           artifactPlaying: false,
           artifactMinimized: false,
         });
+        break;
+      }
+      case "ceo_status_updated":
+      case "venture_updated":
+      case "ceo_decision_logged": {
+        set((prev) => ({ ventureSyncSeq: prev.ventureSyncSeq + 1 }));
         break;
       }
       default: {

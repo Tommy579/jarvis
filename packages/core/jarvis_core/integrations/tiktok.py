@@ -147,8 +147,7 @@ class TikTokIntegration(BaseIntegration):
     def tools(self) -> list[str]:
         return [
             "tiktok_creator_info",
-            "tiktok_upload_draft",
-            "tiktok_publish_video",
+            "tiktok_prepare_post",
             "tiktok_publish_status",
         ]
 
@@ -168,7 +167,9 @@ class TikTokIntegration(BaseIntegration):
         """Consulte le profil de base du compte TikTok (scope user.info.basic)."""
         resp = await self._oauth_request(
             "GET",
-            f"{_TIKTOK_API_BASE}/user/info/?fields=open_id,display_name,username",
+            # username exige user.info.profile, que Jarvis ne demande pas :
+            # TikTok refuserait toute la requete (scope_not_authorized).
+            f"{_TIKTOK_API_BASE}/user/info/?fields=open_id,display_name",
         )
         payload = _check_api_payload(resp)
         data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
@@ -279,6 +280,8 @@ class TikTokIntegration(BaseIntegration):
         disable_stitch: bool = False,
         video_cover_timestamp_ms: int = 1000,
         is_aigc: bool = False,
+        brand_content_toggle: bool = False,
+        brand_organic_toggle: bool = False,
     ) -> dict[str, Any]:
         """Publie directement une video sur TikTok (Direct Post)."""
         if privacy_level not in _ALLOWED_PRIVACY_LEVELS:
@@ -294,6 +297,8 @@ class TikTokIntegration(BaseIntegration):
             "disable_comment": bool(disable_comment),
             "disable_stitch": bool(disable_stitch),
             "video_cover_timestamp_ms": max(0, int(video_cover_timestamp_ms)),
+            "brand_content_toggle": bool(brand_content_toggle),
+            "brand_organic_toggle": bool(brand_organic_toggle),
         }
         if is_aigc:
             post_info["is_aigc"] = True
@@ -343,6 +348,33 @@ class TikTokIntegration(BaseIntegration):
             "status": data.get("status"),
             "data": data,
         }
+
+    async def get_video_stats(self, limit: int = 20) -> dict[str, Any]:
+        """Consulte les statistiques des videos publiees (scope video.list) sans lever d'exception."""
+        if not self.access_token:
+            return {"status": "missing_scope_or_unconfigured"}
+        try:
+            max_count = max(1, min(int(limit), 20))
+            resp = await self._oauth_request(
+                "POST",
+                f"{_TIKTOK_API_BASE}/video/list/?fields=id,title,view_count,like_count,comment_count,share_count,create_time",
+                headers={"Content-Type": "application/json; charset=UTF-8"},
+                json={"max_count": max_count},
+            )
+            payload = _check_api_payload(resp)
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+            videos = data.get("videos") if isinstance(data.get("videos"), list) else []
+            posts_count = len(videos)
+            total_views = sum(int(v.get("view_count") or 0) for v in videos if isinstance(v, dict))
+            avg_views = round(total_views / posts_count, 1) if posts_count > 0 else 0.0
+            return {
+                "status": "ok",
+                "posts_count": posts_count,
+                "total_views": total_views,
+                "avg_views": avg_views,
+            }
+        except Exception:
+            return {"status": "missing_scope_or_unconfigured"}
 
     async def sync(self, db: MemoryDatabase) -> dict[str, Any]:
         if not self.enabled:

@@ -20,6 +20,7 @@ from jarvis_shared.rest_models import (
     ApprovalItem,
     AutonomousTaskRecord,
     AutonomyAuditEntry,
+    CeoDecisionRecord,
     ChatMessage,
     DailyUsageItem,
     FactCreate,
@@ -37,6 +38,7 @@ from jarvis_shared.rest_models import (
     SubagentRunRecord,
     SubtaskRecord,
     ToolCallRecord,
+    VentureRecord,
     WikiPage,
 )
 
@@ -390,6 +392,49 @@ MIGRATIONS: list[tuple[int, str]] = [
         7,
         """
         ALTER TABLE goals ADD COLUMN mission_config_json TEXT;
+        """,
+    ),
+    (
+        8,
+        """
+        CREATE TABLE IF NOT EXISTS ventures (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            venture_type TEXT NOT NULL DEFAULT 'micro_saas',
+            status TEXT NOT NULL DEFAULT 'ideating',
+            goal_id TEXT,
+            thesis TEXT NOT NULL DEFAULT '',
+            allocated_llm_budget_usd REAL NOT NULL DEFAULT 5.0,
+            allocated_spend_eur REAL NOT NULL DEFAULT 0.0,
+            llm_cost_usd REAL NOT NULL DEFAULT 0.0,
+            revenue_eur REAL NOT NULL DEFAULT 0.0,
+            visitors INTEGER NOT NULL DEFAULT 0,
+            paid_orders INTEGER NOT NULL DEFAULT 0,
+            pivot_count INTEGER NOT NULL DEFAULT 0,
+            kill_reason TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_evaluated_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_ventures_status ON ventures(status, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_ventures_goal ON ventures(goal_id);
+
+        CREATE TABLE IF NOT EXISTS ceo_decisions (
+            id TEXT PRIMARY KEY,
+            venture_id TEXT,
+            action TEXT NOT NULL,
+            rationale TEXT NOT NULL,
+            metrics_snapshot_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ceo_decisions_created ON ceo_decisions(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_ceo_decisions_venture ON ceo_decisions(venture_id, created_at DESC);
+        """,
+    ),
+    (
+        9,
+        """
+        ALTER TABLE ventures ADD COLUMN last_pivoted_at TEXT;
         """,
     ),
     (
@@ -2292,3 +2337,152 @@ class MemoryDatabase:
                 )
                 for r in rows
             ]
+
+    # === Venture Studio ===
+
+    @staticmethod
+    def _row_to_venture(row: sqlite3.Row) -> VentureRecord:
+        return VentureRecord(
+            id=str(row["id"]),
+            name=str(row["name"]),
+            venture_type=str(row["venture_type"] or "micro_saas"),  # type: ignore[arg-type]
+            status=str(row["status"] or "ideating"),  # type: ignore[arg-type]
+            goal_id=row["goal_id"],
+            thesis=str(row["thesis"] or ""),
+            allocated_llm_budget_usd=float(row["allocated_llm_budget_usd"] or 0.0),
+            allocated_spend_eur=float(row["allocated_spend_eur"] or 0.0),
+            llm_cost_usd=float(row["llm_cost_usd"] or 0.0),
+            revenue_eur=float(row["revenue_eur"] or 0.0),
+            visitors=int(row["visitors"] or 0),
+            paid_orders=int(row["paid_orders"] or 0),
+            pivot_count=int(row["pivot_count"] or 0),
+            last_pivoted_at=row["last_pivoted_at"] if "last_pivoted_at" in row.keys() else None,
+            kill_reason=row["kill_reason"],
+            created_at=str(row["created_at"]),
+            updated_at=str(row["updated_at"]),
+            last_evaluated_at=row["last_evaluated_at"],
+        )
+
+    def upsert_venture(self, record: VentureRecord) -> VentureRecord:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO ventures (
+                    id, name, venture_type, status, goal_id, thesis,
+                    allocated_llm_budget_usd, allocated_spend_eur, llm_cost_usd,
+                    revenue_eur, visitors, paid_orders, pivot_count, last_pivoted_at, kill_reason,
+                    created_at, updated_at, last_evaluated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    venture_type = excluded.venture_type,
+                    status = excluded.status,
+                    goal_id = excluded.goal_id,
+                    thesis = excluded.thesis,
+                    allocated_llm_budget_usd = excluded.allocated_llm_budget_usd,
+                    allocated_spend_eur = excluded.allocated_spend_eur,
+                    llm_cost_usd = excluded.llm_cost_usd,
+                    revenue_eur = excluded.revenue_eur,
+                    visitors = excluded.visitors,
+                    paid_orders = excluded.paid_orders,
+                    pivot_count = excluded.pivot_count,
+                    last_pivoted_at = excluded.last_pivoted_at,
+                    kill_reason = excluded.kill_reason,
+                    updated_at = excluded.updated_at,
+                    last_evaluated_at = excluded.last_evaluated_at
+                """,
+                (
+                    record.id,
+                    record.name,
+                    record.venture_type,
+                    record.status,
+                    record.goal_id,
+                    record.thesis,
+                    float(record.allocated_llm_budget_usd),
+                    float(record.allocated_spend_eur),
+                    float(record.llm_cost_usd),
+                    float(record.revenue_eur),
+                    int(record.visitors),
+                    int(record.paid_orders),
+                    int(record.pivot_count),
+                    record.last_pivoted_at,
+                    record.kill_reason,
+                    record.created_at,
+                    record.updated_at,
+                    record.last_evaluated_at,
+                ),
+            )
+            conn.commit()
+        return record
+
+    def get_venture(self, venture_id: str) -> VentureRecord | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM ventures WHERE id = ?", (venture_id,)).fetchone()
+        return self._row_to_venture(row) if row else None
+
+    def list_ventures(self, status: str | None = None, limit: int = 100) -> list[VentureRecord]:
+        with self._connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM ventures WHERE status = ? ORDER BY updated_at DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM ventures ORDER BY updated_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [self._row_to_venture(r) for r in rows]
+
+    @staticmethod
+    def _row_to_ceo_decision(row: sqlite3.Row) -> CeoDecisionRecord:
+        try:
+            snap = json.loads(row["metrics_snapshot_json"] or "{}")
+            if not isinstance(snap, dict):
+                snap = {}
+        except Exception:
+            snap = {}
+        return CeoDecisionRecord(
+            id=str(row["id"]),
+            venture_id=row["venture_id"],
+            action=str(row["action"]),  # type: ignore[arg-type]
+            rationale=str(row["rationale"]),
+            metrics_snapshot=snap,
+            created_at=str(row["created_at"]),
+        )
+
+    def add_ceo_decision(self, decision: CeoDecisionRecord) -> CeoDecisionRecord:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO ceo_decisions (
+                    id, venture_id, action, rationale, metrics_snapshot_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    decision.id,
+                    decision.venture_id,
+                    decision.action,
+                    decision.rationale,
+                    json.dumps(decision.metrics_snapshot, ensure_ascii=False, default=str),
+                    decision.created_at,
+                ),
+            )
+            conn.commit()
+        return decision
+
+    def list_ceo_decisions(
+        self, venture_id: str | None = None, limit: int = 20
+    ) -> list[CeoDecisionRecord]:
+        with self._connect() as conn:
+            if venture_id:
+                rows = conn.execute(
+                    "SELECT * FROM ceo_decisions WHERE venture_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (venture_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM ceo_decisions ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [self._row_to_ceo_decision(r) for r in rows]

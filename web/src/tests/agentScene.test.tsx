@@ -6,6 +6,7 @@ import {
   GENERAL_SUBAGENT_NODE_ID,
   HEARTBEAT_ORCHESTRATOR_NODE_ID,
   MAIN_AGENT_NODE_ID,
+  TIKTOK_AGENT_NODE_ID,
   TRADING_ORCHESTRATOR_NODE_ID,
   computeAgentScene,
   layoutAgentScene,
@@ -862,5 +863,50 @@ describe("agentScene & GraphCanvas unifiés", () => {
     useJarvisStore.getState().setGoals([makeGoal()]);
     expect(useJarvisStore.getState().goals).toBe(goalsRef1);
     expect(useJarvisStore.getState().liveSubagents).toBe(liveRef1);
+  });
+});
+
+describe("nœud TikTok", () => {
+  const base = {
+    models: SAMPLE_MODELS,
+    sensors: [],
+    sphereState: "idle" as const,
+    wsConnected: true,
+    voiceMode: "off" as const,
+    thinkingMode: "auto" as const,
+    pendingTools: {},
+    alerts: [],
+    focusGoal: null,
+    liveSubagents: {},
+    mcpServers: [],
+    autonomyPolicy: null,
+  };
+
+  it("apparaît avec le compte connecté quand les clés TikTok sont configurées", () => {
+    const scene = computeAgentScene({
+      ...base,
+      tiktokStatus: {
+        connected: true,
+        open_id: "oid",
+        display_name: "Noopie",
+        client_configured: true,
+      },
+    });
+    const node = scene.nodesById[TIKTOK_AGENT_NODE_ID];
+    expect(node.label).toBe("TikTok");
+    expect(node.availability).toBe("potential");
+    expect(node.detail?.stats).toContainEqual({ label: "Compte", value: "Noopie" });
+  });
+
+  it("est inactif sans clé client TikTok", () => {
+    const scene = computeAgentScene({
+      ...base,
+      tiktokStatus: { connected: false, open_id: null, display_name: null, client_configured: false },
+    });
+    expect(scene.nodesById[TIKTOK_AGENT_NODE_ID].availability).toBe("inactive");
+    expect(scene.nodesById[TIKTOK_AGENT_NODE_ID].detail?.stats).toContainEqual({
+      label: "Compte",
+      value: "Non connecté",
+    });
   });
 });

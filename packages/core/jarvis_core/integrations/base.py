@@ -52,7 +52,6 @@ MICROSOFT_OAUTH_SCOPES = (
 
 TIKTOK_OAUTH_SCOPES = (
     "user.info.basic",
-    "video.upload",
     "video.publish",
 )
 

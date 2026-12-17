@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 from jarvis_shared.models import RiskLevel, utc_now_iso
-from jarvis_shared.rest_models import SecretCategory, VaultSecretMetadata
+from jarvis_shared.rest_models import SecretCategory, VaultSecretMetadata, VirtualCardStatus
 from pydantic import BaseModel
 
 from jarvis_core.security import SecretStore
@@ -17,6 +17,14 @@ VAULT_INDEX_SETTING_KEY = "secret_vault_index"
 VAULT_KEY_PREFIX = "JARVIS_VAULT_"
 _VAULT_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$")
 VAULT_PLACEHOLDER_RE = re.compile(r"\{\{vault:([A-Za-z_][A-Za-z0-9_.-]{0,127})\}\}")
+BLIND_ONLY_VAULT_KEYS: frozenset[str] = frozenset(
+    {
+        "VIRTUAL_CARD_NUMBER",
+        "VIRTUAL_CARD_EXP",
+        "VIRTUAL_CARD_CVC",
+        "VIRTUAL_CARD_HOLDER",
+    }
+)
 
 
 class SecretVault:
@@ -138,6 +146,10 @@ class SecretVault:
 
                 def _replace(match: re.Match[str]) -> str:
                     k = match.group(1)
+                    if k.upper() in BLIND_ONLY_VAULT_KEYS:
+                        raise KeyError(
+                            "Secret carte virtuelle reserve au paiement a l'aveugle : injection directe interdite."
+                        )
                     val = self.get_secret_value(k)
                     if val is None or val == "":
                         raise KeyError(
@@ -193,7 +205,11 @@ class VaultToolkit:
         self.vault = vault
 
     async def vault_list_keys(self, args: VaultListKeysArgs) -> dict[str, Any]:
-        items = self.vault.list_keys(category=args.category, domain=args.domain)
+        items = [
+            m
+            for m in self.vault.list_keys(category=args.category, domain=args.domain)
+            if m.key.upper() not in BLIND_ONLY_VAULT_KEYS
+        ]
         return {
             "ok": True,
             "count": len(items),
@@ -223,3 +239,99 @@ class VaultToolkit:
                 pass_model=True,
             )
         ]
+
+
+def save_virtual_card(
+    vault: SecretVault,
+    *,
+    number: str,
+    exp: str,
+    cvc: str,
+    holder: str,
+) -> VirtualCardStatus:
+    """Enregistre la carte virtuelle dans le coffre-fort sans jamais renvoyer le numero complet."""
+    digits = re.sub(r"[\s-]+", "", (number or "").strip())
+    if not digits.isdigit() or not (12 <= len(digits) <= 19):
+        raise ValueError("Numero de carte invalide (12 a 19 chiffres attendus).")
+    clean_exp = (exp or "").strip()
+    m_exp = re.fullmatch(r"(0[1-9]|1[0-2])/?(\d{2}|\d{4})", clean_exp)
+    if not m_exp:
+        raise ValueError("Date d'expiration invalide (format MM/YY attendu).")
+    yy = m_exp.group(2)[-2:]
+    normalized_exp = f"{m_exp.group(1)}/{yy}"
+    clean_cvc = (cvc or "").strip()
+    if not clean_cvc.isdigit() or not (3 <= len(clean_cvc) <= 4):
+        raise ValueError("CVC invalide (3 ou 4 chiffres attendus).")
+    clean_holder = " ".join((holder or "").strip().split())
+    if not clean_holder:
+        raise ValueError("Nom du titulaire requis.")
+
+    vault.put_secret(
+        "VIRTUAL_CARD_NUMBER", digits, category="card", label="Carte virtuelle (numero)"
+    )
+    vault.put_secret(
+        "VIRTUAL_CARD_EXP", normalized_exp, category="card", label="Carte virtuelle (exp)"
+    )
+    vault.put_secret("VIRTUAL_CARD_CVC", clean_cvc, category="card", label="Carte virtuelle (cvc)")
+    vault.put_secret(
+        "VIRTUAL_CARD_HOLDER", clean_holder, category="card", label="Carte virtuelle (titulaire)"
+    )
+    return VirtualCardStatus(configured=True, last4=digits[-4:], exp=normalized_exp)
+
+
+def get_virtual_card_status(vault: SecretVault | None) -> VirtualCardStatus:
+    """Retourne uniquement configured/last4/exp sans jamais exposer la carte complete."""
+    if vault is None:
+        return VirtualCardStatus(configured=False, last4="", exp="")
+    num = vault.get_secret_value("VIRTUAL_CARD_NUMBER") or ""
+    exp = vault.get_secret_value("VIRTUAL_CARD_EXP") or ""
+    cvc = vault.get_secret_value("VIRTUAL_CARD_CVC") or ""
+    digits = re.sub(r"\D+", "", num)
+    if len(digits) < 4 or not exp or not cvc:
+        return VirtualCardStatus(configured=False, last4="", exp="")
+    return VirtualCardStatus(configured=True, last4=digits[-4:], exp=exp)
+
+
+def delete_virtual_card(vault: SecretVault) -> bool:
+    """Supprime toutes les cles de carte virtuelle du coffre-fort."""
+    removed = False
+    for k in BLIND_ONLY_VAULT_KEYS:
+        if vault.delete_secret(k):
+            removed = True
+    return removed
+
+
+def get_virtual_card_secrets_blind(vault: SecretVault | None) -> dict[str, str] | None:
+    """Acces interne strictement reserve a pay_checkout_with_virtual_card."""
+    if vault is None:
+        return None
+    num = vault.get_secret_value("VIRTUAL_CARD_NUMBER") or ""
+    exp = vault.get_secret_value("VIRTUAL_CARD_EXP") or ""
+    cvc = vault.get_secret_value("VIRTUAL_CARD_CVC") or ""
+    holder = vault.get_secret_value("VIRTUAL_CARD_HOLDER") or ""
+    if not (num and exp and cvc and holder):
+        return None
+    return {"number": num, "exp": exp, "cvc": cvc, "holder": holder}
+
+
+def scrub_card_data(text: str, card: dict[str, str] | None) -> str:
+    """Supprime toute trace de numero de carte, CVC ou titulaire dans une chaine."""
+    out = str(text or "")
+    if not card or not out:
+        return out
+    num = re.sub(r"\D+", "", card.get("number", ""))
+    candidates: list[str] = []
+    if num:
+        candidates.append(num)
+        if len(num) >= 12:
+            groups = [num[i : i + 4] for i in range(0, len(num), 4)]
+            candidates.append(" ".join(groups))
+            candidates.append("-".join(groups))
+    for k in ("cvc", "holder", "exp"):
+        val = (card.get(k) or "").strip()
+        if len(val) >= 3:
+            candidates.append(val)
+    for secret in candidates:
+        if secret and secret in out:
+            out = out.replace(secret, "[REDACTED_CARD]")
+    return out

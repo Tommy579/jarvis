@@ -87,11 +87,6 @@ def format_approval_description(tool_name: str, args_dict: dict[str, Any]) -> st
         if len(body) > 400:
             body = f"{body[:400].rstrip()}…"
         return f"Envoi d'un mail\nÀ : {to}\nObjet : {subject}\nMessage : {body}"
-    if tool_name == "tiktok_publish_video":
-        title = str(args_dict.get("title", "")).strip()
-        privacy = str(args_dict.get("privacy_level") or "SELF_ONLY").strip()
-        source = str(args_dict.get("video_path") or args_dict.get("video_url") or "").strip()
-        return f"Publication TikTok ({privacy})\nTitre : {title}\nSource : {source}"
     if tool_name == "run_command":
         cmd = str(args_dict.get("command", "")).strip()
         cwd = str(args_dict.get("cwd") or "/").strip()
@@ -225,6 +220,11 @@ TOOL_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "check_revenue_balance",
             "spend_money",
             "wait_for_verification_code",
+            "create_payment_offer",
+            "deploy_project",
+            "get_funnel_metrics",
+            "register_domain",
+            "pay_checkout_with_virtual_card",
         ),
         (
             "objectif",

@@ -1,15 +1,29 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  CEO_ORCHESTRATOR_NODE_ID,
+  CEO_PORTFOLIO_NODE_ID,
   GENERAL_SUBAGENT_NODE_ID,
   HEARTBEAT_ORCHESTRATOR_NODE_ID,
+  TIKTOK_AGENT_NODE_ID,
   type AgentScene,
   type HeartbeatOrchestratorStatus,
   type SceneNode,
 } from "../../lib/agentScene";
+import { TikTokPublishPanel } from "./TikTokPublishPanel";
 import { EVENT_KIND_LABELS } from "../../lib/goalTopology";
 import { formatModelLabel } from "../../lib/modelLabels";
-import type { GoalEventRecord, GoalRecord, SubagentStatusPayload } from "../../types/generated";
+import type {
+  GoalEventRecord,
+  GoalRecord,
+  SubagentStatusPayload,
+  VentureStudioConfigUpdate,
+  VentureStudioOverview,
+} from "../../types/generated";
 import { Icon, type IconName } from "../Icon";
+import {
+  CeoSidePanelSection,
+  VentureDetailSidePanelSection,
+} from "../VentureStudioPanel";
 
 export type SidePanelTab = "details" | "journal";
 
@@ -31,6 +45,17 @@ interface SidePanelProps {
     env: "prod" | "local";
   }) => Promise<void>;
   actionBusy?: boolean;
+  ventureOverview?: VentureStudioOverview | null;
+  ceoBusy?: boolean;
+  onStartCeo?: () => Promise<void> | void;
+  onPauseCeo?: () => Promise<void> | void;
+  onTickCeo?: () => Promise<void> | void;
+  onUpdateVentureConfig?: (patch: Partial<VentureStudioConfigUpdate>) => Promise<void> | void;
+  onPauseVenture?: (ventureId: string) => Promise<void> | void;
+  onResumeVenture?: (ventureId: string) => Promise<void> | void;
+  onKillVenture?: (ventureId: string) => Promise<void> | void;
+  onScaleVenture?: (ventureId: string) => Promise<void> | void;
+  onInspectVentureGoal?: (goalId: string) => void;
 }
 
 const EVENT_ICON: Record<GoalEventRecord["kind"], IconName> = {
@@ -213,6 +238,17 @@ export function SidePanel({
   heartbeatStatus,
   onLaunchHeartbeat,
   actionBusy = false,
+  ventureOverview = null,
+  ceoBusy = false,
+  onStartCeo,
+  onPauseCeo,
+  onTickCeo,
+  onUpdateVentureConfig,
+  onPauseVenture,
+  onResumeVenture,
+  onKillVenture,
+  onScaleVenture,
+  onInspectVentureGoal,
 }: SidePanelProps) {
   const [filterId, setFilterId] = useState("all");
   const [hbDomain, setHbDomain] = useState<
@@ -817,6 +853,8 @@ export function SidePanel({
                   </div>
                 )}
 
+                {selectedNode.id === TIKTOK_AGENT_NODE_ID && <TikTokPublishPanel />}
+
                 {selectedNode.id === HEARTBEAT_ORCHESTRATOR_NODE_ID && onLaunchHeartbeat && (
                   <form className="goal-inspector__block" onSubmit={handleLaunchHeartbeatSubmit}>
                     <span className="goal-inspector__label">Piloter Heartbeat</span>
@@ -873,6 +911,62 @@ export function SidePanel({
                     </button>
                   </form>
                 )}
+
+                {(selectedNode.id === CEO_ORCHESTRATOR_NODE_ID ||
+                  selectedNode.id === CEO_PORTFOLIO_NODE_ID) &&
+                  ventureOverview &&
+                  onStartCeo &&
+                  onPauseCeo &&
+                  onTickCeo &&
+                  onUpdateVentureConfig &&
+                  onPauseVenture &&
+                  onResumeVenture &&
+                  onKillVenture &&
+                  onScaleVenture &&
+                  onInspectVentureGoal && (
+                    <CeoSidePanelSection
+                      overview={ventureOverview}
+                      busy={ceoBusy}
+                      onStartCeo={onStartCeo}
+                      onPauseCeo={onPauseCeo}
+                      onTickCeo={onTickCeo}
+                      onUpdateConfig={onUpdateVentureConfig}
+                      onPauseVenture={onPauseVenture}
+                      onResumeVenture={onResumeVenture}
+                      onKillVenture={onKillVenture}
+                      onScaleVenture={onScaleVenture}
+                      onInspectGoal={onInspectVentureGoal}
+                    />
+                  )}
+
+                {selectedNode.ventureId &&
+                  ventureOverview &&
+                  onPauseVenture &&
+                  onResumeVenture &&
+                  onKillVenture &&
+                  onScaleVenture &&
+                  onInspectVentureGoal &&
+                  (() => {
+                    const targetVenture = ventureOverview.ventures.find(
+                      (v) => v.id === selectedNode.ventureId
+                    );
+                    if (!targetVenture) return null;
+                    const linkedGoal = targetVenture.goal_id
+                      ? effectiveGoals.find((g) => g.id === targetVenture.goal_id) ?? null
+                      : null;
+                    return (
+                      <VentureDetailSidePanelSection
+                        venture={targetVenture}
+                        linkedGoal={linkedGoal}
+                        busy={ceoBusy}
+                        onPauseVenture={onPauseVenture}
+                        onResumeVenture={onResumeVenture}
+                        onKillVenture={onKillVenture}
+                        onScaleVenture={onScaleVenture}
+                        onInspectGoal={onInspectVentureGoal}
+                      />
+                    );
+                  })()}
 
                 {connectedNodes.length > 0 && (
                   <div className="goal-inspector__block">

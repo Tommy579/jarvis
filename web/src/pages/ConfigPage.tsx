@@ -226,6 +226,67 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
     enabled: activeTab === "autonomy",
     refetchInterval: activeTab === "autonomy" ? 5000 : false,
   });
+  const vaultSecretsQuery = useQuery({
+    queryKey: ["vault_secrets"],
+    queryFn: apiClient.getVaultSecrets,
+    enabled: activeTab === "autonomy",
+  });
+  const sandboxStatusQuery = useQuery({
+    queryKey: ["sandbox_status"],
+    queryFn: apiClient.getSandboxStatus,
+    enabled: activeTab === "autonomy",
+    refetchInterval: (query) =>
+      activeTab === "autonomy" && query.state.data?.status === "building" ? 3000 : false,
+  });
+  const browserProfilesQuery = useQuery({
+    queryKey: ["browser_profiles"],
+    queryFn: apiClient.getBrowserProfiles,
+    enabled: activeTab === "autonomy",
+  });
+  const mailOtpStatusQuery = useQuery({
+    queryKey: ["mail_otp_status"],
+    queryFn: apiClient.getMailOtpStatus,
+    enabled: activeTab === "autonomy",
+  });
+  const spendingPolicyQuery = useQuery({
+    queryKey: ["spending_policy"],
+    queryFn: apiClient.getSpendingPolicy,
+    enabled: activeTab === "autonomy",
+  });
+  const virtualCardQuery = useQuery({
+    queryKey: ["virtual_card"],
+    queryFn: apiClient.getVirtualCardStatus,
+    enabled: activeTab === "autonomy",
+  });
+
+  const [vaultDrafts, setVaultDrafts] = useState<Record<string, string>>({});
+  const [vaultBusyKey, setVaultBusyKey] = useState<string | null>(null);
+  const [verifyBusyProvider, setVerifyBusyProvider] = useState<string | null>(null);
+  const [newProfileName, setNewProfileName] = useState("");
+  const [profileBusy, setProfileBusy] = useState<string | null>(null);
+  const [otpTestResult, setOtpTestResult] = useState<string | null>(null);
+
+  const [spendPerTxDraft, setSpendPerTxDraft] = useState("5");
+  const [spendDailyDraft, setSpendDailyDraft] = useState("10");
+  const [spendMonthlyDraft, setSpendMonthlyDraft] = useState("30");
+  const [spendMerchantsDraft, setSpendMerchantsDraft] = useState(
+    "porkbun.com, cloudflare.com, stripe.com"
+  );
+  const [spendInit, setSpendInit] = useState(false);
+  const [cardNumberDraft, setCardNumberDraft] = useState("");
+  const [cardExpDraft, setCardExpDraft] = useState("");
+  const [cardCvcDraft, setCardCvcDraft] = useState("");
+  const [cardHolderDraft, setCardHolderDraft] = useState("");
+
+  useEffect(() => {
+    if (spendingPolicyQuery.data && !spendInit) {
+      setSpendPerTxDraft(String(spendingPolicyQuery.data.per_tx_max_eur));
+      setSpendDailyDraft(String(spendingPolicyQuery.data.daily_max_eur));
+      setSpendMonthlyDraft(String(spendingPolicyQuery.data.global_monthly_max_eur));
+      setSpendMerchantsDraft(spendingPolicyQuery.data.allowed_merchants.join(", "));
+      setSpendInit(true);
+    }
+  }, [spendingPolicyQuery.data, spendInit]);
 
   useEffect(() => {
     if (autonomyQuery.data && !domainsInit) {
@@ -691,6 +752,701 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
               </a>
               .
             </p>
+
+            {/* Coffre & Monétisation */}
+            <section id="coffre-monetisation" className="settings__section" style={{ marginTop: "1.25rem" }}>
+              <h2>Coffre &amp; Monétisation</h2>
+              <p>
+                Clés stockées dans le coffre-fort chiffré (jamais exposées en clair). Utilisez
+                uniquement des clés live pour les paiements réels.
+              </p>
+              <div className="card card--flush">
+                {(
+                  [
+                    {
+                      key: "stripe_api_key",
+                      label: "Stripe (Live)",
+                      desc: "Clé secrète live (sk_live_… / rk_live_…). Les clés sk_test_ sont refusées.",
+                      domain: "stripe.com",
+                      verifyProvider: "stripe",
+                      placeholder: "sk_live_...",
+                    },
+                    {
+                      key: "polar_access_token",
+                      label: "Polar",
+                      desc: "Jeton d'accès API Polar pour offres et vérification des commandes.",
+                      domain: "polar.sh",
+                      verifyProvider: "polar",
+                      placeholder: "polar_oat_...",
+                    },
+                    {
+                      key: "cloudflare_api_token",
+                      label: "Cloudflare API Token",
+                      desc: "Jeton pour déployer sur Cloudflare Pages / Workers.",
+                      domain: "cloudflare.com",
+                      verifyProvider: "cloudflare",
+                      placeholder: "cf_token...",
+                    },
+                    {
+                      key: "cloudflare_account_id",
+                      label: "Cloudflare Account ID",
+                      desc: "Identifiant du compte Cloudflare associé au déploiement et aux analytics.",
+                      domain: "cloudflare.com",
+                      verifyProvider: "cloudflare",
+                      placeholder: "32 caractères hexadécimaux",
+                    },
+                    {
+                      key: "vercel_token",
+                      label: "Vercel Token",
+                      desc: "Jeton personnel Vercel pour déploiement production.",
+                      domain: "vercel.com",
+                      verifyProvider: "vercel",
+                      placeholder: "vercel_...",
+                    },
+                    {
+                      key: "plausible_api_key",
+                      label: "Plausible API Key (lecture seule)",
+                      desc: "Clé Stats API Plausible pour mesurer le trafic des pages déployées.",
+                      domain: "plausible.io",
+                      verifyProvider: "plausible",
+                      placeholder: "plausible_key...",
+                    },
+                    {
+                      key: "plausible_site_id",
+                      label: "Plausible Site ID",
+                      desc: "Domaine suivi dans Plausible (ex: mon-outil.pages.dev).",
+                      domain: "plausible.io",
+                      verifyProvider: "plausible",
+                      placeholder: "mon-outil.pages.dev",
+                    },
+                    {
+                      key: "cloudflare_analytics_token",
+                      label: "Cloudflare Web Analytics Token",
+                      desc: "Jeton lecture seule GraphQL pour Cloudflare Web Analytics.",
+                      domain: "cloudflare.com",
+                      verifyProvider: "cloudflare_analytics",
+                      placeholder: "cf_analytics_...",
+                    },
+                    {
+                      key: "porkbun_api_key",
+                      label: "Porkbun API Key",
+                      desc: "Clé API Porkbun (compte prépayé pour achat de domaines).",
+                      domain: "porkbun.com",
+                      verifyProvider: "porkbun",
+                      placeholder: "pk1_...",
+                    },
+                    {
+                      key: "porkbun_secret_key",
+                      label: "Porkbun Secret Key",
+                      desc: "Clé secrète Porkbun associée à la clé API.",
+                      domain: "porkbun.com",
+                      verifyProvider: "porkbun",
+                      placeholder: "sk1_...",
+                    },
+                  ] as const
+                ).map((item, idx) => {
+                  const configured = (vaultSecretsQuery.data ?? []).some(
+                    (s) => s.key.toLowerCase() === item.key
+                  );
+                  const draft = vaultDrafts[item.key] ?? "";
+                  return (
+                    <div
+                      key={item.key}
+                      className="setting"
+                      style={idx > 0 ? { borderTop: "1px solid var(--line)" } : undefined}
+                    >
+                      <div className="setting__text">
+                        <div className="setting__label">
+                          {item.label}{" "}
+                          <span className={`badge ${configured ? "badge--ok" : ""}`}>
+                            {configured ? "Configurée" : "Absente"}
+                          </span>
+                        </div>
+                        <div className="setting__desc">{item.desc}</div>
+                      </div>
+                      <div
+                        className="setting__control"
+                        style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}
+                      >
+                        <input
+                          className="input"
+                          type="password"
+                          autoComplete="off"
+                          placeholder={configured ? "•••••••• (remplacer)" : item.placeholder}
+                          value={draft}
+                          onChange={(e) =>
+                            setVaultDrafts((prev) => ({ ...prev, [item.key]: e.target.value }))
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="btn btn--sm"
+                          disabled={vaultBusyKey === item.key || !draft.trim()}
+                          onClick={() => {
+                            const val = draft.trim();
+                            if (
+                              item.key === "stripe_api_key" &&
+                              (val.toLowerCase().startsWith("sk_test_") ||
+                                val.toLowerCase().startsWith("rk_test_"))
+                            ) {
+                              toast.error(
+                                "Clé Stripe de test (sk_test_/rk_test_) refusée : utilisez une clé live."
+                              );
+                              return;
+                            }
+                            setVaultBusyKey(item.key);
+                            void runMutation(async () => {
+                              try {
+                                await apiClient.putVaultSecret({
+                                  key: item.key,
+                                  value: val,
+                                  category: "api_key",
+                                  label: item.label,
+                                  domain: item.domain,
+                                });
+                                setVaultDrafts((prev) => ({ ...prev, [item.key]: "" }));
+                                await qc.invalidateQueries({ queryKey: ["vault_secrets"] });
+                                return `${item.label} enregistrée dans le coffre.`;
+                              } finally {
+                                setVaultBusyKey(null);
+                              }
+                            });
+                          }}
+                        >
+                          Enregistrer
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--sm"
+                          disabled={verifyBusyProvider === item.verifyProvider}
+                          onClick={() => {
+                            setVerifyBusyProvider(item.verifyProvider);
+                            void runMutation(async () => {
+                              try {
+                                const res = await apiClient.verifyVaultProvider(
+                                  item.verifyProvider
+                                );
+                                if (!res.ok) {
+                                  throw new Error(res.detail);
+                                }
+                                return res.detail;
+                              } finally {
+                                setVerifyBusyProvider(null);
+                              }
+                            });
+                          }}
+                        >
+                          Vérifier
+                        </button>
+                        {configured && (
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--sm"
+                            onClick={() => {
+                              void runMutation(async () => {
+                                await apiClient.deleteVaultSecret(item.key);
+                                await qc.invalidateQueries({ queryKey: ["vault_secrets"] });
+                                return `${item.label} supprimée.`;
+                              });
+                            }}
+                          >
+                            Supprimer
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Budget & Moyens de paiement */}
+            <section id="budget-paiement" className="settings__section" style={{ marginTop: "1.25rem" }}>
+              <h2>Budget &amp; Moyens de paiement</h2>
+              <p>
+                Plafonds durs appliqués côté serveur (jamais modifiables par l'agent). Toute dépense
+                hors plafond ou hors liste blanche bascule en validation manuelle.
+              </p>
+              <div className="card card--flush">
+                <div className="setting">
+                  <div className="setting__text">
+                    <div className="setting__label">
+                      Kill-switch dépenses{" "}
+                      <span
+                        className={`badge ${
+                          spendingPolicyQuery.data?.frozen ? "badge--danger" : "badge--ok"
+                        }`}
+                      >
+                        {spendingPolicyQuery.data?.frozen ? "Gelées" : "Actives"}
+                      </span>
+                    </div>
+                    <div className="setting__desc">
+                      Gèle instantanément tout paiement autonome (API prépayées et carte virtuelle).
+                    </div>
+                  </div>
+                  <div className="setting__control">
+                    {spendingPolicyQuery.data?.frozen ? (
+                      <button
+                        type="button"
+                        className="btn btn--sm"
+                        onClick={() => {
+                          void runMutation(async () => {
+                            await apiClient.unfreezeSpending();
+                            await qc.invalidateQueries({ queryKey: ["spending_policy"] });
+                            return "Dépenses dégelées.";
+                          });
+                        }}
+                      >
+                        Dégeler les dépenses
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn--danger btn--sm"
+                        onClick={() => {
+                          void runMutation(async () => {
+                            await apiClient.freezeSpending();
+                            await qc.invalidateQueries({ queryKey: ["spending_policy"] });
+                            return "Toutes les dépenses sont gelées.";
+                          });
+                        }}
+                      >
+                        Geler toutes les dépenses
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="setting" style={{ borderTop: "1px solid var(--line)" }}>
+                  <div className="setting__text">
+                    <div className="setting__label">Mode de paiement autonome</div>
+                    <div className="setting__desc">
+                      Manuel uniquement (validation humaine), API prépayées (Porkbun) ou Carte
+                      virtuelle plafonnée à l'aveugle.
+                    </div>
+                  </div>
+                  <div className="setting__control">
+                    {spendingPolicyQuery.data && (
+                      <Segmented<"ledger_only" | "prepaid_api" | "virtual_card">
+                        label="Mode de paiement"
+                        value={spendingPolicyQuery.data.mode}
+                        onChange={(nextMode) => {
+                          void runMutation(async () => {
+                            await apiClient.updateSpendingPolicy({ mode: nextMode });
+                            await qc.invalidateQueries({ queryKey: ["spending_policy"] });
+                            return `Mode de paiement : ${nextMode}.`;
+                          });
+                        }}
+                        options={[
+                          { value: "ledger_only", label: "Manuel uniquement" },
+                          { value: "prepaid_api", label: "API prépayées" },
+                          { value: "virtual_card", label: "Carte virtuelle plafonnée" },
+                        ]}
+                      />
+                    )}
+                  </div>
+                </div>
+
+                <div
+                  className="setting"
+                  style={{
+                    borderTop: "1px solid var(--line)",
+                    flexDirection: "column",
+                    alignItems: "stretch",
+                    gap: "0.65rem",
+                  }}
+                >
+                  <div className="setting__label">Plafonds durs (€) &amp; Marchands autorisés</div>
+                  <div className="cluster" style={{ flexWrap: "wrap", gap: "0.5rem" }}>
+                    <label className="cluster" style={{ gap: "0.35rem" }}>
+                      <span className="muted" style={{ fontSize: "var(--fs-xs)" }}>
+                        Max / tx (€)
+                      </span>
+                      <input
+                        className="input"
+                        type="number"
+                        min={0}
+                        step="0.5"
+                        style={{ width: "5.5rem" }}
+                        value={spendPerTxDraft}
+                        onChange={(e) => setSpendPerTxDraft(e.target.value)}
+                      />
+                    </label>
+                    <label className="cluster" style={{ gap: "0.35rem" }}>
+                      <span className="muted" style={{ fontSize: "var(--fs-xs)" }}>
+                        Max / jour (€)
+                      </span>
+                      <input
+                        className="input"
+                        type="number"
+                        min={0}
+                        step="1"
+                        style={{ width: "5.5rem" }}
+                        value={spendDailyDraft}
+                        onChange={(e) => setSpendDailyDraft(e.target.value)}
+                      />
+                    </label>
+                    <label className="cluster" style={{ gap: "0.35rem" }}>
+                      <span className="muted" style={{ fontSize: "var(--fs-xs)" }}>
+                        Max / mois (€)
+                      </span>
+                      <input
+                        className="input"
+                        type="number"
+                        min={0}
+                        step="1"
+                        style={{ width: "5.5rem" }}
+                        value={spendMonthlyDraft}
+                        onChange={(e) => setSpendMonthlyDraft(e.target.value)}
+                      />
+                    </label>
+                    <input
+                      className="input"
+                      type="text"
+                      style={{ flex: 1, minWidth: "14rem" }}
+                      placeholder="porkbun.com, cloudflare.com, stripe.com"
+                      value={spendMerchantsDraft}
+                      onChange={(e) => setSpendMerchantsDraft(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => {
+                        const perTx = Number.parseFloat(spendPerTxDraft) || 0;
+                        const daily = Number.parseFloat(spendDailyDraft) || 0;
+                        const monthly = Number.parseFloat(spendMonthlyDraft) || 0;
+                        const merchants = spendMerchantsDraft
+                          .split(",")
+                          .map((m) => m.trim())
+                          .filter(Boolean);
+                        void runMutation(async () => {
+                          await apiClient.updateSpendingPolicy({
+                            per_tx_max_eur: perTx,
+                            daily_max_eur: daily,
+                            global_monthly_max_eur: monthly,
+                            allowed_merchants: merchants,
+                          });
+                          await qc.invalidateQueries({ queryKey: ["spending_policy"] });
+                          return "Plafonds et marchands enregistrés.";
+                        });
+                      }}
+                    >
+                      Enregistrer
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  className="setting"
+                  style={{
+                    borderTop: "1px solid var(--line)",
+                    flexDirection: "column",
+                    alignItems: "stretch",
+                    gap: "0.65rem",
+                  }}
+                >
+                  <div className="cluster" style={{ justifyContent: "space-between" }}>
+                    <div>
+                      <div className="setting__label">
+                        Carte virtuelle plafonnée (à l'aveugle){" "}
+                        <span
+                          className={`badge ${
+                            virtualCardQuery.data?.configured ? "badge--ok" : ""
+                          }`}
+                        >
+                          {virtualCardQuery.data?.configured
+                            ? `•••• ${virtualCardQuery.data.last4} (${virtualCardQuery.data.exp})`
+                            : "Non configurée"}
+                        </span>
+                      </div>
+                      <div className="setting__desc">
+                        Numéro et CVC ne sont jamais renvoyés à l'interface ni exposés au modèle.
+                      </div>
+                    </div>
+                    {virtualCardQuery.data?.configured && (
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => {
+                          void runMutation(async () => {
+                            await apiClient.deleteVirtualCard();
+                            await qc.invalidateQueries({ queryKey: ["virtual_card"] });
+                            return "Carte virtuelle supprimée.";
+                          });
+                        }}
+                      >
+                        Supprimer
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="cluster" style={{ flexWrap: "wrap", gap: "0.45rem" }}>
+                    <input
+                      className="input"
+                      type="password"
+                      autoComplete="off"
+                      placeholder="Numéro carte (16 chiffres)"
+                      value={cardNumberDraft}
+                      onChange={(e) => setCardNumberDraft(e.target.value)}
+                    />
+                    <input
+                      className="input"
+                      type="text"
+                      autoComplete="off"
+                      placeholder="MM/YY"
+                      style={{ width: "5.5rem" }}
+                      value={cardExpDraft}
+                      onChange={(e) => setCardExpDraft(e.target.value)}
+                    />
+                    <input
+                      className="input"
+                      type="password"
+                      autoComplete="off"
+                      placeholder="CVC"
+                      style={{ width: "4.5rem" }}
+                      value={cardCvcDraft}
+                      onChange={(e) => setCardCvcDraft(e.target.value)}
+                    />
+                    <input
+                      className="input"
+                      type="text"
+                      autoComplete="off"
+                      placeholder="Titulaire"
+                      value={cardHolderDraft}
+                      onChange={(e) => setCardHolderDraft(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      disabled={
+                        !cardNumberDraft.trim() ||
+                        !cardExpDraft.trim() ||
+                        !cardCvcDraft.trim() ||
+                        !cardHolderDraft.trim()
+                      }
+                      onClick={() => {
+                        void runMutation(async () => {
+                          const saved = await apiClient.saveVirtualCard({
+                            number: cardNumberDraft.trim(),
+                            exp: cardExpDraft.trim(),
+                            cvc: cardCvcDraft.trim(),
+                            holder: cardHolderDraft.trim(),
+                          });
+                          setCardNumberDraft("");
+                          setCardExpDraft("");
+                          setCardCvcDraft("");
+                          setCardHolderDraft("");
+                          await qc.invalidateQueries({ queryKey: ["virtual_card"] });
+                          return `Carte virtuelle enregistrée (•••• ${saved.last4}).`;
+                        });
+                      }}
+                    >
+                      Enregistrer la carte
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Sandbox isolé, Sessions navigateur persistantes & Auto-OTP */}
+            <section id="sandbox-navigateur" className="settings__section" style={{ marginTop: "1.25rem" }}>
+              <h2>Sandbox isolé, Sessions navigateur &amp; Auto-OTP</h2>
+              <div className="card card--flush">
+                <div className="setting">
+                  <div className="setting__text">
+                    <div className="setting__label">
+                      Statut du Sandbox isolé{" "}
+                      {(() => {
+                        const st = sandboxStatusQuery.data?.status ?? "docker_unavailable";
+                        const label =
+                          st === "ready"
+                            ? "Prêt"
+                            : st === "building"
+                              ? "Construction"
+                              : st === "error"
+                                ? "Erreur"
+                                : "Docker inactif";
+                        const cls =
+                          st === "ready"
+                            ? "badge--ok"
+                            : st === "building"
+                              ? "badge--warn"
+                              : st === "error"
+                                ? "badge--danger"
+                                : "";
+                        return <span className={`badge ${cls}`}>{label}</span>;
+                      })()}
+                    </div>
+                    <div className="setting__desc">
+                      {sandboxStatusQuery.data?.detail ||
+                        "Exécute les commandes et builds de mission dans un conteneur isolé sans secrets."}
+                    </div>
+                  </div>
+                  <div className="setting__control">
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => {
+                        void runMutation(async () => {
+                          await apiClient.rebuildSandbox();
+                          await qc.invalidateQueries({ queryKey: ["sandbox_status"] });
+                          return "Reconstruction du sandbox déclenchée.";
+                        });
+                      }}
+                    >
+                      <Icon name="refresh" size={14} /> Reconstruire
+                    </button>
+                  </div>
+                </div>
+
+                <div className="setting" style={{ borderTop: "1px solid var(--line)" }}>
+                  <div className="setting__text">
+                    <div className="setting__label">
+                      Auto-OTP mail{" "}
+                      <span
+                        className={`badge ${
+                          mailOtpStatusQuery.data?.configured ? "badge--ok" : ""
+                        }`}
+                      >
+                        {mailOtpStatusQuery.data?.provider
+                          ? mailOtpStatusQuery.data.provider.toUpperCase()
+                          : "Non configuré"}
+                      </span>
+                    </div>
+                    <div className="setting__desc">
+                      {otpTestResult ||
+                        "Lit automatiquement les codes 2FA et magic links sans exposer le corps du mail."}
+                    </div>
+                  </div>
+                  <div className="setting__control">
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => {
+                        void runMutation(async () => {
+                          const res = await apiClient.testMailOtp();
+                          setOtpTestResult(res.detail);
+                          if (!res.ok) throw new Error(res.detail);
+                          return res.detail;
+                        });
+                      }}
+                    >
+                      Tester la lecture mail
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  className="setting"
+                  style={{
+                    borderTop: "1px solid var(--line)",
+                    flexDirection: "column",
+                    alignItems: "stretch",
+                    gap: "0.75rem",
+                  }}
+                >
+                  <div className="cluster" style={{ justifyContent: "space-between" }}>
+                    <div>
+                      <div className="setting__label">Sessions navigateur persistantes</div>
+                      <div className="setting__desc">
+                        Stockées hors tmpfs ({browserProfilesQuery.data?.root ?? "browser_profiles"}).
+                      </div>
+                    </div>
+                    <div className="cluster">
+                      <input
+                        className="input"
+                        type="text"
+                        placeholder="Nom profil (ex: stripe_prod)"
+                        value={newProfileName}
+                        onChange={(e) => setNewProfileName(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn--sm"
+                        disabled={!newProfileName.trim() || profileBusy !== null}
+                        onClick={() => {
+                          const target = newProfileName.trim();
+                          if (!/^[a-zA-Z0-9_-]{1,40}$/.test(target)) {
+                            toast.error("Nom invalide : uniquement a-z, A-Z, 0-9, _ et - (1-40).");
+                            return;
+                          }
+                          setProfileBusy(target);
+                          void runMutation(async () => {
+                            try {
+                              const res = await apiClient.openBrowserProfile(target);
+                              setNewProfileName("");
+                              await qc.invalidateQueries({ queryKey: ["browser_profiles"] });
+                              return res.detail;
+                            } finally {
+                              setProfileBusy(null);
+                            }
+                          });
+                        }}
+                      >
+                        Ouvrir / Créer
+                      </button>
+                    </div>
+                  </div>
+
+                  <ul className="list">
+                    {(browserProfilesQuery.data?.profiles ?? []).map((prof) => (
+                      <li
+                        key={prof.name}
+                        className="cluster"
+                        style={{ justifyContent: "space-between", padding: "0.35rem 0" }}
+                      >
+                        <div className="cluster">
+                          <strong className="mono">{prof.name}</strong>
+                          <span className={`badge ${prof.exists ? "badge--ok" : ""}`}>
+                            {prof.exists ? "Persistant" : "Initial"}
+                          </span>
+                        </div>
+                        <div className="cluster">
+                          <button
+                            type="button"
+                            className="btn btn--sm"
+                            disabled={profileBusy === prof.name}
+                            onClick={() => {
+                              setProfileBusy(prof.name);
+                              void runMutation(async () => {
+                                try {
+                                  const res = await apiClient.openBrowserProfile(prof.name);
+                                  await qc.invalidateQueries({ queryKey: ["browser_profiles"] });
+                                  return res.detail;
+                                } finally {
+                                  setProfileBusy(null);
+                                }
+                              });
+                            }}
+                          >
+                            Ouvrir pour connexion manuelle
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--sm"
+                            disabled={profileBusy === prof.name}
+                            onClick={() => {
+                              setProfileBusy(prof.name);
+                              void runMutation(async () => {
+                                try {
+                                  await apiClient.resetBrowserProfile(prof.name);
+                                  await qc.invalidateQueries({ queryKey: ["browser_profiles"] });
+                                  return `Profil '${prof.name}' réinitialisé.`;
+                                } finally {
+                                  setProfileBusy(null);
+                                }
+                              });
+                            }}
+                          >
+                            Réinitialiser
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </section>
 
             {(() => {
               const legacyTasks = (tasksQuery.data ?? []).filter((t) => t.id.startsWith("task_"));

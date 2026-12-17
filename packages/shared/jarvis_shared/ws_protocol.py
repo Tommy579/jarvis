@@ -358,6 +358,54 @@ class VisualArtifactCloseEvent(BaseModel):
     payload: VisualArtifactClosePayload
 
 
+class CeoStatusUpdatedPayload(BaseModel):
+    ceo_status: Literal["active", "idle", "paused"]
+    ceo_model: str = ""
+    active_ventures_count: int = 0
+    total_revenue_eur: float = 0.0
+    total_llm_cost_usd: float = 0.0
+    next_cycle_at: str | None = None
+    last_cycle_at: str | None = None
+    pause_reason: str | None = None
+
+
+class CeoStatusUpdatedEvent(BaseModel):
+    type: Literal["ceo_status_updated"] = "ceo_status_updated"
+    payload: CeoStatusUpdatedPayload
+
+
+class VentureUpdatedPayload(BaseModel):
+    venture_id: str
+    name: str
+    venture_type: str
+    status: str
+    goal_id: str | None = None
+    revenue_eur: float = 0.0
+    llm_cost_usd: float = 0.0
+    visitors: int = 0
+    paid_orders: int = 0
+    pivot_count: int = 0
+
+
+class VentureUpdatedEvent(BaseModel):
+    type: Literal["venture_updated"] = "venture_updated"
+    payload: VentureUpdatedPayload
+
+
+class CeoDecisionLoggedPayload(BaseModel):
+    id: str
+    venture_id: str | None = None
+    action: str
+    rationale: str
+    metrics_snapshot: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class CeoDecisionLoggedEvent(BaseModel):
+    type: Literal["ceo_decision_logged"] = "ceo_decision_logged"
+    payload: CeoDecisionLoggedPayload
+
+
 ServerWsEvent = Annotated[
     Union[
         StateEvent,
@@ -377,6 +425,9 @@ ServerWsEvent = Annotated[
         SupervisorInterventionEvent,
         VisualArtifactEvent,
         VisualArtifactCloseEvent,
+        CeoStatusUpdatedEvent,
+        VentureUpdatedEvent,
+        CeoDecisionLoggedEvent,
     ],
     Field(discriminator="type"),
 ]

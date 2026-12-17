@@ -78,6 +78,13 @@ export function AlertsApprovalsPage({
     refetchInterval: 5000,
   });
 
+  const pendingSpendQuery = useQuery({
+    queryKey: ["spending_pending"],
+    queryFn: () => apiClient.getSpendingLedger({ status: "pending", limit: 25 }),
+    refetchInterval: 5000,
+  });
+  const pendingSpends = pendingSpendQuery.data?.entries ?? [];
+
   useEffect(() => {
     if (approvalsQuery.data) mergeApprovals(approvalsQuery.data);
   }, [approvalsQuery.data, mergeApprovals]);
@@ -128,6 +135,59 @@ export function AlertsApprovalsPage({
           </button>
         }
       />
+
+      {pendingSpends.length > 0 && (
+        <div className="card card--flush" style={{ marginBottom: "1rem" }}>
+          <div className="card__head">
+            <h2 className="card__title">Dépenses en attente de validation humaine</h2>
+            <span className="badge badge--warn mono">{pendingSpends.length}</span>
+          </div>
+          <ul className="list">
+            {pendingSpends.map((tx) => (
+              <li
+                key={tx.reference}
+                data-testid={`pending-spend-${tx.reference}`}
+                className="approval"
+              >
+                <div className="cluster" style={{ justifyContent: "space-between" }}>
+                  <strong>
+                    {tx.amount_eur.toFixed(2)} € · {tx.merchant}
+                  </strong>
+                  <span className="badge badge--warn">{tx.reason || "validation requise"}</span>
+                </div>
+                <div className="approval__desc">
+                  {tx.purpose}
+                  {tx.goal_id ? ` (Mission : ${tx.goal_id})` : ""}
+                </div>
+                <div className="cluster">
+                  <button
+                    type="button"
+                    className="btn btn--ok btn--sm"
+                    onClick={async () => {
+                      await apiClient.approvePendingSpend(tx.reference);
+                      toast.ok(`Dépense ${tx.reference} approuvée.`);
+                      void pendingSpendQuery.refetch();
+                    }}
+                  >
+                    <Icon name="check" size={14} /> Approuver
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--danger btn--sm"
+                    onClick={async () => {
+                      await apiClient.rejectPendingSpend(tx.reference);
+                      toast.info(`Dépense ${tx.reference} refusée.`);
+                      void pendingSpendQuery.refetch();
+                    }}
+                  >
+                    Refuser
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {feedback && (
         <div className="ok-banner sr-only" role="status">

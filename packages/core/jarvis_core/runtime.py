@@ -27,6 +27,7 @@ from jarvis_core.agent.autonomous import AutonomousTaskManager
 from jarvis_core.agent.heartbeat_orchestrator import HeartbeatOrchestrator
 from jarvis_core.agent.loop import AgentLoop
 from jarvis_core.agent.orchestrator import GoalManager, GoalToolkit
+from jarvis_core.agent.venture_studio import VentureStudioManager
 from jarvis_core.attention.engine import AttentionDecision, AttentionEngine
 from jarvis_core.attention.presence import PresenceDetector
 from jarvis_core.channels.telegram import (
@@ -55,6 +56,8 @@ from jarvis_core.memory.storage import MemoryStorage
 from jarvis_core.memory.wiki import MarkdownWiki
 from jarvis_core.notifications.dispatcher import ChannelDispatcher
 from jarvis_core.notifications.policy import PolicyStore
+from jarvis_core.resources import resolve_base_root
+from jarvis_core.sandbox_runner import AutoSandboxManager
 from jarvis_core.security import SecretStore
 from jarvis_core.skills import Skill, get_default_skills_dir, load_skills
 from jarvis_core.tools.approvals import ApprovalManager
@@ -198,6 +201,7 @@ class JarvisRuntime:
     task_manager: AutonomousTaskManager | None = None
     goal_catalog: ModelSelectionCatalog | None = None
     goal_manager: GoalManager | None = None
+    venture_manager: VentureStudioManager | None = None
     mcp_manager: MCPClientManager | None = None
     browser_toolkit: BrowserToolkit | None = None
     visual_artifact_toolkit: VisualArtifactToolkit | None = None
@@ -205,6 +209,8 @@ class JarvisRuntime:
     revenue_oracle: RevenueOracle | None = None
     spending_provider: LedgerOnlyProvider | None = None
     spending_toolkit: SpendingToolkit | None = None
+    sandbox_manager: AutoSandboxManager | None = None
+    integration_toolkit: IntegrationToolkit | None = None
     scheduler: Any = None
     action_token_secret: str = ""
     skills: list[Skill] = field(default_factory=list)
@@ -456,6 +462,10 @@ def build_runtime(
 
     secret_vault = SecretVault(store, database=db)
     revenue_oracle = RevenueOracle(store, secret_vault=secret_vault, database=db)
+    sandbox_manager = AutoSandboxManager(
+        missions_root=data_dir / "missions",
+        project_root=resolve_base_root(),
+    )
 
     approvals = ApprovalManager(
         ttl_seconds=float(policy.approval_ttl_seconds),
@@ -472,7 +482,14 @@ def build_runtime(
     standard_toolkit = StandardToolkit(database=db, autonomy_policy=autonomy_policy)
     standard_toolkit.register_all(registry)
     NotificationToolkit(database=db, policy_store=policy_store).register_all(registry)
-    IntegrationToolkit().register_all(registry)
+    integration_toolkit = IntegrationToolkit(
+        secret_vault=secret_vault,
+        secret_store=store,
+        revenue_oracle=revenue_oracle,
+        sandbox_manager=sandbox_manager,
+        tiktok_data_dir=data_dir,
+    )
+    integration_toolkit.register_all(registry)
     DesktopA11yToolkit().register_all(registry)
     CLIAgentToolkit().register_all(registry)
     for spec in VaultToolkit(secret_vault).tool_specs():
@@ -573,6 +590,7 @@ def build_runtime(
         secret_vault=secret_vault,
         revenue_oracle=revenue_oracle,
     )
+    integration_toolkit.bind_goal_manager(goal_manager)
     GoalToolkit(goal_manager).register_all(registry)
 
     def _notify_pending_spend(entry: dict[str, Any]) -> None:
@@ -617,6 +635,11 @@ def build_runtime(
         autonomy_policy=autonomy_policy,
         on_spend_recorded=goal_manager.persist_goal_scope,
         on_pending_created=_notify_pending_spend,
+        approval_manager=approvals,
+    )
+    integration_toolkit.bind_spending_and_browser(
+        spending_toolkit=spending_toolkit,
+        browser_toolkit=browser_toolkit,
     )
     for spec in spending_toolkit.tool_specs():
         registry.register(spec)
@@ -667,6 +690,35 @@ def build_runtime(
         )
 
     goal_manager.on_goal_failure_recovery = _recover_failed_goal
+    venture_manager = VentureStudioManager(
+        database=db,
+        goal_manager=goal_manager,
+        router=router,
+        revenue_oracle=revenue_oracle,
+        spending_provider=spending_provider,
+        secret_vault=secret_vault,
+        secret_store=store,
+        integration_toolkit=integration_toolkit,
+        autonomy_policy=autonomy_policy,
+        sandbox_manager=sandbox_manager,
+        on_ws_event=on_ws_event,
+    )
+
+    def _on_goal_persisted_for_ceo(goal: Any, prev_status: str | None, prev_rev: float) -> None:
+        if goal.status != prev_status and goal.status in (
+            "completed",
+            "failed",
+            "abandoned",
+            "cancelled",
+        ):
+            venture_manager.notify_goal_event(goal.id, f"goal_{goal.status}")
+        if goal.revenue_oracle is not None:
+            new_rev = float(getattr(goal.revenue_oracle, "last_observed_eur", 0.0) or 0.0)
+            if new_rev > prev_rev:
+                venture_manager.notify_revenue_event(goal.id, new_rev - prev_rev)
+
+    goal_manager.on_goal_persisted = _on_goal_persisted_for_ceo
+    venture_manager.auto_resume_on_boot(start_loop=False)
     resolved_skills_dir = skills_dir or get_default_skills_dir()
     try:
         loaded_skills = load_skills(resolved_skills_dir)
@@ -691,6 +743,7 @@ def build_runtime(
         task_manager=task_manager,
         goal_catalog=goal_catalog,
         goal_manager=goal_manager,
+        venture_manager=venture_manager,
         mcp_manager=mcp_manager,
         browser_toolkit=browser_toolkit,
         visual_artifact_toolkit=visual_artifact_toolkit,
@@ -698,6 +751,8 @@ def build_runtime(
         revenue_oracle=revenue_oracle,
         spending_provider=spending_provider,
         spending_toolkit=spending_toolkit,
+        sandbox_manager=sandbox_manager,
+        integration_toolkit=integration_toolkit,
         action_token_secret=action_token_secret,
         skills=loaded_skills,
         skills_dir=resolved_skills_dir,

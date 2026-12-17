@@ -396,7 +396,7 @@ def test_fastapi_endpoints_auth_and_ws(tmp_path: Path, monkeypatch) -> None:
     )
     assert client.post(f"/api/alerts/{alert.id}/ack").json()["status"] == "acked"
     assert client.get("/api/sensors/blacklist").status_code == 200
-    assert len(client.get("/api/integrations").json()) == 14
+    assert len(client.get("/api/integrations").json()) == 15
 
     with client.websocket_connect("/ws") as ws:
         init = ws.receive_json()

@@ -1,6 +1,11 @@
 import { getAuthToken } from "../lib/authToken";
 import type { ThinkingMode } from "../store/useJarvisStore";
 import type {
+  TikTokAccountStatus,
+  TikTokPublishRequest,
+  TikTokPublishResponse,
+  TikTokPublishStatus,
+  TikTokReadyVideo,
   AlertRecord,
   ApprovalItem,
   AttentionRules,
@@ -26,10 +31,21 @@ import type {
   OnboardingStatus,
   PersonRecord,
   RoleModelConfig,
+  SandboxStatusResponse,
+  SpendingLedgerResponse,
+  SpendingPolicyConfig,
+  SpendingPolicyUpdate,
   SystemAutostartConfig,
   TtsSettings,
   UpdateStatus,
+  VaultSecretCreate,
+  VaultSecretMetadata,
+  VentureRecord,
+  VentureStudioConfigUpdate,
+  VentureStudioOverview,
   VersionInfo,
+  VirtualCardCreate,
+  VirtualCardStatus,
   VisualArtifactPayload,
   VoiceProfilesConfig,
   VoiceVerifyResult,
@@ -162,6 +178,17 @@ export interface SubagentCatalogModel {
 
 export interface SubagentModelsResponse {
   models: SubagentCatalogModel[];
+}
+
+/** Réponse brute de TikTok creator_info (champs utilisés par la carte de publication). */
+export interface TikTokCreatorInfo {
+  creator_nickname?: string;
+  creator_username?: string;
+  privacy_level_options?: TikTokPublishRequest["privacy_level"][];
+  comment_disabled?: boolean;
+  duet_disabled?: boolean;
+  stitch_disabled?: boolean;
+  max_video_post_duration_sec?: number;
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -557,10 +584,26 @@ export const apiClient = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getIntegrationOAuthUrl: (id: string) =>
+  getIntegrationOAuthUrl: (id: string, returnTo?: string) =>
     requestJson<{ url: string; mode: string; redirect_uri?: string }>(
-      `/api/integrations/${id}/oauth/url`
+      `/api/integrations/${id}/oauth/url${
+        returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : ""
+      }`
     ),
+  getTikTokStatus: () => requestJson<TikTokAccountStatus>("/api/tiktok/status"),
+  disconnectTikTok: () =>
+    requestJson<TikTokAccountStatus>("/api/tiktok/disconnect", { method: "POST" }),
+  getTikTokVideos: () => requestJson<TikTokReadyVideo[]>("/api/tiktok/videos"),
+  getTikTokCreatorInfo: () => requestJson<TikTokCreatorInfo>("/api/tiktok/creator-info"),
+  publishTikTok: (payload: TikTokPublishRequest) =>
+    requestJson<TikTokPublishResponse>("/api/tiktok/publish", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getTikTokPublishStatus: (publishId: string) =>
+    requestJson<TikTokPublishStatus>(`/api/tiktok/publish/${encodeURIComponent(publishId)}`),
+  tiktokVideoUrl: (name: string) =>
+    `${API_BASE}/api/tiktok/videos/${encodeURIComponent(name)}/file`,
   getSensorsBlacklist: () => requestJson<BlacklistConfig>("/api/sensors/blacklist"),
   toggleSensor: (sensor: string, paused: boolean) =>
     requestJson<BlacklistConfig>(`/api/sensors/${sensor}/toggle`, {
@@ -723,4 +766,129 @@ export const apiClient = {
       "/api/autonomy/emergency-stop",
       { method: "POST" }
     ),
+  getVaultSecrets: () => requestJson<VaultSecretMetadata[]>("/api/vault/secrets"),
+  putVaultSecret: (payload: Partial<VaultSecretCreate> & { key: string; value: string }) =>
+    requestJson<VaultSecretMetadata>("/api/vault/secrets", {
+      method: "POST",
+      body: JSON.stringify({
+        category: "api_key",
+        label: "",
+        domain: "",
+        ...payload,
+      }),
+    }),
+  deleteVaultSecret: (key: string) =>
+    requestJson<{ ok: boolean }>(`/api/vault/secrets/${encodeURIComponent(key)}`, {
+      method: "DELETE",
+    }),
+  verifyVaultProvider: (provider: string) =>
+    requestJson<{ ok: boolean; provider: string; detail: string }>(
+      `/api/vault/verify/${encodeURIComponent(provider)}`,
+      { method: "POST" }
+    ),
+  getSandboxStatus: () => requestJson<SandboxStatusResponse>("/api/sandbox/status"),
+  rebuildSandbox: () =>
+    requestJson<SandboxStatusResponse>("/api/sandbox/rebuild", { method: "POST" }),
+  getBrowserProfiles: () =>
+    requestJson<{
+      ok: boolean;
+      root: string;
+      profiles: Array<{
+        name: string;
+        exists: boolean;
+        path: string;
+        modified_at: string | null;
+      }>;
+    }>("/api/browser/profiles"),
+  openBrowserProfile: (profileName: string) =>
+    requestJson<{ ok: boolean; profile_name: string; profile_dir: string; detail: string }>(
+      `/api/browser/profiles/${encodeURIComponent(profileName)}/open`,
+      { method: "POST" }
+    ),
+  resetBrowserProfile: (profileName: string) =>
+    requestJson<{ ok: boolean; profile_name: string; profile_dir: string }>(
+      `/api/browser/profiles/${encodeURIComponent(profileName)}/reset`,
+      { method: "POST" }
+    ),
+  getMailOtpStatus: () =>
+    requestJson<{ configured: boolean; provider: "gmail" | "outlook" | null }>(
+      "/api/mail/otp/status"
+    ),
+  testMailOtp: () =>
+    requestJson<{ ok: boolean; provider: string | null; detail: string }>(
+      "/api/mail/otp/test",
+      { method: "POST" }
+    ),
+  getSpendingPolicy: () => requestJson<SpendingPolicyConfig>("/api/spending/policy"),
+  updateSpendingPolicy: (patch: Partial<SpendingPolicyUpdate>) =>
+    requestJson<SpendingPolicyConfig>("/api/spending/policy", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    }),
+  freezeSpending: () =>
+    requestJson<SpendingPolicyConfig>("/api/spending/freeze", { method: "POST" }),
+  unfreezeSpending: () =>
+    requestJson<SpendingPolicyConfig>("/api/spending/unfreeze", { method: "POST" }),
+  getSpendingLedger: (opts?: {
+    limit?: number;
+    offset?: number;
+    goal_id?: string;
+    status?: string;
+  }) => {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+    if (opts?.offset !== undefined) params.set("offset", String(opts.offset));
+    if (opts?.goal_id) params.set("goal_id", opts.goal_id);
+    if (opts?.status) params.set("status", opts.status);
+    const qs = params.toString();
+    return requestJson<SpendingLedgerResponse>(
+      `/api/spending/ledger${qs ? `?${qs}` : ""}`
+    );
+  },
+  approvePendingSpend: (txId: string) =>
+    requestJson<{ ok: boolean; entry: Record<string, unknown> }>(
+      `/api/spending/pending/${encodeURIComponent(txId)}/approve`,
+      { method: "POST" }
+    ),
+  rejectPendingSpend: (txId: string) =>
+    requestJson<{ ok: boolean; entry: Record<string, unknown> }>(
+      `/api/spending/pending/${encodeURIComponent(txId)}/reject`,
+      { method: "POST" }
+    ),
+  getVirtualCardStatus: () => requestJson<VirtualCardStatus>("/api/vault/virtual-card"),
+  saveVirtualCard: (payload: VirtualCardCreate) =>
+    requestJson<VirtualCardStatus>("/api/vault/virtual-card", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteVirtualCard: () =>
+    requestJson<VirtualCardStatus>("/api/vault/virtual-card", { method: "DELETE" }),
+  getVenturesOverview: () => requestJson<VentureStudioOverview>("/api/ventures/overview"),
+  updateVenturesConfig: (patch: Partial<VentureStudioConfigUpdate>) =>
+    requestJson<VentureStudioOverview>("/api/ventures/config", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    }),
+  startVenturesCeo: () =>
+    requestJson<VentureStudioOverview>("/api/ventures/ceo/start", { method: "POST" }),
+  pauseVenturesCeo: () =>
+    requestJson<VentureStudioOverview>("/api/ventures/ceo/pause", { method: "POST" }),
+  tickVenturesCeo: () =>
+    requestJson<Record<string, unknown>>("/api/ventures/ceo/tick", { method: "POST" }),
+  pauseVenture: (ventureId: string) =>
+    requestJson<VentureRecord>(`/api/ventures/${encodeURIComponent(ventureId)}/pause`, {
+      method: "POST",
+    }),
+  resumeVenture: (ventureId: string) =>
+    requestJson<VentureRecord>(`/api/ventures/${encodeURIComponent(ventureId)}/resume`, {
+      method: "POST",
+    }),
+  killVenture: (ventureId: string) =>
+    requestJson<VentureRecord>(`/api/ventures/${encodeURIComponent(ventureId)}/kill`, {
+      method: "POST",
+    }),
+  scaleVenture: (ventureId: string) =>
+    requestJson<VentureRecord>(`/api/ventures/${encodeURIComponent(ventureId)}/scale`, {
+      method: "POST",
+    }),
 };

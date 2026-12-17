@@ -61,6 +61,7 @@ TOOL_PROFILES: dict[str, set[str]] = {
         "search_files",
         "browser_list_tabs",
         "browser_snapshot",
+        "get_funnel_metrics",
     },
     "coder": {
         "read_file",
@@ -70,6 +71,7 @@ TOOL_PROFILES: dict[str, set[str]] = {
         "search_files",
         "run_command",
         "run_cli_subagent",
+        "deploy_project",
         "memory_search",
     },
     "browser": {
@@ -115,6 +117,7 @@ TOOL_PROFILES: dict[str, set[str]] = {
         "list_processes",
         "heartbeat_health",
         "heartbeat_ops_snapshot",
+        "get_funnel_metrics",
     },
     "heartbeat_ops": {
         "heartbeat_health",

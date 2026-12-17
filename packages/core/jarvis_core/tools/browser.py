@@ -513,9 +513,7 @@ BROWSER_PROFILES_DIR_ENV = "JARVIS_BROWSER_PROFILES_DIR"
 def validate_profile_name(profile_name: str) -> str:
     """Valide strictement le nom de profil navigateur (anti path-traversal)."""
     if not isinstance(profile_name, str) or not BROWSER_PROFILE_NAME_RE.fullmatch(profile_name):
-        raise ValueError(
-            "Nom de profil navigateur invalide : uniquement ^[a-zA-Z0-9_-]{1,40}$."
-        )
+        raise ValueError("Nom de profil navigateur invalide : uniquement ^[a-zA-Z0-9_-]{1,40}$.")
     return profile_name
 
 
@@ -1259,9 +1257,10 @@ class BrowserToolkit:
             if browser_bin:
                 app_url = shortcut.app_url or target_url
                 profile_dir = self.get_profile_dir(create=True)
-                if self.profile_name == "default" and not (
-                    profile_dir / "Default" / "Preferences"
-                ).exists():
+                if (
+                    self.profile_name == "default"
+                    and not (profile_dir / "Default" / "Preferences").exists()
+                ):
                     await asyncio.to_thread(_sync_default_profile_session, profile_dir)
                 fallback_port = port if not before_ids else (port + 1 if port < 65535 else port - 1)
                 fallback_cmd = [
@@ -2799,6 +2798,146 @@ class BrowserToolkit:
                     "bytes_count": len(raw_bytes),
                     "format": "png",
                 }
+
+    async def verify_active_tab_merchant_url(self, expected_merchant_domain: str) -> dict[str, Any]:
+        """Verifie que l'onglet actif est en HTTPS et correspond exactement au domaine marchand attendu."""
+        expected = extract_domain(expected_merchant_domain)
+        if not expected:
+            return {"ok": False, "error": "invalid_merchant_domain"}
+        tab = await self._resolve_tab(None)
+        tab_url = str(tab.get("url") or "").strip()
+        parsed = urlparse(tab_url)
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            return {"ok": False, "error": "https_required"}
+        host = parsed.hostname.lower().strip(".")
+        if not (host == expected or host.endswith(f".{expected}")):
+            return {"ok": False, "error": "merchant_domain_mismatch"}
+        return {
+            "ok": True,
+            "tab_id": str(tab["id"]),
+            "ws_url": tab["webSocketDebuggerUrl"],
+            "host": host,
+        }
+
+    async def fill_virtual_card_blind(
+        self,
+        *,
+        profile_name: str,
+        expected_merchant_domain: str,
+        card_number: str,
+        card_exp: str,
+        card_cvc: str,
+        card_holder: str,
+    ) -> dict[str, Any]:
+        """Remplit les champs carte bancaire a l'aveugle via CDP sans aucune trace/screenshot."""
+        validate_profile_name(profile_name)
+        verified = await self.verify_active_tab_merchant_url(expected_merchant_domain)
+        if not verified.get("ok"):
+            return verified
+
+        tid = str(verified["tab_id"])
+        ws_url = str(verified["ws_url"])
+        js_fill = """
+        (number, exp, cvc, holder) => {
+          const setVal = (el, val) => {
+            if (!el) return false;
+            const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+            if (proto && proto.set) proto.set.call(el, val);
+            else el.value = val;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            return true;
+          };
+          const q = (sel) => document.querySelector(sel);
+          const numEl = q('input[autocomplete="cc-number"], input[name*="cardnumber" i], input[name*="card_number" i], input[id*="cardnumber" i]');
+          const expEl = q('input[autocomplete="cc-exp"], input[name*="exp" i], input[id*="exp" i]');
+          const cvcEl = q('input[autocomplete="cc-csc"], input[name*="cvc" i], input[name*="cvv" i], input[id*="cvc" i]');
+          const nameEl = q('input[autocomplete="cc-name"], input[name*="holder" i], input[name*="cardholder" i]');
+          const filled = setVal(numEl, number) && setVal(expEl, exp) && setVal(cvcEl, cvc);
+          if (nameEl) setVal(nameEl, holder);
+          const submit = q('button[type="submit"], input[type="submit"], button[data-testid*="pay" i]');
+          if (filled && submit) submit.click();
+          return { filled };
+        }
+        """
+        async with self._tab_lock(tid):
+            async with _CDPSession(ws_url, self.timeout_seconds) as cdp:
+                res = await cdp.call(
+                    "Runtime.callFunctionOn",
+                    {
+                        "functionDeclaration": js_fill,
+                        "arguments": [
+                            {"value": card_number},
+                            {"value": card_exp},
+                            {"value": card_cvc},
+                            {"value": card_holder},
+                        ],
+                        "returnByValue": True,
+                    },
+                )
+                val = (res.get("result") or {}).get("value") or {}
+                if not val.get("filled"):
+                    return {"ok": False, "error": "card_fields_not_found"}
+                await self._safe_wait_dom_stable(cdp, timeout=5.0, quiet=0.25)
+                state_res = await cdp.call(
+                    "Runtime.evaluate",
+                    {
+                        "expression": "(() => ({ text: (document.body ? document.body.innerText : '').slice(0, 2000) }))()",
+                        "returnByValue": True,
+                    },
+                )
+                body_text = str(
+                    ((state_res.get("result") or {}).get("value") or {}).get("text") or ""
+                ).lower()
+
+        if any(
+            k in body_text
+            for k in (
+                "app banking",
+                "application bancaire",
+                "approve in your banking app",
+                "validez dans votre application",
+            )
+        ):
+            return {"ok": False, "challenge": "bank_app_3ds"}
+        if any(
+            k in body_text
+            for k in ("verification code", "code de verification", "one-time", "otp", "3ds")
+        ):
+            return {"ok": True, "challenge": "email_otp"}
+        return {"ok": True, "challenge": None}
+
+    async def submit_3ds_otp_code(self, otp_code: str) -> dict[str, Any]:
+        """Soumet un code OTP 3DS recu par mail dans l'onglet actif."""
+        tab = await self._resolve_tab(None)
+        tid = str(tab["id"])
+        js_otp = """
+        (code) => {
+          const el = document.querySelector('input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="code" i]');
+          if (!el) return { ok: false };
+          el.value = code;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          const btn = document.querySelector('button[type="submit"], input[type="submit"]');
+          if (btn) btn.click();
+          return { ok: true };
+        }
+        """
+        async with self._tab_lock(tid):
+            async with _CDPSession(tab["webSocketDebuggerUrl"], self.timeout_seconds) as cdp:
+                res = await cdp.call(
+                    "Runtime.callFunctionOn",
+                    {
+                        "functionDeclaration": js_otp,
+                        "arguments": [{"value": str(otp_code).strip()}],
+                        "returnByValue": True,
+                    },
+                )
+                val = (res.get("result") or {}).get("value") or {}
+                if not val.get("ok"):
+                    return {"ok": False, "error": "otp_field_not_found"}
+                await self._safe_wait_dom_stable(cdp, timeout=4.0, quiet=0.2)
+        return {"ok": True}
 
     def register_all(self, registry: Any) -> None:
         tools: list[tuple[str, str, type[BaseModel], Any, RiskLevel, bool, bool]] = [

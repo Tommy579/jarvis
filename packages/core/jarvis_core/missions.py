@@ -15,9 +15,15 @@ from jarvis_shared.rest_models import (
     RevenueProviderLiteral,
 )
 
+from .sandbox_runner import is_sandbox_ready
+
 DEFAULT_EARN_AUTO_APPROVE_TOOLS: tuple[str, ...] = (
     "mail_send",
     "browser_upload_file",
+    "create_payment_offer",
+    "deploy_project",
+    "register_domain",
+    "pay_checkout_with_virtual_card",
 )
 DEFAULT_EARN_SHELL_TOOLS: tuple[str, ...] = ("write_file", "run_command")
 DEFAULT_EARN_UNBLOCK_DOMAINS: tuple[str, ...] = ("stripe.com", "polar.sh")
@@ -100,12 +106,17 @@ async def build_earn_mission(
     extra_instructions: str = "",
     orchestrator_model: str | None = None,
     notify_on_finish: bool = True,
+    sandbox_ready: bool | None = None,
 ) -> GoalCreate:
     """Construit un GoalCreate complet pour la mission autonome 'gagne 1 EUR'."""
-    is_sandboxed = os.environ.get("JARVIS_SANDBOXED", "").strip() == "1"
+    is_sandboxed = (
+        os.environ.get("JARVIS_SANDBOXED", "").strip() == "1"
+        or sandbox_ready is True
+        or (sandbox_ready is None and is_sandbox_ready())
+    )
     if allow_shell and not is_sandboxed:
         raise PermissionError(
-            "allow_shell=True exige un environnement isole (JARVIS_SANDBOXED=1, docker-compose.mission.yml)."
+            "allow_shell=True exige un environnement isole (sandbox Docker actif ou JARVIS_SANDBOXED=1)."
         )
 
     base_tools = tools if tools is not None else list(DEFAULT_EARN_AUTO_APPROVE_TOOLS)
@@ -150,13 +161,14 @@ async def build_earn_mission(
     per_cycle_budget = min(2.0, float(stop_loss_usd)) if stop_loss_usd is not None else 2.0
     providers_label = ", ".join(providers)
 
+    projects_dir = resolve_projects_root()
     goal_lines = [
         f"Mission : générer au moins {target_eur:.2f} € de revenu réel vérifiable (providers actifs : {providers_label}).",
         "Règles impératives :",
-        "1. Crée et déploie une offre légitime (micro-SaaS, produit numérique, script ou service réel) sans jamais contourner les CGU ni faire de spam.",
+        f"1. Crée et déploie une offre légitime (micro-SaaS, produit numérique, script ou service réel) via `create_payment_offer` (Stripe/Polar live) et `deploy_project` (Cloudflare/Vercel) sans jamais contourner les CGU ni faire de spam. Lorsque tu crées le dépôt/dossier d'un vrai projet à monétiser, place-le dans un sous-dossier nommé sous `{projects_dir}/<nom-du-projet>` (ex. `mon-outil`), sans jamais créer de dossier `goal_...` dedans.",
         "2. Dès qu'un mot de passe, un IBAN ou une vérification KYC est indispensable, appelle `request_secret` (ce qui met la mission en pause `waiting_user` avec `pending_secret_request`) puis utilise `{{vault:CLE}}` sans jamais manipuler de secret en clair. Pour un code OTP / 2FA ou magic link reçu par courriel, utilise `wait_for_verification_code` avec `sender_filter`.",
         "3. Si tu attends un paiement ou une conversion, appelle `sleep_goal` pour te mettre en veille asynchrone jusqu'au réveil automatique.",
-        "4. Si une approche échoue, appelle `pivot_strategy` pour enregistrer la leçon et tenter une nouvelle stratégie.",
+        "4. Avant de pivoter, inspecte `get_funnel_metrics` pour diagnostiquer distribution vs conversion, puis appelle `pivot_strategy` pour enregistrer la leçon et le snapshot de métriques.",
         "5. Ne termine par `complete_goal` que lorsque l'oracle financier live (`stripe`, `polar`) confirme l'encaissement réel.",
     ]
     if extra_instructions.strip():

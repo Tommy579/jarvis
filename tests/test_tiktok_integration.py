@@ -289,20 +289,69 @@ def test_tiktok_api_error_code_on_http_200_raises(monkeypatch: pytest.MonkeyPatc
         asyncio.run(connector.get_creator_info())
 
 
-def test_tiktok_tools_registered_selected_and_publish_sensitive() -> None:
+def test_tiktok_tools_cannot_publish() -> None:
     registry = ToolRegistry()
     IntegrationToolkit().register_all(registry)
-    publish_spec = registry.get("tiktok_publish_video")
-    draft_spec = registry.get("tiktok_upload_draft")
+
+    assert registry.get("tiktok_publish_video") is None
+    assert registry.get("tiktok_upload_draft") is None
+    prepare_spec = registry.get("tiktok_prepare_post")
+    assert prepare_spec is not None and prepare_spec.risk == RiskLevel.REVERSIBLE_WRITE
     info_spec = registry.get("tiktok_creator_info")
     status_spec = registry.get("tiktok_publish_status")
-
-    assert publish_spec is not None and publish_spec.risk == RiskLevel.SENSITIVE
-    assert "tiktok_publish_video" in NEVER_AUTO_APPROVE_TOOLS
-    assert draft_spec is not None and draft_spec.risk == RiskLevel.REVERSIBLE_WRITE
     assert info_spec is not None and info_spec.risk == RiskLevel.READ_ONLY
     assert status_spec is not None and status_spec.risk == RiskLevel.READ_ONLY
 
-    selected = select_tool_names("publie cette video sur tiktok")
-    assert _name_in_selection("tiktok_publish_video", selected)
-    assert _name_in_selection("tiktok_upload_draft", selected)
+    selected = select_tool_names("prépare la vidéo tiktok")
+    assert _name_in_selection("tiktok_prepare_post", selected)
+
+
+def test_prepare_post_writes_sidecar(tmp_path: Path) -> None:
+    from jarvis_core.integrations.tiktok_queue import list_ready, ready_dir
+    from jarvis_core.tools.integrations import TikTokPreparePostArgs
+
+    (ready_dir(tmp_path) / "final.mp4").write_bytes(b"x")
+    toolkit = IntegrationToolkit(tiktok_data_dir=tmp_path)
+
+    res = asyncio.run(
+        toolkit.tiktok_prepare_post(
+            TikTokPreparePostArgs(video_name="final.mp4", caption="Blocky #fun")
+        )
+    )
+    assert res["ok"] is True
+    assert list_ready(tmp_path)[0].caption == "Blocky #fun"
+
+    missing = asyncio.run(
+        toolkit.tiktok_prepare_post(TikTokPreparePostArgs(video_name="nope.mp4", caption="x"))
+    )
+    assert missing["ok"] is False
+
+
+def test_tiktok_scopes_exclude_video_upload() -> None:
+    assert TIKTOK_OAUTH_SCOPES == ("user.info.basic", "video.publish")
+
+
+def test_publish_video_sends_brand_toggles(monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = TikTokIntegration(access_token="tok-1", enabled=True)
+    sent: list[Any] = []
+
+    async def fake_oauth_request(method: str, url: str, **kwargs: Any) -> httpx.Response:
+        sent.append(kwargs.get("json"))
+        return httpx.Response(
+            200,
+            request=httpx.Request(method, url),
+            json={"data": {"publish_id": "p~1"}, "error": {"code": "ok"}},
+        )
+
+    monkeypatch.setattr(connector, "_oauth_request", fake_oauth_request)
+    asyncio.run(
+        connector.publish_video(
+            title="t",
+            privacy_level="PUBLIC_TO_EVERYONE",
+            video_url="https://cdn.example.com/v.mp4",
+            brand_content_toggle=True,
+        )
+    )
+    post_info = sent[-1]["post_info"]
+    assert post_info["brand_content_toggle"] is True
+    assert post_info["brand_organic_toggle"] is False

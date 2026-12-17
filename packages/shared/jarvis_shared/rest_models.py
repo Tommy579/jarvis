@@ -484,6 +484,35 @@ class GoalWakeRequest(BaseModel):
     event_payload: str = ""
 
 
+class MissionOfferRecord(BaseModel):
+    provider: Literal["polar", "stripe"]
+    product_id: str
+    checkout_url: str
+    name: str = ""
+    price_eur: float
+    billing_type: Literal["one_time", "recurring_monthly"] = "one_time"
+    created_at: str
+
+
+class MissionDeploymentRecord(BaseModel):
+    provider: Literal["cloudflare_pages", "cloudflare_workers", "vercel"]
+    project_name: str
+    url: str
+    deployment_id: str = ""
+    status_code: int = 0
+    healthy: bool = False
+    checked_at: str
+
+
+class SandboxStatusResponse(BaseModel):
+    status: Literal["ready", "building", "docker_unavailable", "error"]
+    sandbox_ready: bool = False
+    sandbox_url: str = ""
+    image: str = "jarvis-mission-sandbox:2.0.0"
+    container_name: str = ""
+    detail: str = ""
+
+
 class MissionConfig(BaseModel):
     kind: Literal["general", "earn"] = "general"
     persistent: bool = False
@@ -491,6 +520,74 @@ class MissionConfig(BaseModel):
     stop_loss_usd: float | None = Field(default=None, gt=0.0, le=500.0)
     max_wall_days: int | None = Field(default=None, ge=1, le=365)
     lessons: list[str] = Field(default_factory=list)
+    offers: list[MissionOfferRecord] = Field(default_factory=list)
+    deployments: list[MissionDeploymentRecord] = Field(default_factory=list)
+    domains: list[dict[str, Any]] = Field(default_factory=list)
+    last_funnel_metrics: dict[str, Any] | None = None
+
+
+SpendingModeLiteral = Literal["ledger_only", "prepaid_api", "virtual_card"]
+
+
+def _default_allowed_merchants() -> list[str]:
+    return ["porkbun.com", "cloudflare.com", "stripe.com"]
+
+
+class SpendingPolicyConfig(BaseModel):
+    mode: SpendingModeLiteral = "ledger_only"
+    frozen: bool = False
+    per_tx_max_eur: float = Field(default=5.0, ge=0.0, le=10000.0)
+    daily_max_eur: float = Field(default=10.0, ge=0.0, le=50000.0)
+    global_monthly_max_eur: float = Field(default=30.0, ge=0.0, le=100000.0)
+    allowed_merchants: list[str] = Field(default_factory=_default_allowed_merchants)
+
+
+class SpendingPolicyUpdate(BaseModel):
+    mode: SpendingModeLiteral | None = None
+    frozen: bool | None = None
+    per_tx_max_eur: float | None = Field(default=None, ge=0.0, le=10000.0)
+    daily_max_eur: float | None = Field(default=None, ge=0.0, le=50000.0)
+    global_monthly_max_eur: float | None = Field(default=None, ge=0.0, le=100000.0)
+    allowed_merchants: list[str] | None = None
+
+
+class SpendingLedgerEntry(BaseModel):
+    reference: str
+    idempotency_key: str = ""
+    amount_eur: float
+    merchant: str
+    purpose: str
+    goal_id: str | None = None
+    provider: str = "ledger_only"
+    status: str = "pending"
+    requires_human_payment: bool = True
+    reason: str = ""
+    recorded_at: str
+    confirmed_at: str | None = None
+    rejected_at: str | None = None
+
+
+class SpendingLedgerResponse(BaseModel):
+    entries: list[SpendingLedgerEntry] = Field(default_factory=list)
+    total: int = 0
+    limit: int = 25
+    offset: int = 0
+    daily_spent_eur: float = 0.0
+    monthly_spent_eur: float = 0.0
+    policy: SpendingPolicyConfig = Field(default_factory=SpendingPolicyConfig)
+
+
+class VirtualCardCreate(BaseModel):
+    number: str = Field(min_length=12, max_length=25)
+    exp: str = Field(min_length=4, max_length=7)
+    cvc: str = Field(min_length=3, max_length=4)
+    holder: str = Field(min_length=1, max_length=120)
+
+
+class VirtualCardStatus(BaseModel):
+    configured: bool = False
+    last4: str = ""
+    exp: str = ""
 
 
 class EarnMissionCreate(BaseModel):
@@ -682,6 +779,96 @@ class BackupConfig(BaseModel):
     backups: list[BackupRecord] = Field(default_factory=list)
 
 
+# === Venture Studio (Couche CEO multi-projets) ===
+
+
+VentureType = Literal["micro_saas", "dev_tool", "tiktok_channel", "digital_product"]
+VentureStatus = Literal[
+    "ideating",
+    "building",
+    "launching",
+    "measuring",
+    "scaling",
+    "paused",
+    "killed",
+]
+CeoDecisionAction = Literal["spawn", "pivot", "kill", "scale", "pause", "hold"]
+CeoStatusLiteral = Literal["active", "idle", "paused"]
+
+
+class VentureStudioConfig(BaseModel):
+    enabled: bool = False
+    max_active_ventures: int = Field(default=3, ge=1, le=5)
+    review_interval_minutes: int = Field(default=60, ge=5, le=1440)
+    portfolio_stop_loss_usd: float = Field(default=25.0, ge=1.0, le=500.0)
+    default_venture_llm_budget_usd: float = Field(default=5.0, ge=0.5, le=100.0)
+    default_venture_spend_eur: float = Field(default=0.0, ge=0.0, le=100.0)
+    kill_after_days_no_traction: int = Field(default=4, ge=1, le=60)
+    min_hours_before_pivot: float = Field(default=12.0, ge=0.0, le=168.0)
+    min_hours_between_pivots: float = Field(default=12.0, ge=0.0, le=168.0)
+    allowed_venture_types: list[VentureType] = Field(
+        default_factory=lambda: ["micro_saas", "dev_tool", "tiktok_channel"]
+    )
+
+
+class VentureStudioConfigUpdate(BaseModel):
+    enabled: bool | None = None
+    max_active_ventures: int | None = Field(default=None, ge=1, le=5)
+    review_interval_minutes: int | None = Field(default=None, ge=5, le=1440)
+    portfolio_stop_loss_usd: float | None = Field(default=None, ge=1.0, le=500.0)
+    default_venture_llm_budget_usd: float | None = Field(default=None, ge=0.5, le=100.0)
+    default_venture_spend_eur: float | None = Field(default=None, ge=0.0, le=100.0)
+    kill_after_days_no_traction: int | None = Field(default=None, ge=1, le=60)
+    min_hours_before_pivot: float | None = Field(default=None, ge=0.0, le=168.0)
+    min_hours_between_pivots: float | None = Field(default=None, ge=0.0, le=168.0)
+    allowed_venture_types: list[VentureType] | None = None
+
+
+class VentureRecord(BaseModel):
+    id: str
+    name: str
+    venture_type: VentureType = "micro_saas"
+    status: VentureStatus = "ideating"
+    goal_id: str | None = None
+    thesis: str = ""
+    allocated_llm_budget_usd: float = 5.0
+    allocated_spend_eur: float = 0.0
+    llm_cost_usd: float = 0.0
+    revenue_eur: float = 0.0
+    visitors: int = 0
+    paid_orders: int = 0
+    pivot_count: int = 0
+    last_pivoted_at: str | None = None
+    kill_reason: str | None = None
+    created_at: str
+    updated_at: str
+    last_evaluated_at: str | None = None
+
+
+class CeoDecisionRecord(BaseModel):
+    id: str
+    venture_id: str | None = None
+    action: CeoDecisionAction
+    rationale: str
+    metrics_snapshot: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class VentureStudioOverview(BaseModel):
+    ceo_status: CeoStatusLiteral = "idle"
+    ceo_model: str = ""
+    next_cycle_at: str | None = None
+    last_cycle_at: str | None = None
+    pause_reason: str | None = None
+    config: VentureStudioConfig = Field(default_factory=VentureStudioConfig)
+    active_ventures_count: int = 0
+    total_revenue_eur: float = 0.0
+    total_llm_cost_usd: float = 0.0
+    total_spend_eur: float = 0.0
+    ventures: list[VentureRecord] = Field(default_factory=list)
+    recent_decisions: list[CeoDecisionRecord] = Field(default_factory=list)
+
+
 class MemoryGraphNode(BaseModel):
     id: str
     name: str
@@ -727,3 +914,47 @@ class MemoryGraph(BaseModel):
     nodes: list[MemoryGraphNode] = Field(default_factory=list)
     edges: list[MemoryGraphEdge] = Field(default_factory=list)
     generated_at: str
+
+
+TikTokPrivacyLevel = Literal[
+    "PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY"
+]
+
+
+class TikTokAccountStatus(BaseModel):
+    connected: bool
+    open_id: str | None = None
+    display_name: str | None = None
+    client_configured: bool
+
+
+class TikTokReadyVideo(BaseModel):
+    name: str
+    size_bytes: int
+    duration_sec: float | None = None
+    caption: str = ""
+    is_aigc: bool = True
+
+
+class TikTokPublishRequest(BaseModel):
+    video_name: str
+    caption: str = Field(default="", max_length=2200)
+    privacy_level: TikTokPrivacyLevel
+    allow_comment: bool
+    allow_duet: bool
+    allow_stitch: bool
+    is_aigc: bool
+    brand_content_toggle: bool = False
+    brand_organic_toggle: bool = False
+
+
+class TikTokPublishResponse(BaseModel):
+    publish_id: str
+
+
+class TikTokPublishStatus(BaseModel):
+    publish_id: str
+    status: str
+    done: bool
+    failed: bool
+    fail_reason: str | None = None

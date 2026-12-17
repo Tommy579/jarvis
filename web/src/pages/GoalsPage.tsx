@@ -7,10 +7,11 @@ import { SidePanel, type SidePanelTab } from "../components/agent-map/SidePanel"
 import { Icon } from "../components/Icon";
 import { QueryErrorBanner } from "../components/QueryErrorBanner";
 import { ConfirmButton, Skeleton } from "../components/ui";
-import { computeAgentScene, layoutAgentScene } from "../lib/agentScene";
+import { TIKTOK_AGENT_NODE_ID, computeAgentScene, layoutAgentScene } from "../lib/agentScene";
+import { isSafeHttpUrl } from "../lib/safeUrl";
 import { useJarvisStore } from "../store/useJarvisStore";
 import { toast } from "../store/useToastStore";
-import type { GoalRecord } from "../types/generated";
+import type { GoalRecord, VentureStudioConfigUpdate } from "../types/generated";
 
 const GOAL_STATUS_META: Record<GoalRecord["status"], { label: string; cls: string }> = {
   planning: { label: "Planification", cls: "badge badge--info" },
@@ -94,14 +95,28 @@ export function GoalsPage() {
   const thinkingMode = useJarvisStore((s) => s.thinkingMode);
   const pendingTools = useJarvisStore((s) => s.pendingTools);
   const alerts = useJarvisStore((s) => s.alerts);
+  const ventureSyncSeq = useJarvisStore((s) => s.ventureSyncSeq);
   const setGoals = useJarvisStore((s) => s.setGoals);
   const upsertGoal = useJarvisStore((s) => s.upsertGoal);
 
   const canvasRef = useRef<GraphCanvasHandle | null>(null);
   const [selectedActiveId, setSelectedActiveId] = useState<string | null>(null);
   const [archivedGoalId, setArchivedGoalId] = useState<string | null>(null);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [panelOpen, setPanelOpen] = useState<boolean>(readInitialPanelOpen);
+  // Retour de la connexion TikTok (?oauth=success&provider=tiktok) : ouvrir son panneau.
+  const [returnedFromTikTok] = useState(
+    () => new URLSearchParams(window.location.search).get("provider") === "tiktok"
+  );
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
+    returnedFromTikTok ? TIKTOK_AGENT_NODE_ID : null
+  );
+  const [panelOpen, setPanelOpen] = useState<boolean>(
+    () => returnedFromTikTok || readInitialPanelOpen()
+  );
+  useEffect(() => {
+    if (returnedFromTikTok) {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, [returnedFromTikTok]);
   const [panelTab, setPanelTab] = useState<SidePanelTab>("details");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -109,6 +124,7 @@ export function GoalsPage() {
   const [steerText, setSteerText] = useState("");
   const [extraBudget, setExtraBudget] = useState("0.50");
   const [actionBusy, setActionBusy] = useState(false);
+  const [ceoBusy, setCeoBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const goalsQuery = useQuery({
@@ -124,6 +140,12 @@ export function GoalsPage() {
     staleTime: 15_000,
   });
 
+  const tiktokStatusQuery = useQuery({
+    queryKey: ["tiktok-status"],
+    queryFn: apiClient.getTikTokStatus,
+    retry: false,
+    staleTime: 30_000,
+  });
   const mcpQuery = useQuery({
     queryKey: ["mcp-servers"],
     queryFn: apiClient.getMcpServers,
@@ -151,6 +173,26 @@ export function GoalsPage() {
     retry: false,
     staleTime: 15_000,
   });
+
+  const spendingPolicyQuery = useQuery({
+    queryKey: ["spending-policy"],
+    queryFn: apiClient.getSpendingPolicy,
+    retry: false,
+    staleTime: 10_000,
+  });
+
+  const venturesQuery = useQuery({
+    queryKey: ["ventures-overview"],
+    queryFn: apiClient.getVenturesOverview,
+    retry: false,
+    refetchInterval: 10_000,
+  });
+
+  useEffect(() => {
+    if (ventureSyncSeq > 0) {
+      void venturesQuery.refetch();
+    }
+  }, [ventureSyncSeq]);
 
   useEffect(() => {
     if (goalsQuery.data) {
@@ -256,6 +298,8 @@ export function GoalsPage() {
         autonomyPolicy: policyQuery.data ?? null,
         heartbeatStatus: heartbeatStatusQuery.data ?? null,
         tradingStatus: tradingStatusQuery.data ?? null,
+        ventureOverview: venturesQuery.data ?? null,
+        tiktokStatus: tiktokStatusQuery.data ?? null,
       }),
     [
       roleModelsQuery.data,
@@ -271,9 +315,11 @@ export function GoalsPage() {
       isArchivedReadOnly,
       liveSubagents,
       mcpQuery.data,
+      tiktokStatusQuery.data,
       policyQuery.data,
       heartbeatStatusQuery.data,
       tradingStatusQuery.data,
+      venturesQuery.data,
     ]
   );
 
@@ -291,7 +337,7 @@ export function GoalsPage() {
     setSelectedNodeId(nodeId);
     if (nodeId) {
       const nodeGoalId = scene.nodesById[nodeId]?.goalId;
-      if (nodeGoalId && !isArchivedReadOnly) {
+      if (nodeGoalId && !isArchivedReadOnly && activeGoals.some((g) => g.id === nodeGoalId)) {
         setSelectedActiveId(nodeGoalId);
       }
       setPanelTab("details");
@@ -307,6 +353,34 @@ export function GoalsPage() {
       canvasRef.current?.focusNode(nodeId);
     }
   };
+
+  async function runCeoAction(fn: () => Promise<unknown>, okMsg: string) {
+    setCeoBusy(true);
+    try {
+      await fn();
+      await Promise.all([venturesQuery.refetch(), goalsQuery.refetch()]);
+      if (okMsg) toast.ok(okMsg);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Erreur Venture Studio.");
+    } finally {
+      setCeoBusy(false);
+    }
+  }
+
+  function handleInspectVentureGoal(goalId: string) {
+    const isFinished = finishedGoals.some((g) => g.id === goalId);
+    if (isFinished) {
+      setArchivedGoalId(goalId);
+    } else {
+      setArchivedGoalId(null);
+      setSelectedActiveId(goalId);
+    }
+    setSelectedNodeId(null);
+    setPanelTab("details");
+    if (!panelOpen) {
+      setPanelOpen(true);
+    }
+  }
 
   async function handleEmergencyStop() {
     setMenuOpen(false);
@@ -615,6 +689,141 @@ export function GoalsPage() {
               </div>
             )}
 
+            {focusGoal &&
+              (focusGoal.mission_config?.kind === "earn" ||
+                (focusGoal.mission_config?.offers?.length ?? 0) > 0 ||
+                (focusGoal.mission_config?.deployments?.length ?? 0) > 0 ||
+                Boolean(focusGoal.mission_config?.last_funnel_metrics)) && (
+                <div
+                  className="card"
+                  data-testid="mission-monetization-card"
+                  style={{
+                    margin: "0.5rem 0.75rem",
+                    padding: "0.65rem 0.85rem",
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: "1rem",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                  }}
+                >
+                  <div className="cluster" style={{ gap: "0.75rem", flexWrap: "wrap" }}>
+                    <span className="mono" style={{ fontSize: "var(--fs-xs)" }}>
+                      <strong>Funnel :</strong>{" "}
+                      {(() => {
+                        const fm = focusGoal.mission_config?.last_funnel_metrics as
+                          | {
+                              traffic?: { visitors?: number } | string;
+                              payments?: { paid_orders?: number; revenue_eur?: number } | string;
+                              diagnosis?: string;
+                            }
+                          | null
+                          | undefined;
+                        const visitors =
+                          fm && typeof fm.traffic === "object" && fm.traffic !== null
+                            ? (fm.traffic.visitors ?? "—")
+                            : "—";
+                        const orders =
+                          fm && typeof fm.payments === "object" && fm.payments !== null
+                            ? (fm.payments.paid_orders ?? 0)
+                            : 0;
+                        const eur =
+                          fm && typeof fm.payments === "object" && fm.payments !== null
+                            ? Number(
+                                fm.payments.revenue_eur ??
+                                  focusGoal.revenue_oracle?.last_observed_eur ??
+                                  0
+                              )
+                            : Number(focusGoal.revenue_oracle?.last_observed_eur ?? 0);
+                        return `${visitors} visiteurs → ${orders} ventes → ${eur.toFixed(2)} €`;
+                      })()}
+                    </span>
+
+                    {(focusGoal.mission_config?.deployments ?? []).map((dep, idx) => (
+                      <span key={`${dep.project_name}-${idx}`} className="cluster" style={{ gap: "0.35rem" }}>
+                        <span
+                          className={`badge ${dep.healthy ? "badge--ok" : "badge--danger"}`}
+                          title={`HTTP ${dep.status_code}`}
+                        >
+                          {dep.healthy ? "OK" : `HTTP ${dep.status_code || "ERR"}`}
+                        </span>
+                        {isSafeHttpUrl(dep.url) ? (
+                          <a
+                            href={dep.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mono"
+                            style={{ fontSize: "var(--fs-xs)" }}
+                          >
+                            {dep.project_name}
+                          </a>
+                        ) : (
+                          <span className="mono" style={{ fontSize: "var(--fs-xs)" }}>
+                            {dep.project_name}
+                          </span>
+                        )}
+                      </span>
+                    ))}
+
+                    {(focusGoal.mission_config?.offers ?? []).map((offer, idx) => (
+                      <span key={`${offer.product_id}-${idx}`} className="cluster" style={{ gap: "0.35rem" }}>
+                        <span className="badge badge--info">
+                          {offer.price_eur.toFixed(2)} € · {offer.provider}
+                        </span>
+                        {isSafeHttpUrl(offer.checkout_url) ? (
+                          <a
+                            href={offer.checkout_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ fontSize: "var(--fs-xs)" }}
+                          >
+                            {offer.name || "Lien paiement"}
+                          </a>
+                        ) : (
+                          <span style={{ fontSize: "var(--fs-xs)" }}>
+                            {offer.name || "Lien paiement"}
+                          </span>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+
+                  <div className="cluster" style={{ gap: "0.5rem" }}>
+                    <span className="mono" style={{ fontSize: "var(--fs-xs)" }}>
+                      <strong>Dépensé :</strong>{" "}
+                      {(focusGoal.autonomy_scope?.spent_eur ?? 0).toFixed(2)} € /{" "}
+                      {(focusGoal.autonomy_scope?.max_spend_eur ?? 0).toFixed(2)} €
+                    </span>
+                    {spendingPolicyQuery.data && (
+                      <button
+                        type="button"
+                        className={`btn btn--sm ${
+                          spendingPolicyQuery.data.frozen ? "" : "btn--danger"
+                        }`}
+                        onClick={async () => {
+                          try {
+                            if (spendingPolicyQuery.data.frozen) {
+                              await apiClient.unfreezeSpending();
+                              toast.ok("Dépenses dégelées.");
+                            } else {
+                              await apiClient.freezeSpending();
+                              toast.info("Dépenses gelées.");
+                            }
+                            void spendingPolicyQuery.refetch();
+                          } catch (err) {
+                            toast.error(
+                              err instanceof Error ? err.message : "Erreur gel dépenses."
+                            );
+                          }
+                        }}
+                      >
+                        {spendingPolicyQuery.data.frozen ? "Dégeler dépenses" : "Geler dépenses"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
             <div className="goal-stage__split">
               <div className="goal-stage__canvas">
                 <GraphCanvas
@@ -724,6 +933,30 @@ export function GoalsPage() {
                   }
                 }}
                 actionBusy={actionBusy}
+                ventureOverview={venturesQuery.data ?? null}
+                ceoBusy={ceoBusy}
+                onStartCeo={() => runCeoAction(apiClient.startVenturesCeo, "Agent CEO démarré.")}
+                onPauseCeo={() => runCeoAction(apiClient.pauseVenturesCeo, "Agent CEO mis en pause.")}
+                onTickCeo={() => runCeoAction(apiClient.tickVenturesCeo, "Cycle CEO exécuté.")}
+                onUpdateVentureConfig={(patch: Partial<VentureStudioConfigUpdate>) =>
+                  runCeoAction(
+                    () => apiClient.updateVenturesConfig(patch),
+                    "Plafonds Studio enregistrés."
+                  )
+                }
+                onPauseVenture={(id) =>
+                  runCeoAction(() => apiClient.pauseVenture(id), "Venture mise en pause.")
+                }
+                onResumeVenture={(id) =>
+                  runCeoAction(() => apiClient.resumeVenture(id), "Venture relancée.")
+                }
+                onKillVenture={(id) =>
+                  runCeoAction(() => apiClient.killVenture(id), "Venture arrêtée.")
+                }
+                onScaleVenture={(id) =>
+                  runCeoAction(() => apiClient.scaleVenture(id), "Venture priorisée pour scaling.")
+                }
+                onInspectVentureGoal={handleInspectVentureGoal}
               />
             </div>
           </div>

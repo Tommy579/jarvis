@@ -74,8 +74,12 @@ from jarvis_shared.rest_models import (
     PersonRecord,
     RevenueEventCreate,
     RoleModelConfig,
+    SandboxStatusResponse,
     SensitivityLevel,
     SensorState,
+    SpendingLedgerResponse,
+    SpendingPolicyConfig,
+    SpendingPolicyUpdate,
     SystemAutostartConfig,
     SystemAutostartUpdate,
     ToolCallRecord,
@@ -85,8 +89,13 @@ from jarvis_shared.rest_models import (
     UpdateStatus,
     VaultSecretCreate,
     VaultSecretMetadata,
+    VentureRecord,
+    VentureStudioConfigUpdate,
+    VentureStudioOverview,
     VersionInfo,
     VipContact,
+    VirtualCardCreate,
+    VirtualCardStatus,
     VoiceProfilesConfig,
     VoiceVerifyResult,
     WikiPage,
@@ -118,6 +127,7 @@ from ..integrations import (
     HealthIntegration,
     HomeAssistantIntegration,
     IntegrationRegistry,
+    LastFmIntegration,
     NotionIntegration,
     OutlookCalendarIntegration,
     OutlookMailIntegration,
@@ -171,6 +181,7 @@ from ..resources import (
     resolve_web_dist as _resolve_web_dist,
 )
 from ..runtime import JarvisRuntime, build_runtime
+from ..sandbox_runner import set_active_sandbox_manager
 from ..scheduler.briefings import (
     agenda_from_events,
     build_evening_review,
@@ -191,6 +202,7 @@ from ..security import (
     verify_session_cookie,
 )
 from ..skills import get_default_skills_dir, load_skills
+from .tiktok_routes import register_tiktok_routes
 from ..updates import check_for_update
 from ..voice_profiles import VoiceProfileStore, decode_audio_to_16k
 
@@ -601,6 +613,7 @@ class JarvisCoreState:
                 NotionIntegration(),
                 WeatherTransportIntegration(enabled=True),
                 SpotifyIntegration(),
+                LastFmIntegration(),
                 TikTokIntegration(),
                 HealthIntegration(),
                 FinanceIntegration(),
@@ -1819,6 +1832,7 @@ def _build_routine_scheduler(state: "JarvisCoreState") -> "RoutineScheduler":
 
 _SESSION_COOKIE_NAME = "jarvis_session"
 _SESSION_COOKIE_TTL_SECONDS = 43200
+_OAUTH_RETURN_PATHS: frozenset[str] = frozenset({"/config", "/goals"})
 _OAUTH_CALLBACK_PATH_RE = re.compile(r"^/api/oauth/[a-z0-9_-]{1,32}/callback$")
 _LOOPBACK_PEERS: frozenset[str] = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 _TRUSTED_REDIRECT_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "testserver"})
@@ -2547,6 +2561,8 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
         cancelled = rt.task_manager.emergency_stop_all()
         if rt.goal_manager:
             cancelled.extend(rt.goal_manager.emergency_stop_all())
+        if rt.venture_manager:
+            rt.venture_manager.emergency_stop()
         return f"🛑 Arrêt d'urgence activé ({len(cancelled)} tâche(s)/objectif(s) annulé(s))."
     return f"Commande /{cmd} reçue."
 
@@ -2603,6 +2619,8 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                             await rt.attention.flush_triage_batch(current_hour=datetime.now().hour)
                     if rt and getattr(rt, "goal_manager", None):
                         await rt.goal_manager.tick_sleeping_goals()
+                    if rt and getattr(rt, "venture_manager", None):
+                        await rt.venture_manager.maybe_run_scheduled_cycle()
                 except asyncio.CancelledError:
                     break
                 except Exception as exc:
@@ -2768,11 +2786,22 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
 
         if not core_state._is_isolated_test:
             rt_init = core_state.runtime
+            if rt_init and rt_init.sandbox_manager:
+                set_active_sandbox_manager(rt_init.sandbox_manager)
+                try:
+                    await rt_init.sandbox_manager.ensure_started(background_build=True)
+                except Exception as exc:
+                    logger.warning("Demarrage sandbox automatique: %s", exc)
             if rt_init and rt_init.mcp_manager:
                 try:
                     await rt_init.mcp_manager.connect_enabled_servers()
                 except Exception as exc:
                     logger.warning("Connexion MCP au demarrage: %s", exc)
+            if rt_init and rt_init.venture_manager:
+                try:
+                    rt_init.venture_manager.auto_resume_on_boot(start_loop=True)
+                except Exception as exc:
+                    logger.warning("Auto-reprise Venture Studio au demarrage: %s", exc)
 
         core_state.scheduler = _build_routine_scheduler(core_state)
         if not core_state._is_isolated_test and core_state.scheduler is not None:
@@ -2808,6 +2837,17 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                     await core_state.runtime.browser_toolkit.close()
                 except Exception:
                     pass
+            if core_state.runtime and core_state.runtime.venture_manager:
+                try:
+                    core_state.runtime.venture_manager.stop_background_loop()
+                except Exception:
+                    pass
+            if core_state.runtime and core_state.runtime.sandbox_manager:
+                try:
+                    await core_state.runtime.sandbox_manager.stop()
+                except Exception:
+                    pass
+                set_active_sandbox_manager(None)
             tick_task.cancel()
             if telegram_task:
                 telegram_task.cancel()
@@ -4488,6 +4528,23 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 return connector.info()
             else:
                 raise HTTPException(status_code=400, detail="Identifiant ou jeton Spotify requis.")
+        elif isinstance(connector, LastFmIntegration):
+            raw_user = (client_id or url or "").strip()
+            if raw_user.startswith(("http://", "https://")):
+                raw_user = raw_user.rstrip("/").split("/")[-1]
+            raw_user = raw_user.lstrip("@").strip()
+            if token:
+                connector.api_key = token
+                _persist_env("LASTFM_API_KEY", token)
+            if raw_user:
+                connector.username = raw_user
+                _persist_env("LASTFM_USERNAME", raw_user)
+            if not token and not raw_user:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cle API Last.fm (LASTFM_API_KEY) ou nom d'utilisateur requis.",
+                )
+            connector.connected = bool(connector.api_key and connector.username)
         elif isinstance(connector, TikTokIntegration):
             if client_id:
                 _persist_env("TIKTOK_CLIENT_KEY", client_id)
@@ -4541,7 +4598,9 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         return connector.info()
 
     @application.get("/api/integrations/{integration_id}/oauth/url")
-    def get_integration_oauth_url(integration_id: str, request: Request) -> dict[str, Any]:
+    def get_integration_oauth_url(
+        integration_id: str, request: Request, return_to: str = ""
+    ) -> dict[str, Any]:
         connector = core_state.integrations.get(integration_id)
         if not connector:
             raise HTTPException(status_code=404, detail="Integration introuvable.")
@@ -4585,6 +4644,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                     "integration_id": integration_id,
                     "redirect_uri": redirect_uri,
                     "code_verifier": code_verifier,
+                    "return_to": return_to if return_to in _OAUTH_RETURN_PATHS else "/config",
                     "created_at": time.time(),
                 }
                 _cleanup_expired_oauth_states()
@@ -4777,8 +4837,11 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 tt.toggle(True)
                 core_state.save_integrations_state()
 
+        return_path = str(state_entry.get("return_to") or "/config")
+        if return_path not in _OAUTH_RETURN_PATHS:
+            return_path = "/config"
         return RedirectResponse(
-            f"/config?oauth=success&provider={provider}",
+            f"{return_path}?oauth=success&provider={provider}",
             status_code=302,
             headers={"Cache-Control": "no-store"},
         )
@@ -4891,6 +4954,8 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         cancelled = runtime.task_manager.emergency_stop_all()
         if runtime.goal_manager is not None:
             cancelled.extend(runtime.goal_manager.emergency_stop_all())
+        if runtime.venture_manager is not None:
+            runtime.venture_manager.emergency_stop()
         return {"ok": True, "emergency_stop": True, "cancelled_tasks": cancelled}
 
     def _goal_to_autonomous_task_record(goal: GoalRecord) -> AutonomousTaskRecord:
@@ -5019,6 +5084,18 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     async def create_earn_mission_endpoint(payload: EarnMissionCreate) -> GoalRecord:
         runtime = core_state.ensure_runtime()
         assert runtime.goal_manager is not None
+        if (
+            payload.allow_shell
+            and runtime.sandbox_manager is not None
+            and not core_state._is_isolated_test
+            and os.environ.get("JARVIS_SANDBOXED", "").strip() != "1"
+            and not runtime.sandbox_manager.sandbox_ready
+        ):
+            set_active_sandbox_manager(runtime.sandbox_manager)
+            await runtime.sandbox_manager.ensure_started(background_build=False)
+        sandbox_ok = bool(
+            runtime.sandbox_manager is not None and runtime.sandbox_manager.sandbox_ready
+        )
         try:
             goal_req = await build_earn_mission(
                 revenue_oracle=runtime.revenue_oracle,
@@ -5035,6 +5112,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 extra_instructions=payload.extra_instructions,
                 orchestrator_model=payload.orchestrator_model,
                 notify_on_finish=payload.notify_on_finish,
+                sandbox_ready=sandbox_ok,
             )
             return runtime.goal_manager.start_goal(
                 goal_text=goal_req.goal,
@@ -5132,8 +5210,17 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
 
     @application.post("/api/vault/secrets", response_model=VaultSecretMetadata)
     def put_vault_secret_endpoint(payload: VaultSecretCreate) -> VaultSecretMetadata:
+        from ..tools.integrations import is_test_payment_key
+
         runtime = core_state.ensure_runtime()
         assert runtime.secret_vault is not None
+        if payload.key.strip().lower() == "stripe_api_key" and is_test_payment_key(
+            "stripe", payload.value
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Cle Stripe de test/sandbox (sk_test_/rk_test_) refusee : utilisez une cle live.",
+            )
         try:
             return runtime.secret_vault.put_secret(
                 payload.key,
@@ -5154,6 +5241,342 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": deleted}
+
+    @application.post("/api/vault/verify/{provider}")
+    async def verify_vault_provider_endpoint(provider: str) -> dict[str, Any]:
+        from ..tools.integrations import is_test_payment_key
+
+        runtime = core_state.ensure_runtime()
+        assert runtime.secret_vault is not None
+        prov = (provider or "").strip().lower()
+
+        def _get(vault_key: str, env_key: str) -> str:
+            return (
+                runtime.secret_vault.get_secret_value(vault_key)
+                or runtime.secret_vault.get_secret_value(env_key)
+                or runtime.secret_vault.secret_store.get_secret(env_key, default="")
+                or ""
+            ).strip()
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            if prov == "stripe":
+                key = _get("stripe_api_key", "STRIPE_API_KEY")
+                if not key:
+                    return {"ok": False, "provider": prov, "detail": "STRIPE_API_KEY manquant."}
+                if is_test_payment_key("stripe", key):
+                    return {
+                        "ok": False,
+                        "provider": prov,
+                        "detail": "Cle de test (sk_test_/rk_test_) refusee.",
+                    }
+                try:
+                    r = await client.get(
+                        "https://api.stripe.com/v1/balance",
+                        headers={"Authorization": f"Bearer {key}"},
+                    )
+                    if r.status_code == 200 and r.json().get("livemode") is not False:
+                        return {"ok": True, "provider": prov, "detail": "Cle Stripe live valide."}
+                    return {
+                        "ok": False,
+                        "provider": prov,
+                        "detail": f"Stripe a repondu HTTP {r.status_code}.",
+                    }
+                except Exception as exc:
+                    return {"ok": False, "provider": prov, "detail": str(exc).replace(key, "***")}
+
+            if prov == "polar":
+                tok = _get("polar_access_token", "POLAR_ACCESS_TOKEN")
+                if not tok:
+                    return {
+                        "ok": False,
+                        "provider": prov,
+                        "detail": "POLAR_ACCESS_TOKEN manquant.",
+                    }
+                try:
+                    r = await client.get(
+                        "https://api.polar.sh/v1/orders/",
+                        headers={"Authorization": f"Bearer {tok}"},
+                        params={"limit": 1},
+                    )
+                    if r.status_code == 200:
+                        return {"ok": True, "provider": prov, "detail": "Jeton Polar valide."}
+                    return {
+                        "ok": False,
+                        "provider": prov,
+                        "detail": f"Polar a repondu HTTP {r.status_code}.",
+                    }
+                except Exception as exc:
+                    return {"ok": False, "provider": prov, "detail": str(exc).replace(tok, "***")}
+
+            if prov == "cloudflare":
+                tok = _get("cloudflare_api_token", "CLOUDFLARE_API_TOKEN")
+                acc = _get("cloudflare_account_id", "CLOUDFLARE_ACCOUNT_ID")
+                if not tok or not acc:
+                    return {
+                        "ok": False,
+                        "provider": prov,
+                        "detail": "CLOUDFLARE_API_TOKEN et CLOUDFLARE_ACCOUNT_ID requis.",
+                    }
+                try:
+                    r = await client.get(
+                        "https://api.cloudflare.com/client/v4/user/tokens/verify",
+                        headers={"Authorization": f"Bearer {tok}"},
+                    )
+                    ok = r.status_code == 200 and bool((r.json() or {}).get("success"))
+                    return {
+                        "ok": ok,
+                        "provider": prov,
+                        "detail": "Token Cloudflare valide." if ok else f"HTTP {r.status_code}",
+                    }
+                except Exception as exc:
+                    return {"ok": False, "provider": prov, "detail": str(exc).replace(tok, "***")}
+
+            if prov == "vercel":
+                tok = _get("vercel_token", "VERCEL_TOKEN")
+                if not tok:
+                    return {"ok": False, "provider": prov, "detail": "VERCEL_TOKEN manquant."}
+                try:
+                    r = await client.get(
+                        "https://api.vercel.com/v2/user",
+                        headers={"Authorization": f"Bearer {tok}"},
+                    )
+                    if r.status_code == 200:
+                        return {"ok": True, "provider": prov, "detail": "Token Vercel valide."}
+                    return {"ok": False, "provider": prov, "detail": f"HTTP {r.status_code}"}
+                except Exception as exc:
+                    return {"ok": False, "provider": prov, "detail": str(exc).replace(tok, "***")}
+
+            if prov == "plausible":
+                tok = _get("plausible_api_key", "PLAUSIBLE_API_KEY")
+                site = _get("plausible_site_id", "PLAUSIBLE_SITE_ID")
+                if not tok or not site:
+                    return {
+                        "ok": False,
+                        "provider": prov,
+                        "detail": "PLAUSIBLE_API_KEY et PLAUSIBLE_SITE_ID requis.",
+                    }
+                try:
+                    r = await client.get(
+                        "https://plausible.io/api/v1/stats/aggregate",
+                        headers={"Authorization": f"Bearer {tok}"},
+                        params={"site_id": site, "period": "day", "metrics": "visitors"},
+                    )
+                    if r.status_code == 200:
+                        return {"ok": True, "provider": prov, "detail": "Plausible valide."}
+                    return {"ok": False, "provider": prov, "detail": f"HTTP {r.status_code}"}
+                except Exception as exc:
+                    return {"ok": False, "provider": prov, "detail": str(exc).replace(tok, "***")}
+
+            if prov == "cloudflare_analytics":
+                tok = _get("cloudflare_analytics_token", "CLOUDFLARE_ANALYTICS_TOKEN")
+                if not tok:
+                    return {
+                        "ok": False,
+                        "provider": prov,
+                        "detail": "CLOUDFLARE_ANALYTICS_TOKEN manquant.",
+                    }
+                try:
+                    r = await client.get(
+                        "https://api.cloudflare.com/client/v4/user/tokens/verify",
+                        headers={"Authorization": f"Bearer {tok}"},
+                    )
+                    ok = r.status_code == 200 and bool((r.json() or {}).get("success"))
+                    return {
+                        "ok": ok,
+                        "provider": prov,
+                        "detail": "Token Cloudflare Analytics valide."
+                        if ok
+                        else f"HTTP {r.status_code}",
+                    }
+                except Exception as exc:
+                    return {"ok": False, "provider": prov, "detail": str(exc).replace(tok, "***")}
+
+            if prov == "porkbun":
+                api_k = _get("porkbun_api_key", "PORKBUN_API_KEY")
+                sec_k = _get("porkbun_secret_key", "PORKBUN_SECRET_KEY")
+                if not api_k or not sec_k:
+                    return {
+                        "ok": False,
+                        "provider": prov,
+                        "detail": "PORKBUN_API_KEY et PORKBUN_SECRET_KEY requis.",
+                    }
+                try:
+                    r = await client.post(
+                        "https://api.porkbun.com/api/json/v3/ping",
+                        json={"apikey": api_k, "secretapikey": sec_k},
+                    )
+                    ok = (
+                        r.status_code == 200
+                        and str((r.json() or {}).get("status") or "").upper() == "SUCCESS"
+                    )
+                    return {
+                        "ok": ok,
+                        "provider": prov,
+                        "detail": "Cles Porkbun valides." if ok else f"HTTP {r.status_code}",
+                    }
+                except Exception as exc:
+                    return {
+                        "ok": False,
+                        "provider": prov,
+                        "detail": str(exc).replace(api_k, "***").replace(sec_k, "***"),
+                    }
+
+        raise HTTPException(status_code=404, detail=f"Fournisseur inconnu : {provider}")
+
+    @application.get("/api/sandbox/status", response_model=SandboxStatusResponse)
+    def get_sandbox_status_endpoint() -> SandboxStatusResponse:
+        runtime = core_state.ensure_runtime()
+        if runtime.sandbox_manager is None:
+            return SandboxStatusResponse(
+                status="docker_unavailable",
+                sandbox_ready=False,
+                detail="Gestionnaire sandbox non initialise.",
+            )
+        return SandboxStatusResponse(**runtime.sandbox_manager.status_dict())
+
+    @application.post("/api/sandbox/rebuild", response_model=SandboxStatusResponse)
+    async def rebuild_sandbox_endpoint() -> SandboxStatusResponse:
+        runtime = core_state.ensure_runtime()
+        if runtime.sandbox_manager is None:
+            return SandboxStatusResponse(
+                status="docker_unavailable",
+                sandbox_ready=False,
+                detail="Gestionnaire sandbox non initialise.",
+            )
+        set_active_sandbox_manager(runtime.sandbox_manager)
+        info = await runtime.sandbox_manager.rebuild(background=True)
+        return SandboxStatusResponse(**info)
+
+    @application.get("/api/browser/profiles")
+    def list_browser_profiles_endpoint() -> dict[str, Any]:
+        from ..tools.browser import resolve_browser_profiles_root, validate_profile_name
+
+        root = resolve_browser_profiles_root(data_dir=core_state.data_dir)
+        profiles: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        if root.is_dir():
+            for child in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+                if not child.is_dir():
+                    continue
+                try:
+                    name = validate_profile_name(child.name)
+                except ValueError:
+                    continue
+                seen.add(name)
+                profiles.append(
+                    {
+                        "name": name,
+                        "exists": True,
+                        "path": str(child),
+                        "modified_at": datetime.fromtimestamp(
+                            child.stat().st_mtime, tz=timezone.utc
+                        ).isoformat(),
+                    }
+                )
+        if "default" not in seen:
+            profiles.insert(
+                0,
+                {
+                    "name": "default",
+                    "exists": False,
+                    "path": str((root / "default").resolve()),
+                    "modified_at": None,
+                },
+            )
+        return {"ok": True, "root": str(root), "profiles": profiles}
+
+    @application.post("/api/browser/profiles/{profile_name}/open")
+    async def open_browser_profile_endpoint(profile_name: str) -> dict[str, Any]:
+        from ..tools.browser import (
+            BrowserLaunchArgs,
+            BrowserToolkit,
+            resolve_browser_profile_dir,
+            validate_profile_name,
+        )
+
+        try:
+            clean_name = validate_profile_name(profile_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        runtime = core_state.ensure_runtime()
+        tk = runtime.browser_toolkit or BrowserToolkit(data_dir=core_state.data_dir)
+        profile_dir = resolve_browser_profile_dir(
+            clean_name, data_dir=core_state.data_dir, create=True
+        )
+        res = await tk.browser_launch(BrowserLaunchArgs(profile_name=clean_name, headless=False))
+        return {
+            "ok": bool(res.get("ok")),
+            "profile_name": clean_name,
+            "profile_dir": str(profile_dir),
+            "detail": res.get("error") or "Navigateur ouvert en mode visible.",
+        }
+
+    @application.post("/api/browser/profiles/{profile_name}/reset")
+    def reset_browser_profile_endpoint(profile_name: str) -> dict[str, Any]:
+        import shutil
+
+        from ..tools.browser import (
+            resolve_browser_profile_dir,
+            resolve_browser_profiles_root,
+            validate_profile_name,
+        )
+
+        try:
+            clean_name = validate_profile_name(profile_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        root = resolve_browser_profiles_root(data_dir=core_state.data_dir)
+        target = resolve_browser_profile_dir(clean_name, data_dir=core_state.data_dir, create=False)
+        if target.parent != root or not target.is_relative_to(root):
+            raise HTTPException(status_code=400, detail="Chemin de profil invalide.")
+        if target.exists():
+            shutil.rmtree(target)
+        target.mkdir(parents=True, exist_ok=True)
+        return {"ok": True, "profile_name": clean_name, "profile_dir": str(target)}
+
+    @application.get("/api/mail/otp/status")
+    def mail_otp_status_endpoint() -> dict[str, Any]:
+        g_tok = os.environ.get("GOOGLE_OAUTH_ACCESS_TOKEN", "").strip()
+        m_tok = os.environ.get("MICROSOFT_OAUTH_ACCESS_TOKEN", "").strip()
+        provider = "gmail" if g_tok else ("outlook" if m_tok else None)
+        return {"configured": provider is not None, "provider": provider}
+
+    @application.post("/api/mail/otp/test")
+    async def mail_otp_test_endpoint() -> dict[str, Any]:
+        g_tok = os.environ.get("GOOGLE_OAUTH_ACCESS_TOKEN", "").strip()
+        m_tok = os.environ.get("MICROSOFT_OAUTH_ACCESS_TOKEN", "").strip()
+        if not g_tok and not m_tok:
+            return {
+                "ok": False,
+                "provider": None,
+                "detail": "Aucun fournisseur mail OAuth configure (Gmail ou Outlook).",
+            }
+        try:
+            if g_tok:
+                msgs = await GmailIntegration(access_token=g_tok, enabled=True).list_messages(
+                    query="in:inbox", max_results=1
+                )
+                return {
+                    "ok": True,
+                    "provider": "gmail",
+                    "detail": f"Connexion Gmail OK ({len(msgs)} message(s) recent(s) accessible(s)).",
+                }
+            msgs = await OutlookMailIntegration(access_token=m_tok, enabled=True).list_messages(
+                max_results=1
+            )
+            return {
+                "ok": True,
+                "provider": "outlook",
+                "detail": f"Connexion Outlook OK ({len(msgs)} message(s) recent(s) accessible(s)).",
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "provider": "gmail" if g_tok else "outlook",
+                "detail": f"Erreur lecture mail : {exc}",
+            }
 
     @application.post("/api/revenue/record")
     async def record_revenue_endpoint(payload: RevenueEventCreate) -> dict[str, Any]:
@@ -5210,6 +5633,195 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         if entry is None:
             raise HTTPException(status_code=404, detail="Depense introuvable")
         return {"ok": True, "entry": entry}
+
+    @application.get("/api/spending/policy", response_model=SpendingPolicyConfig)
+    def get_spending_policy_endpoint() -> SpendingPolicyConfig:
+        runtime = core_state.ensure_runtime()
+        assert runtime.spending_provider is not None
+        return runtime.spending_provider.get_policy()
+
+    @application.put("/api/spending/policy", response_model=SpendingPolicyConfig)
+    def update_spending_policy_endpoint(payload: SpendingPolicyUpdate) -> SpendingPolicyConfig:
+        runtime = core_state.ensure_runtime()
+        assert runtime.spending_provider is not None
+        return runtime.spending_provider.update_policy(payload)
+
+    @application.post("/api/spending/freeze", response_model=SpendingPolicyConfig)
+    def freeze_spending_endpoint() -> SpendingPolicyConfig:
+        runtime = core_state.ensure_runtime()
+        assert runtime.spending_provider is not None
+        return runtime.spending_provider.set_frozen(True)
+
+    @application.post("/api/spending/unfreeze", response_model=SpendingPolicyConfig)
+    def unfreeze_spending_endpoint() -> SpendingPolicyConfig:
+        runtime = core_state.ensure_runtime()
+        assert runtime.spending_provider is not None
+        return runtime.spending_provider.set_frozen(False)
+
+    @application.get("/api/spending/ledger", response_model=SpendingLedgerResponse)
+    def get_spending_ledger_endpoint(
+        limit: int = 25,
+        offset: int = 0,
+        goal_id: str | None = None,
+        status: str | None = None,
+    ) -> SpendingLedgerResponse:
+        runtime = core_state.ensure_runtime()
+        assert runtime.spending_provider is not None
+        data = runtime.spending_provider.list_entries_paginated(
+            limit=limit, offset=offset, goal_id=goal_id, status=status
+        )
+        return SpendingLedgerResponse.model_validate(data)
+
+    @application.post("/api/spending/pending/{tx_id}/approve")
+    def approve_pending_spending_endpoint(tx_id: str) -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        assert runtime.spending_provider is not None
+        try:
+            entry = runtime.spending_provider.confirm_entry(tx_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Depense introuvable")
+        return {"ok": True, "entry": entry}
+
+    @application.post("/api/spending/pending/{tx_id}/reject")
+    async def reject_pending_spending_endpoint(tx_id: str) -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        assert runtime.spending_toolkit is not None
+        try:
+            entry = await runtime.spending_toolkit.reject_spend(
+                tx_id, goal_manager=runtime.goal_manager
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Depense introuvable")
+        return {"ok": True, "entry": entry}
+
+    # === Venture Studio (Couche CEO multi-projets) ===
+
+    @application.get("/api/ventures/overview", response_model=VentureStudioOverview)
+    def get_ventures_overview_endpoint() -> VentureStudioOverview:
+        runtime = core_state.ensure_runtime()
+        if runtime.venture_manager is None:
+            raise HTTPException(status_code=503, detail="Venture Studio indisponible")
+        return runtime.venture_manager.get_overview()
+
+    @application.put("/api/ventures/config", response_model=VentureStudioOverview)
+    def update_ventures_config_endpoint(
+        payload: VentureStudioConfigUpdate,
+    ) -> VentureStudioOverview:
+        runtime = core_state.ensure_runtime()
+        if runtime.venture_manager is None:
+            raise HTTPException(status_code=503, detail="Venture Studio indisponible")
+        try:
+            runtime.venture_manager.update_config(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return runtime.venture_manager.get_overview()
+
+    @application.post("/api/ventures/ceo/start", response_model=VentureStudioOverview)
+    async def start_ventures_ceo_endpoint() -> VentureStudioOverview:
+        runtime = core_state.ensure_runtime()
+        if runtime.venture_manager is None:
+            raise HTTPException(status_code=503, detail="Venture Studio indisponible")
+        try:
+            return runtime.venture_manager.start_ceo()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @application.post("/api/ventures/ceo/pause", response_model=VentureStudioOverview)
+    async def pause_ventures_ceo_endpoint() -> VentureStudioOverview:
+        runtime = core_state.ensure_runtime()
+        if runtime.venture_manager is None:
+            raise HTTPException(status_code=503, detail="Venture Studio indisponible")
+        return runtime.venture_manager.pause_ceo()
+
+    @application.post("/api/ventures/ceo/tick")
+    async def tick_ventures_ceo_endpoint() -> dict[str, Any]:
+        runtime = core_state.ensure_runtime()
+        if runtime.venture_manager is None:
+            raise HTTPException(status_code=503, detail="Venture Studio indisponible")
+        return await runtime.venture_manager.run_ceo_cycle(force=True)
+
+    @application.post("/api/ventures/{venture_id}/pause", response_model=VentureRecord)
+    async def pause_venture_endpoint(venture_id: str) -> VentureRecord:
+        runtime = core_state.ensure_runtime()
+        if runtime.venture_manager is None:
+            raise HTTPException(status_code=503, detail="Venture Studio indisponible")
+        rec = runtime.venture_manager.pause_venture(venture_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Venture introuvable")
+        return rec
+
+    @application.post("/api/ventures/{venture_id}/resume", response_model=VentureRecord)
+    async def resume_venture_endpoint(venture_id: str) -> VentureRecord:
+        runtime = core_state.ensure_runtime()
+        if runtime.venture_manager is None:
+            raise HTTPException(status_code=503, detail="Venture Studio indisponible")
+        try:
+            rec = runtime.venture_manager.resume_venture(venture_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Venture introuvable")
+        return rec
+
+    @application.post("/api/ventures/{venture_id}/kill", response_model=VentureRecord)
+    async def kill_venture_endpoint(venture_id: str) -> VentureRecord:
+        runtime = core_state.ensure_runtime()
+        if runtime.venture_manager is None:
+            raise HTTPException(status_code=503, detail="Venture Studio indisponible")
+        rec = runtime.venture_manager.kill_venture(venture_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Venture introuvable")
+        return rec
+
+    @application.post("/api/ventures/{venture_id}/scale", response_model=VentureRecord)
+    async def scale_venture_endpoint(venture_id: str) -> VentureRecord:
+        runtime = core_state.ensure_runtime()
+        if runtime.venture_manager is None:
+            raise HTTPException(status_code=503, detail="Venture Studio indisponible")
+        try:
+            rec = runtime.venture_manager.scale_venture(venture_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Venture introuvable")
+        return rec
+
+    @application.get("/api/vault/virtual-card", response_model=VirtualCardStatus)
+    def get_virtual_card_endpoint() -> VirtualCardStatus:
+        from ..vault import get_virtual_card_status
+
+        runtime = core_state.ensure_runtime()
+        return get_virtual_card_status(runtime.secret_vault)
+
+    @application.post("/api/vault/virtual-card", response_model=VirtualCardStatus)
+    def save_virtual_card_endpoint(payload: VirtualCardCreate) -> VirtualCardStatus:
+        from ..vault import save_virtual_card
+
+        runtime = core_state.ensure_runtime()
+        assert runtime.secret_vault is not None
+        try:
+            return save_virtual_card(
+                runtime.secret_vault,
+                number=payload.number,
+                exp=payload.exp,
+                cvc=payload.cvc,
+                holder=payload.holder,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.delete("/api/vault/virtual-card", response_model=VirtualCardStatus)
+    def delete_virtual_card_endpoint() -> VirtualCardStatus:
+        from ..vault import delete_virtual_card
+
+        runtime = core_state.ensure_runtime()
+        if runtime.secret_vault is not None:
+            delete_virtual_card(runtime.secret_vault)
+        return VirtualCardStatus(configured=False, last4="", exp="")
 
     class HeartbeatOrchestrateRequest(BaseModel):
         mission: str = Field(min_length=1, max_length=4000)
@@ -5536,6 +6148,8 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             turn_worker_task.cancel()
             if current_turn is not None and not current_turn.done():
                 current_turn.cancel()
+
+    register_tiktok_routes(application, core_state)
 
     web_dist = _resolve_web_dist(core_state.base_root)
     if (web_dist / "index.html").is_file():

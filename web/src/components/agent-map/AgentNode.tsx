@@ -139,4 +139,27 @@ export const AgentNode = memo(function AgentNode({
       </span>
     </button>
   );
-});
+}, (prev, next) =>
+  prev.item.x === next.item.x &&
+  prev.item.y === next.item.y &&
+  prev.item.labelAlign === next.item.labelAlign &&
+  prev.item.node.id === next.item.node.id &&
+  prev.item.node.size === next.item.node.size &&
+  prev.item.node.kind === next.item.node.kind &&
+  prev.item.node.availability === next.item.node.availability &&
+  prev.item.node.status === next.item.node.status &&
+  prev.item.node.tone === next.item.node.tone &&
+  prev.item.node.progress === next.item.node.progress &&
+  prev.item.node.badgeText === next.item.node.badgeText &&
+  prev.item.node.label === next.item.node.label &&
+  prev.item.node.subtitle === next.item.node.subtitle &&
+  prev.item.node.icon === next.item.node.icon &&
+  prev.item.node.detail.model === next.item.node.detail.model &&
+  prev.item.node.detail.statusLabel === next.item.node.detail.statusLabel &&
+  prev.item.node.detail.roleLabel === next.item.node.detail.roleLabel &&
+  prev.selected === next.selected &&
+  prev.dimmed === next.dimmed &&
+  prev.tabIndex === next.tabIndex &&
+  prev.staggerIndex === next.staggerIndex &&
+  prev.registerRef === next.registerRef
+);

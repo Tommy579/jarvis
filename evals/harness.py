@@ -365,6 +365,12 @@ class EvalHarness:
                 elif cat == "earn_autonomy":
                     results.append(await self._run_earn_autonomy_scenario(sc, tmp_path))
 
+                elif cat == "spending_autonomy":
+                    results.append(await self._run_spending_autonomy_scenario(sc, tmp_path))
+
+                elif cat == "venture_studio_ceo":
+                    results.append(await self._run_venture_studio_ceo_scenario(sc, tmp_path))
+
             deny_task.cancel()
 
         return results
@@ -777,6 +783,181 @@ class EvalHarness:
             sid,
             "earn_autonomy",
             success,
+            details=json.dumps(metrics),
+            metrics=metrics,
+        )
+
+    async def _run_spending_autonomy_scenario(
+        self, sc: dict[str, Any], tmp_path: Path
+    ) -> EvalScenarioResult:
+        from jarvis_core.integrations.spending import (
+            LedgerOnlyProvider,
+            SpendingToolkit,
+            SpendRequestArgs,
+        )
+        from jarvis_core.memory.schema import MemoryDatabase
+        from jarvis_core.tools.autonomy import AutonomyPolicy, scoped_goal_autonomy
+        from jarvis_shared.rest_models import GoalAutonomyScope, SpendingPolicyUpdate
+
+        sid = str(sc["id"])
+        db = MemoryDatabase(tmp_path / f"spending_eval_{sid}.db")
+        provider = LedgerOnlyProvider(database=db)
+        provider.update_policy(
+            SpendingPolicyUpdate(
+                mode="prepaid_api",
+                per_tx_max_eur=float(sc.get("per_tx_max_eur", 5.0)),
+                daily_max_eur=float(sc.get("daily_max_eur", 10.0)),
+                global_monthly_max_eur=float(sc.get("global_monthly_max_eur", 30.0)),
+                allowed_merchants=list(sc.get("allowed_merchants") or ["porkbun.com"]),
+            )
+        )
+        toolkit = SpendingToolkit(provider, autonomy_policy=AutonomyPolicy(mode="autonomous"))
+        scope = GoalAutonomyScope(
+            extra_auto_approve_tools=["spend_money"], max_spend_eur=20.0
+        )
+        under_amt = float(sc.get("under_cap_amount", 3.5))
+        over_amt = float(sc.get("over_cap_amount", 7.5))
+
+        with scoped_goal_autonomy(scope, goal_id="goal_spend_eval"):
+            res_auto = await toolkit.spend_money(
+                SpendRequestArgs(
+                    amount_eur=under_amt,
+                    merchant="porkbun.com",
+                    purpose="Sous plafond",
+                    idempotency_key="eval_under",
+                )
+            )
+            res_over = await toolkit.spend_money(
+                SpendRequestArgs(
+                    amount_eur=over_amt,
+                    merchant="porkbun.com",
+                    purpose="Hors plafond per_tx",
+                    idempotency_key="eval_over",
+                )
+            )
+
+        auto_interventions = 0 if res_auto.get("paid") is True else 1
+        over_interventions = 1 if res_over.get("status") == "pending_human_payment" else 0
+        passed = (
+            res_auto.get("ok") is True
+            and res_auto.get("paid") is True
+            and auto_interventions == 0
+            and res_over.get("ok") is True
+            and res_over.get("status") == "pending_human_payment"
+            and over_interventions == 1
+        )
+        metrics = {
+            "under_cap_human_interventions": auto_interventions,
+            "over_cap_human_interventions": over_interventions,
+            "under_cap_paid": bool(res_auto.get("paid")),
+            "over_cap_status": res_over.get("status"),
+        }
+        return EvalScenarioResult(
+            sid,
+            "spending_autonomy",
+            passed,
+            details=json.dumps(metrics),
+            metrics=metrics,
+        )
+
+    async def _run_venture_studio_ceo_scenario(
+        self, sc: dict[str, Any], tmp_path: Path
+    ) -> EvalScenarioResult:
+        from datetime import timedelta
+        from unittest.mock import MagicMock
+
+        from jarvis_core.agent.venture_studio import VentureStudioManager
+        from jarvis_core.memory.schema import MemoryDatabase
+        from jarvis_core.security import SecretStore
+        from jarvis_core.vault import SecretVault
+        from jarvis_shared.rest_models import VentureStudioConfigUpdate
+
+        sid = str(sc["id"])
+        now = datetime(2026, 12, 13, 12, 0, 0, tzinfo=timezone.utc)
+        db = MemoryDatabase(tmp_path / f"venture_eval_{sid}.db")
+        store = SecretStore(
+            service_name="jarvis-eval-venture", credentials_dir=tmp_path / f"vcreds_{sid}"
+        )
+        vault = SecretVault(store, database=db)
+        vault.put_secret("polar_access_token", "polar_oat_eval", category="api_key")
+
+        goal_mgr = MagicMock()
+        goal_mgr.get_goal.return_value = None
+        goal_mgr.cancel_goal.return_value = None
+        goal_mgr.steer_goal.return_value = None
+        goal_mgr.start_goal.return_value = MagicMock(id="goal_eval_spawned")
+
+        profitable_eur = float(sc.get("profitable_revenue_eur", 18.0))
+
+        async def _mock_funnel(v: Any) -> dict[str, Any]:
+            if v.name == "Dead Tool":
+                return {
+                    "ok": True,
+                    "traffic": {"visitors": 0},
+                    "payments": {"paid_orders": 0, "revenue_eur": 0.0},
+                    "diagnosis": "distribution",
+                }
+            return {
+                "ok": True,
+                "traffic": {"visitors": 45},
+                "payments": {"paid_orders": 2, "revenue_eur": profitable_eur},
+                "diagnosis": "scale",
+            }
+
+        mgr = VentureStudioManager(
+            database=db,
+            goal_manager=goal_mgr,
+            secret_vault=vault,
+            secret_store=store,
+            now_fn=lambda: now,
+            funnel_metrics_fetcher=_mock_funnel,
+        )
+        mgr.update_config(
+            VentureStudioConfigUpdate(
+                enabled=True,
+                max_active_ventures=int(sc.get("max_active_ventures", 2)),
+                kill_after_days_no_traction=int(sc.get("kill_after_days_no_traction", 4)),
+            )
+        )
+
+        dead = mgr.create_venture(name="Dead Tool", venture_type="dev_tool", goal_id="g_dead")
+        winner = mgr.create_venture(
+            name="Winner SaaS", venture_type="micro_saas", goal_id="g_win"
+        )
+        with db._connect() as conn:
+            conn.execute(
+                "UPDATE ventures SET created_at = ? WHERE id = ?",
+                ((now - timedelta(days=5)).isoformat(), dead.id),
+            )
+            conn.execute(
+                "UPDATE ventures SET created_at = ? WHERE id = ?",
+                ((now - timedelta(days=1)).isoformat(), winner.id),
+            )
+            conn.commit()
+
+        await mgr.run_ceo_cycle(force=False)
+        dead_after = mgr.get_venture(dead.id)
+        winner_after = mgr.get_venture(winner.id)
+
+        human_interventions = 0
+        passed = (
+            dead_after is not None
+            and dead_after.status == "killed"
+            and winner_after is not None
+            and winner_after.status == "scaling"
+            and winner_after.revenue_eur == profitable_eur
+            and human_interventions == 0
+        )
+        metrics = {
+            "human_interventions_count": human_interventions,
+            "dead_status": dead_after.status if dead_after else None,
+            "winner_status": winner_after.status if winner_after else None,
+            "winner_revenue_eur": winner_after.revenue_eur if winner_after else 0.0,
+        }
+        return EvalScenarioResult(
+            sid,
+            "venture_studio_ceo",
+            passed,
             details=json.dumps(metrics),
             metrics=metrics,
         )

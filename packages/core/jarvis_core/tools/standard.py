@@ -63,7 +63,7 @@ def default_workdir() -> Path:
 
 
 def _enforce_mission_workdir(target: Path) -> str | None:
-    """Refuse tout acces en ecriture ou execution hors du workdir isole d'une mission earn."""
+    """Refuse tout acces en ecriture ou execution hors du workdir isole d'une mission earn (ou d'un sous-dossier de jarvis-projects)."""
     mission_wd = ACTIVE_MISSION_WORKDIR.get()
     if mission_wd is None:
         return None
@@ -73,6 +73,11 @@ def _enforce_mission_workdir(target: Path) -> str | None:
     except OSError:
         resolved = target
     if resolved == root or resolved.is_relative_to(root):
+        return None
+    from ..missions import resolve_projects_root
+
+    projects_root = resolve_projects_root()
+    if resolved != projects_root and resolved.is_relative_to(projects_root):
         return None
     return (
         f"Acces refuse hors du dossier de mission isole '{root}' (cible demandee : '{resolved}')."
@@ -1005,11 +1010,11 @@ class StandardToolkit:
                 "error": f"Commande refusee pour raisons de securite : {danger_reason}.",
             }
 
-        sandbox_url = os.environ.get("JARVIS_SANDBOX_URL", "").strip()
+        from ..sandbox_runner import execute_in_sandbox, get_active_sandbox_url, is_sandbox_enforced
+
+        sandbox_url = get_active_sandbox_url()
         mission_wd = ACTIVE_MISSION_WORKDIR.get()
         if mission_wd is not None and sandbox_url:
-            from ..sandbox_runner import execute_in_sandbox
-
             mission_root = mission_wd.resolve()
             rel_cwd: str | None = None
             if work_dir != mission_root:
@@ -1022,6 +1027,14 @@ class StandardToolkit:
                 cwd=rel_cwd,
                 timeout_seconds=args.timeout_seconds,
             )
+        if mission_wd is not None and is_sandbox_enforced():
+            return {
+                "ok": False,
+                "sandbox_error": True,
+                "error": (
+                    "Sandbox mission requis mais indisponible : execution locale refusee (aucun fallback)."
+                ),
+            }
         uses_sudo = bool(re.search(r"(?:^|[;&|]\s*|\s)sudo\b", cmd_to_run))
         if uses_sudo and not re.search(r"\bsudo\s+-n\b", cmd_to_run):
             check = await asyncio.create_subprocess_exec(

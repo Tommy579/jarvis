@@ -11,7 +11,9 @@ import type {
   SphereState,
   SubagentRunRecord,
   SubagentStatusPayload,
+  TikTokAccountStatus,
   ToolCallRecord,
+  VentureStudioOverview,
 } from "../types/generated";
 import {
   ORCHESTRATOR_NODE_ID,
@@ -24,9 +26,13 @@ import {
 } from "./goalTopology";
 
 export const MAIN_AGENT_NODE_ID = "__main_agent__";
+export const TIKTOK_AGENT_NODE_ID = "agent:tiktok";
 export const HEARTBEAT_ORCHESTRATOR_NODE_ID = "orchestrator:heartbeat";
 export const TRADING_ORCHESTRATOR_NODE_ID = "orchestrator:trading";
 export const GENERAL_SUBAGENT_NODE_ID = "orchestrator:general_subagent";
+export const CEO_ORCHESTRATOR_NODE_ID = "orchestrator:ceo";
+export const CEO_PORTFOLIO_NODE_ID = "subrole:ceo_portfolio";
+export const CEO_VENTURE_NODE_PREFIX = "ceo:venture:";
 
 export interface TradingBotStatus {
   ok: boolean;
@@ -108,6 +114,7 @@ export interface SceneNode {
   goalId?: string;
   subtaskId?: string;
   roleProfile?: string;
+  ventureId?: string;
   parentIds: string[];
   detail: SceneNodeDetail;
 }
@@ -137,6 +144,8 @@ export interface AgentSceneInput {
   autonomyPolicy: AutonomyPolicyConfig | null;
   heartbeatStatus?: HeartbeatOrchestratorStatus | null;
   tradingStatus?: TradingBotStatus | null;
+  ventureOverview?: VentureStudioOverview | null;
+  tiktokStatus?: TikTokAccountStatus | null;
 }
 
 export interface AgentScene {
@@ -526,6 +535,31 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
     },
   ];
 
+  if (input.tiktokStatus) {
+    const tiktok = input.tiktokStatus;
+    const tiktokAvail: EcosystemAvailability = tiktok.client_configured ? "potential" : "inactive";
+    systemCandidates.push({
+      id: TIKTOK_AGENT_NODE_ID,
+      label: "TikTok",
+      subtitle: "Publication",
+      icon: "video",
+      availability: tiktokAvail,
+      tone: "rose",
+      model: "",
+      reason: !tiktok.client_configured
+        ? "Clés de l'app TikTok absentes (Config > Intégrations)."
+        : tiktok.connected
+          ? "Prêt : publie les vidéos de jarvis-data/tiktok/pretes/ sur votre clic."
+          : "Compte TikTok non connecté.",
+      stats: [
+        {
+          label: "Compte",
+          value: tiktok.connected ? tiktok.display_name || "Connecté" : "Non connecté",
+        },
+      ],
+    });
+  }
+
   // Sans objectif focalisé, HOCS apparaît aussi dans les agents système de veille
   if (!goal) {
     const hocsAvail: EcosystemAvailability =
@@ -592,20 +626,35 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
   const multiGoal = displayGoals.length > 1;
   const isHeartbeatGoalRecord = (g: GoalRecord) =>
     (g.goal || "").includes("[ORCHESTRATEUR SAAS HEARTBEAT");
-  const hasActiveGeneralGoal = displayGoals.some((g) => !isHeartbeatGoalRecord(g));
+  const ceoGoalIds = new Set(
+    (input.ventureOverview?.ventures ?? [])
+      .map((v) => v.goal_id)
+      .filter((id): id is string => Boolean(id))
+  );
+  const isCeoGoalRecord = (g: GoalRecord) =>
+    ceoGoalIds.has(g.id) || (g.goal || "").includes("[VENTURE STUDIO - BRIEF CEO]");
+  const hasActiveGeneralGoal = displayGoals.some(
+    (g) => !isHeartbeatGoalRecord(g) && !isCeoGoalRecord(g)
+  );
   const hasActiveHeartbeatGoal = displayGoals.some((g) => isHeartbeatGoalRecord(g));
+  const ceoGoalsCount = displayGoals.filter(isCeoGoalRecord).length;
 
   for (const currentGoal of displayGoals) {
     const isHeartbeatGoal = isHeartbeatGoalRecord(currentGoal);
+    const isCeoGoal = !isHeartbeatGoal && isCeoGoalRecord(currentGoal);
     const scopeId = (rawId: string) =>
-      multiGoal || isHeartbeatGoal ? `${currentGoal.id}::${rawId}` : rawId;
+      multiGoal || isHeartbeatGoal || isCeoGoal ? `${currentGoal.id}::${rawId}` : rawId;
     const orchId = scopeId(ORCHESTRATOR_NODE_ID);
     const verifierId = scopeId(VERIFIER_NODE_ID);
     const topo = computeGoalTopology(currentGoal, input.liveSubagents);
     const orchStatus = topo.orchestrator.visualStatus;
     const orchAvail = statusToAvailability(orchStatus, emergencyStop);
     const orchStatusMeta = SUBTASK_STATUS_META[orchStatus];
-    const orchTone: EcosystemTone = isHeartbeatGoal ? "rose" : "indigo";
+    const orchTone: EcosystemTone = isHeartbeatGoal
+      ? "rose"
+      : isCeoGoal
+        ? "violet"
+        : "indigo";
 
       nodes.push({
         id: orchId,
@@ -613,19 +662,29 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
         size: "orchestrator",
         label: isHeartbeatGoal
           ? "Orchestrateur Heartbeat"
-          : multiGoal
-            ? currentGoal.title
-            : "Orchestrateur",
-        subtitle: currentGoal.current_phase || (isHeartbeatGoal ? "SaaS Heartbeat" : "Supervision"),
+          : isCeoGoal
+            ? ceoGoalsCount > 1
+              ? currentGoal.title
+              : "Orchestrateur CEO"
+            : multiGoal
+              ? currentGoal.title
+              : "Orchestrateur",
+        subtitle:
+          currentGoal.current_phase ||
+          (isHeartbeatGoal ? "SaaS Heartbeat" : isCeoGoal ? "Venture Studio" : "Supervision"),
         icon: "workflow",
         availability: orchAvail,
         status: orchStatus,
         tone: orchTone,
         progress: currentGoal.progress_pct,
         goalId: currentGoal.id,
-        parentIds: [MAIN_AGENT_NODE_ID],
+        parentIds: [isCeoGoal ? CEO_ORCHESTRATOR_NODE_ID : MAIN_AGENT_NODE_ID],
         detail: {
-          roleLabel: isHeartbeatGoal ? "Orchestrateur SaaS Heartbeat" : "Orchestrateur central",
+          roleLabel: isHeartbeatGoal
+            ? "Orchestrateur SaaS Heartbeat"
+            : isCeoGoal
+              ? "Orchestrateur dédié CEO"
+              : "Orchestrateur central",
           statusLabel: currentGoal.status === "planning" ? "Planification" : orchStatusMeta.label,
           statusBadgeClass: orchStatusMeta.badgeClass,
           model: currentGoal.orchestrator_model || orchRole?.model || "",
@@ -647,8 +706,8 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
         },
       });
       edges.push({
-        id: `${MAIN_AGENT_NODE_ID}->${orchId}`,
-        fromId: MAIN_AGENT_NODE_ID,
+        id: `${isCeoGoal ? CEO_ORCHESTRATOR_NODE_ID : MAIN_AGENT_NODE_ID}->${orchId}`,
+        fromId: isCeoGoal ? CEO_ORCHESTRATOR_NODE_ID : MAIN_AGENT_NODE_ID,
         toId: orchId,
         availability: orchAvail,
         state: statusToEdgeState(orchAvail, orchStatus),
@@ -1211,6 +1270,166 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
     tone: "emerald",
   });
 
+  // Agent CEO (Venture Studio) intégré directement sur la map d'agents
+  const ceoOv = input.ventureOverview ?? null;
+  const ceoStatus = ceoOv?.ceo_status ?? "idle";
+  const ceoActiveCount = ceoOv?.active_ventures_count ?? 0;
+  const ceoMaxVentures = ceoOv?.config?.max_active_ventures ?? 3;
+  const ceoTotalRev = ceoOv?.total_revenue_eur ?? 0;
+  const ceoTotalCost = ceoOv?.total_llm_cost_usd ?? 0;
+  const ceoStopLoss = ceoOv?.config?.portfolio_stop_loss_usd ?? 25;
+  const ceoAllVentures = ceoOv?.ventures ?? [];
+  const ceoActiveVentures = ceoAllVentures.filter(
+    (v) => v.status !== "killed" && v.status !== "paused"
+  );
+  const ceoIsRunning = ceoStatus === "active" || ceoActiveVentures.length > 0;
+  const ceoAvail: EcosystemAvailability = emergencyStop
+    ? "inactive"
+    : ceoStatus === "active"
+      ? "active"
+      : ceoStatus === "paused"
+        ? "inactive"
+        : "potential";
+  const ceoStatusText =
+    ceoStatus === "active" ? "Actif" : ceoStatus === "paused" ? "En pause" : "En veille";
+  const ceoBadgeClass =
+    ceoStatus === "active"
+      ? "badge badge--ok"
+      : ceoStatus === "paused"
+        ? "badge badge--warn"
+        : "badge badge--info";
+
+  const ceoParents = [MAIN_AGENT_NODE_ID];
+  nodes.push({
+    id: CEO_ORCHESTRATOR_NODE_ID,
+    kind: "orchestrator",
+    size: "orchestrator",
+    label: "Agent CEO",
+    subtitle: `${ceoActiveCount}/${ceoMaxVentures} ventures · ${ceoTotalRev.toFixed(2)} €`,
+    icon: "crown",
+    availability: ceoAvail,
+    status: ceoIsRunning ? "running" : "pending",
+    tone: "violet",
+    badgeText: ceoStatusText,
+    goalId: CEO_ORCHESTRATOR_NODE_ID,
+    parentIds: ceoParents,
+    detail: {
+      roleLabel: `Venture Studio · ${ceoStatusText}`,
+      statusLabel: ceoStatusText,
+      statusBadgeClass: ceoBadgeClass,
+      model: ceoOv?.ceo_model || orchRole?.model || "gemini-4-argon",
+      thinkingMode: orchRole?.thinking_mode ?? "auto",
+      reason:
+        ceoOv?.pause_reason ||
+        "Supervise les ventures autonomes (spawn, pivot, kill, scale) selon les seuils Python-first.",
+      stats: [
+        { label: "Ventures", value: `${ceoActiveCount} / ${ceoMaxVentures}` },
+        { label: "Revenu", value: `${ceoTotalRev.toFixed(2)} €` },
+        { label: "Coût LLM", value: `$${ceoTotalCost.toFixed(2)} / $${ceoStopLoss.toFixed(2)}` },
+      ],
+    },
+  });
+  edges.push({
+    id: `${MAIN_AGENT_NODE_ID}->${CEO_ORCHESTRATOR_NODE_ID}`,
+    fromId: MAIN_AGENT_NODE_ID,
+    toId: CEO_ORCHESTRATOR_NODE_ID,
+    availability: ceoAvail,
+    state: statusToEdgeState(ceoAvail, ceoIsRunning ? "running" : "pending"),
+    tone: "violet",
+  });
+
+  if (ceoActiveVentures.length > 0) {
+    for (const v of ceoActiveVentures) {
+      const vNodeId = `${CEO_VENTURE_NODE_PREFIX}${v.id}`;
+      const vAvail: EcosystemAvailability = emergencyStop
+        ? "inactive"
+        : v.status === "scaling" || v.status === "building" || v.status === "measuring"
+          ? "active"
+          : "potential";
+      const vVisualStatus: AgentVisualStatus =
+        v.status === "scaling" || v.status === "building" || v.status === "measuring"
+          ? "running"
+          : "pending";
+      nodes.push({
+        id: vNodeId,
+        kind: "worker",
+        size: "worker",
+        label: v.name,
+        subtitle: `${v.status} · ${v.revenue_eur.toFixed(2)} €`,
+        icon: "target",
+        availability: vAvail,
+        status: vVisualStatus,
+        tone: v.status === "scaling" ? "emerald" : "violet",
+        waveIndex: 0,
+        goalId: CEO_ORCHESTRATOR_NODE_ID,
+        ventureId: v.id,
+        parentIds: [CEO_ORCHESTRATOR_NODE_ID],
+        detail: {
+          roleLabel: `Venture · ${v.venture_type}`,
+          statusLabel: v.status,
+          statusBadgeClass: v.status === "scaling" ? "badge badge--ok" : "badge badge--info",
+          model: ceoOv?.ceo_model || "",
+          reason: v.thesis || "Venture autonome pilotée par le CEO.",
+          stats: [
+            { label: "Visiteurs", value: String(v.visitors) },
+            { label: "Ventes", value: String(v.paid_orders) },
+            { label: "Revenu", value: `${v.revenue_eur.toFixed(2)} €` },
+            {
+              label: "Coût LLM",
+              value: `$${v.llm_cost_usd.toFixed(2)} / $${v.allocated_llm_budget_usd.toFixed(2)}`,
+            },
+          ],
+        },
+      });
+      edges.push({
+        id: `${CEO_ORCHESTRATOR_NODE_ID}->${vNodeId}`,
+        fromId: CEO_ORCHESTRATOR_NODE_ID,
+        toId: vNodeId,
+        availability: vAvail,
+        state: statusToEdgeState(vAvail, vVisualStatus),
+        tone: v.status === "scaling" ? "emerald" : "violet",
+      });
+    }
+  } else {
+    const portAvail: EcosystemAvailability =
+      ceoAvail === "inactive" ? "inactive" : ceoIsRunning ? "active" : "potential";
+    const portMeta = availabilityMeta(portAvail);
+    nodes.push({
+      id: CEO_PORTFOLIO_NODE_ID,
+      kind: "worker",
+      size: "worker",
+      label: "Portefeuille & Décisions",
+      subtitle: "0 venture active",
+      icon: "layers",
+      availability: portAvail,
+      status: ceoIsRunning ? "running" : "pending",
+      tone: "violet",
+      waveIndex: 0,
+      goalId: CEO_ORCHESTRATOR_NODE_ID,
+      roleProfile: "ceo_portfolio",
+      parentIds: [CEO_ORCHESTRATOR_NODE_ID],
+      detail: {
+        roleLabel: "Portefeuille Venture Studio",
+        statusLabel: portMeta.label,
+        statusBadgeClass: portMeta.badgeClass,
+        model: "",
+        reason: "Affiche les ventures actives, plafonds du studio et décisions récentes du CEO.",
+        stats: [
+          { label: "Ventures actives", value: "0" },
+          { label: "Décisions", value: String(ceoOv?.recent_decisions?.length ?? 0) },
+        ],
+      },
+    });
+    edges.push({
+      id: `${CEO_ORCHESTRATOR_NODE_ID}->${CEO_PORTFOLIO_NODE_ID}`,
+      fromId: CEO_ORCHESTRATOR_NODE_ID,
+      toId: CEO_PORTFOLIO_NODE_ID,
+      availability: portAvail,
+      state: statusToEdgeState(portAvail),
+      tone: "violet",
+    });
+  }
+
   const nodesById: Record<string, SceneNode> = {};
   const counts = { active: 0, potential: 0, inactive: 0 };
   for (const node of nodes) {
@@ -1275,7 +1494,7 @@ export function layoutAgentScene(scene: AgentScene): LaidOutScene {
   const orchCount = orchestratorNodes.length;
   const sectorAngle = orchCount > 0 ? (Math.PI * 2) / orchCount : Math.PI * 2;
   const sysRadius = 152;
-  const orchRingRadius = orchCount >= 4 ? 340 : 305;
+  const orchRingRadius = orchCount >= 5 ? 365 : orchCount >= 4 ? 340 : 305;
 
   const clusters = orchestratorNodes.map((orch) => {
     const gid = orch.goalId ?? orch.id;

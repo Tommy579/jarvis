@@ -57,11 +57,13 @@ export function usePointerReactiveGraph({
 }: UsePointerReactiveGraphOptions) {
   const nodeElsRef = useRef<Map<string, HTMLElement>>(new Map());
   const edgeElsRef = useRef<Map<string, SVGPathElement[]>>(new Map());
+  const particleElsRef = useRef<Map<string, HTMLElement>>(new Map());
   const offsetsRef = useRef<Map<string, SmoothOffset>>(new Map());
   const lastNodeWriteRef = useRef<Map<string, string>>(new Map());
   const lastEdgeWriteRef = useRef<Map<string, string>>(new Map());
   const nodeRefCallbacksRef = useRef<Map<string, (el: HTMLElement | null) => void>>(new Map());
   const edgeRefCallbacksRef = useRef<Map<string, (el: SVGGElement | null) => void>>(new Map());
+  const particleRefCallbacksRef = useRef<Map<string, (el: HTMLElement | null) => void>>(new Map());
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   const rectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -118,6 +120,10 @@ export function usePointerReactiveGraph({
         lastEdgeWrites.set(edge.id, nextD);
         for (const pathEl of paths) {
           pathEl.setAttribute("d", nextD);
+        }
+        const particleEl = particleElsRef.current.get(edge.id);
+        if (particleEl) {
+          particleEl.style.offsetPath = `path("${nextD}")`;
         }
       }
     }
@@ -357,5 +363,24 @@ export function usePointerReactiveGraph({
     return cb;
   }, []);
 
-  return { registerNodeRef, registerEdgeGroupRef };
+  const registerParticleRef = useCallback((id: string) => {
+    let cb = particleRefCallbacksRef.current.get(id);
+    if (!cb) {
+      cb = (el: HTMLElement | null) => {
+        if (el) {
+          particleElsRef.current.set(id, el);
+          const cachedD = lastEdgeWriteRef.current.get(id);
+          if (cachedD) {
+            el.style.offsetPath = `path("${cachedD}")`;
+          }
+        } else {
+          particleElsRef.current.delete(id);
+        }
+      };
+      particleRefCallbacksRef.current.set(id, cb);
+    }
+    return cb;
+  }, []);
+
+  return { registerNodeRef, registerEdgeGroupRef, registerParticleRef };
 }

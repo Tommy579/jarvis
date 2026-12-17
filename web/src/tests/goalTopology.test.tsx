@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { apiClient } from "../api/client";
 import { GoalTrackerCard } from "../components/GoalTrackerCard";
 import {
+  CEO_ORCHESTRATOR_NODE_ID,
   GENERAL_SUBAGENT_NODE_ID,
   HEARTBEAT_ORCHESTRATOR_NODE_ID,
   MAIN_AGENT_NODE_ID,
@@ -759,9 +760,10 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
     });
     const multiLaidOut = layoutAgentScene(multiScene);
     const orchNodes = multiLaidOut.nodes.filter((p) => p.node.kind === "orchestrator");
-    expect(orchNodes.length).toBe(5);
+    expect(orchNodes.length).toBe(6);
     const activeGoalOrchs = orchNodes.filter(
       (p) =>
+        p.node.id !== CEO_ORCHESTRATOR_NODE_ID &&
         p.node.id !== HEARTBEAT_ORCHESTRATOR_NODE_ID &&
         p.node.id !== TRADING_ORCHESTRATOR_NODE_ID &&
         p.node.id !== GENERAL_SUBAGENT_NODE_ID
@@ -794,11 +796,13 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
     const historyGoalOrchs = historyScene.nodes.filter(
       (n) =>
         n.kind === "orchestrator" &&
+        n.id !== CEO_ORCHESTRATOR_NODE_ID &&
         n.id !== HEARTBEAT_ORCHESTRATOR_NODE_ID &&
         n.id !== TRADING_ORCHESTRATOR_NODE_ID &&
         n.id !== GENERAL_SUBAGENT_NODE_ID
     );
     expect(historyGoalOrchs.length).toBe(1);
+    expect(historyScene.nodesById[CEO_ORCHESTRATOR_NODE_ID]).toBeDefined();
     expect(historyScene.nodesById[HEARTBEAT_ORCHESTRATOR_NODE_ID]).toBeDefined();
     expect(historyScene.nodesById[TRADING_ORCHESTRATOR_NODE_ID]).toBeDefined();
     expect(historyScene.nodesById[GENERAL_SUBAGENT_NODE_ID]).toBeDefined();
@@ -846,5 +850,58 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
     expect(hud.textContent).toContain("Accompli");
     expect(screen.queryByPlaceholderText(/Envoyer une consigne/i)).toBeNull();
     vi.restoreAllMocks();
+  });
+
+  it("donne au CEO un orchestrateur dédié sans le relier à l'orchestrateur principal", () => {
+    const ceoVentureGoal = buildSampleGoal({
+      id: "goal_ceo_venture",
+      title: "Micro-SaaS Venture",
+      goal: "[VENTURE STUDIO - BRIEF CEO]\nProjet : Micro-SaaS Venture",
+      status: "running",
+      progress_pct: 40,
+    });
+
+    const scene = computeAgentScene({
+      models: [
+        {
+          role: "orchestrator",
+          model: "gemini-4-argon",
+          provider: "gemini",
+          fallback: [],
+          thinking_mode: "low",
+          supports_vision: false,
+          supports_tools: true,
+        },
+      ],
+      sensors: [],
+      sphereState: "idle",
+      wsConnected: true,
+      voiceMode: "off",
+      thinkingMode: "auto",
+      pendingTools: {},
+      alerts: [],
+      focusGoal: ceoVentureGoal,
+      activeGoals: [ceoVentureGoal],
+      liveSubagents: {},
+      mcpServers: [],
+      autonomyPolicy: null,
+    });
+
+    const dedicatedCeoOrchId = `${ceoVentureGoal.id}::${ORCHESTRATOR_NODE_ID}`;
+    expect(scene.nodesById[dedicatedCeoOrchId]).toBeDefined();
+    expect(scene.nodesById[dedicatedCeoOrchId].label).toBe("Orchestrateur CEO");
+    expect(scene.nodesById[ORCHESTRATOR_NODE_ID]).toBeDefined();
+    expect(scene.nodesById[ORCHESTRATOR_NODE_ID].availability).toBe("potential");
+
+    expect(
+      scene.edges.some(
+        (e) => e.fromId === CEO_ORCHESTRATOR_NODE_ID && e.toId === dedicatedCeoOrchId
+      )
+    ).toBe(true);
+    expect(
+      scene.edges.some(
+        (e) => e.fromId === CEO_ORCHESTRATOR_NODE_ID && e.toId === ORCHESTRATOR_NODE_ID
+      )
+    ).toBe(false);
   });
 });

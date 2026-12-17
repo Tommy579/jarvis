@@ -7,7 +7,12 @@ from .gmail import GmailIntegration
 from .google_calendar import GoogleCalendarIntegration
 from .google_contacts import GoogleContactsIntegration
 from .home_assistant import HomeAssistantIntegration
-from .lifestyle import FinanceIntegration, HealthIntegration, SpotifyIntegration
+from .lifestyle import (
+    FinanceIntegration,
+    HealthIntegration,
+    LastFmIntegration,
+    SpotifyIntegration,
+)
 from .notion import NotionIntegration
 from .outlook import OutlookCalendarIntegration, OutlookMailIntegration
 from .tiktok import TikTokIntegration
@@ -24,6 +29,7 @@ __all__ = [
     "HealthIntegration",
     "HomeAssistantIntegration",
     "IntegrationRegistry",
+    "LastFmIntegration",
     "NotionIntegration",
     "OutlookCalendarIntegration",
     "OutlookMailIntegration",

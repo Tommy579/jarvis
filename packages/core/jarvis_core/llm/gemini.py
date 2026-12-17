@@ -246,7 +246,22 @@ class GeminiProvider(LLMProvider):
 
         out: dict[str, Any] = {}
         for k, v in schema.items():
-            if k in ("$defs", "$schema", "additionalProperties", "$ref"):
+            if k in (
+                "$defs",
+                "$schema",
+                "additionalProperties",
+                "$ref",
+                "const",
+                "examples",
+                "$id",
+                "$comment",
+            ):
+                continue
+            if k == "exclusiveMinimum":
+                out.setdefault("minimum", v)
+                continue
+            if k == "exclusiveMaximum":
+                out.setdefault("maximum", v)
                 continue
             if k == "anyOf" and isinstance(v, list):
                 non_null = [

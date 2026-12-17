@@ -89,11 +89,14 @@ DEFAULT_BLOCKED_DOMAINS: tuple[str, ...] = (
 NEVER_AUTO_APPROVE_TOOLS: frozenset[str] = frozenset(
     {
         "mail_send",
-        "tiktok_publish_video",
         "run_command",
         "write_file",
         "browser_upload_file",
         "spend_money",
+        "create_payment_offer",
+        "deploy_project",
+        "register_domain",
+        "pay_checkout_with_virtual_card",
         "heartbeat_retry_notifications",
         "heartbeat_set_monitor_paused",
         "heartbeat_restart_service",

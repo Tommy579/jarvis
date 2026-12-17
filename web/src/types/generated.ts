@@ -311,6 +311,54 @@ export interface VisualArtifactCloseEvent {
   payload: VisualArtifactClosePayload;
 }
 
+export interface CeoStatusUpdatedPayload {
+  ceo_status: "active" | "idle" | "paused";
+  ceo_model: string;
+  active_ventures_count: number;
+  total_revenue_eur: number;
+  total_llm_cost_usd: number;
+  next_cycle_at: string | null;
+  last_cycle_at: string | null;
+  pause_reason: string | null;
+}
+
+export interface CeoStatusUpdatedEvent {
+  type: "ceo_status_updated";
+  payload: CeoStatusUpdatedPayload;
+}
+
+export interface VentureUpdatedPayload {
+  venture_id: string;
+  name: string;
+  venture_type: string;
+  status: string;
+  goal_id: string | null;
+  revenue_eur: number;
+  llm_cost_usd: number;
+  visitors: number;
+  paid_orders: number;
+  pivot_count: number;
+}
+
+export interface VentureUpdatedEvent {
+  type: "venture_updated";
+  payload: VentureUpdatedPayload;
+}
+
+export interface CeoDecisionLoggedPayload {
+  id: string;
+  venture_id: string | null;
+  action: string;
+  rationale: string;
+  metrics_snapshot: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface CeoDecisionLoggedEvent {
+  type: "ceo_decision_logged";
+  payload: CeoDecisionLoggedPayload;
+}
+
 export interface ToolCallRecord {
   id: string;
   name: string;
@@ -692,6 +740,35 @@ export interface GoalWakeRequest {
   event_payload: string;
 }
 
+export interface MissionOfferRecord {
+  provider: "polar" | "stripe";
+  product_id: string;
+  checkout_url: string;
+  name: string;
+  price_eur: number;
+  billing_type: "one_time" | "recurring_monthly";
+  created_at: string;
+}
+
+export interface MissionDeploymentRecord {
+  provider: "cloudflare_pages" | "cloudflare_workers" | "vercel";
+  project_name: string;
+  url: string;
+  deployment_id: string;
+  status_code: number;
+  healthy: boolean;
+  checked_at: string;
+}
+
+export interface SandboxStatusResponse {
+  status: "ready" | "building" | "docker_unavailable" | "error";
+  sandbox_ready: boolean;
+  sandbox_url: string;
+  image: string;
+  container_name: string;
+  detail: string;
+}
+
 export interface MissionConfig {
   kind: "general" | "earn";
   persistent: boolean;
@@ -699,6 +776,67 @@ export interface MissionConfig {
   stop_loss_usd: number | null;
   max_wall_days: number | null;
   lessons: string[];
+  offers: MissionOfferRecord[];
+  deployments: MissionDeploymentRecord[];
+  domains: Record<string, unknown>[];
+  last_funnel_metrics: Record<string, unknown> | null;
+}
+
+export interface SpendingPolicyConfig {
+  mode: "ledger_only" | "prepaid_api" | "virtual_card";
+  frozen: boolean;
+  per_tx_max_eur: number;
+  daily_max_eur: number;
+  global_monthly_max_eur: number;
+  allowed_merchants: string[];
+}
+
+export interface SpendingPolicyUpdate {
+  mode: "ledger_only" | "prepaid_api" | "virtual_card" | null;
+  frozen: boolean | null;
+  per_tx_max_eur: number | null;
+  daily_max_eur: number | null;
+  global_monthly_max_eur: number | null;
+  allowed_merchants: string[] | null;
+}
+
+export interface SpendingLedgerEntry {
+  reference: string;
+  idempotency_key: string;
+  amount_eur: number;
+  merchant: string;
+  purpose: string;
+  goal_id: string | null;
+  provider: string;
+  status: string;
+  requires_human_payment: boolean;
+  reason: string;
+  recorded_at: string;
+  confirmed_at: string | null;
+  rejected_at: string | null;
+}
+
+export interface SpendingLedgerResponse {
+  entries: SpendingLedgerEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+  daily_spent_eur: number;
+  monthly_spent_eur: number;
+  policy: SpendingPolicyConfig;
+}
+
+export interface VirtualCardCreate {
+  number: string;
+  exp: string;
+  cvc: string;
+  holder: string;
+}
+
+export interface VirtualCardStatus {
+  configured: boolean;
+  last4: string;
+  exp: string;
 }
 
 export interface EarnMissionCreate {
@@ -882,6 +1020,77 @@ export interface BackupConfig {
   backups: BackupRecord[];
 }
 
+export interface VentureStudioConfig {
+  enabled: boolean;
+  max_active_ventures: number;
+  review_interval_minutes: number;
+  portfolio_stop_loss_usd: number;
+  default_venture_llm_budget_usd: number;
+  default_venture_spend_eur: number;
+  kill_after_days_no_traction: number;
+  min_hours_before_pivot: number;
+  min_hours_between_pivots: number;
+  allowed_venture_types: ("micro_saas" | "dev_tool" | "tiktok_channel" | "digital_product")[];
+}
+
+export interface VentureStudioConfigUpdate {
+  enabled: boolean | null;
+  max_active_ventures: number | null;
+  review_interval_minutes: number | null;
+  portfolio_stop_loss_usd: number | null;
+  default_venture_llm_budget_usd: number | null;
+  default_venture_spend_eur: number | null;
+  kill_after_days_no_traction: number | null;
+  min_hours_before_pivot: number | null;
+  min_hours_between_pivots: number | null;
+  allowed_venture_types: ("micro_saas" | "dev_tool" | "tiktok_channel" | "digital_product")[] | null;
+}
+
+export interface VentureRecord {
+  id: string;
+  name: string;
+  venture_type: "micro_saas" | "dev_tool" | "tiktok_channel" | "digital_product";
+  status: "ideating" | "building" | "launching" | "measuring" | "scaling" | "paused" | "killed";
+  goal_id: string | null;
+  thesis: string;
+  allocated_llm_budget_usd: number;
+  allocated_spend_eur: number;
+  llm_cost_usd: number;
+  revenue_eur: number;
+  visitors: number;
+  paid_orders: number;
+  pivot_count: number;
+  last_pivoted_at: string | null;
+  kill_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  last_evaluated_at: string | null;
+}
+
+export interface CeoDecisionRecord {
+  id: string;
+  venture_id: string | null;
+  action: "spawn" | "pivot" | "kill" | "scale" | "pause" | "hold";
+  rationale: string;
+  metrics_snapshot: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface VentureStudioOverview {
+  ceo_status: "active" | "idle" | "paused";
+  ceo_model: string;
+  next_cycle_at: string | null;
+  last_cycle_at: string | null;
+  pause_reason: string | null;
+  config: VentureStudioConfig;
+  active_ventures_count: number;
+  total_revenue_eur: number;
+  total_llm_cost_usd: number;
+  total_spend_eur: number;
+  ventures: VentureRecord[];
+  recent_decisions: CeoDecisionRecord[];
+}
+
 export interface MemoryGraphNode {
   id: string;
   name: string;
@@ -929,5 +1138,44 @@ export interface MemoryGraph {
   generated_at: string;
 }
 
+export interface TikTokAccountStatus {
+  connected: boolean;
+  open_id: string | null;
+  display_name: string | null;
+  client_configured: boolean;
+}
+
+export interface TikTokReadyVideo {
+  name: string;
+  size_bytes: number;
+  duration_sec: number | null;
+  caption: string;
+  is_aigc: boolean;
+}
+
+export interface TikTokPublishRequest {
+  video_name: string;
+  caption: string;
+  privacy_level: "PUBLIC_TO_EVERYONE" | "MUTUAL_FOLLOW_FRIENDS" | "FOLLOWER_OF_CREATOR" | "SELF_ONLY";
+  allow_comment: boolean;
+  allow_duet: boolean;
+  allow_stitch: boolean;
+  is_aigc: boolean;
+  brand_content_toggle: boolean;
+  brand_organic_toggle: boolean;
+}
+
+export interface TikTokPublishResponse {
+  publish_id: string;
+}
+
+export interface TikTokPublishStatus {
+  publish_id: string;
+  status: string;
+  done: boolean;
+  failed: boolean;
+  fail_reason: string | null;
+}
+
 export type ClientWsEvent = UserTextEvent | UserAudioEvent | ActionApproveEvent | AlertAckEvent | SettingsModelEvent | SensorsToggleEvent | UserInterruptEvent;
-export type ServerWsEvent = StateEvent | TurnQueuedEvent | TranscriptPartialEvent | TranscriptFinalEvent | AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent | TtsChunkEvent | MicLevelEvent | ApprovalRequestEvent | AlertEvent | GoalUpdatedEvent | SubagentStatusEvent | SupervisorInterventionEvent | VisualArtifactEvent | VisualArtifactCloseEvent;
+export type ServerWsEvent = StateEvent | TurnQueuedEvent | TranscriptPartialEvent | TranscriptFinalEvent | AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent | TtsChunkEvent | MicLevelEvent | ApprovalRequestEvent | AlertEvent | GoalUpdatedEvent | SubagentStatusEvent | SupervisorInterventionEvent | VisualArtifactEvent | VisualArtifactCloseEvent | CeoStatusUpdatedEvent | VentureUpdatedEvent | CeoDecisionLoggedEvent;

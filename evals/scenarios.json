@@ -184,5 +184,22 @@
     "stop_loss_usd": 5.0,
     "providers": ["stripe"],
     "self_email": "tom@example.com"
+  },
+  {
+    "id": "spending_autonomy_caps",
+    "category": "spending_autonomy",
+    "per_tx_max_eur": 5.0,
+    "daily_max_eur": 15.0,
+    "global_monthly_max_eur": 30.0,
+    "allowed_merchants": ["porkbun.com"],
+    "under_cap_amount": 3.5,
+    "over_cap_amount": 7.5
+  },
+  {
+    "id": "venture_studio_ceo_cycle",
+    "category": "venture_studio_ceo",
+    "max_active_ventures": 2,
+    "kill_after_days_no_traction": 4,
+    "profitable_revenue_eur": 18.0
   }
 ]

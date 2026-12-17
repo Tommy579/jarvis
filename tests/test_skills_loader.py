@@ -49,6 +49,7 @@ EXPECTED_SKILL_DIRS: frozenset[str] = frozenset(
         "cli-ascii-logo",
         "color-theory-site",
         "computer-use",
+        "conformite-legale-france",
         "conversations",
         "design",
         "design-system",
@@ -100,6 +101,7 @@ EXPECTED_SKILL_DIRS: frozenset[str] = frozenset(
         "ui-plugin-navigation",
         "ui-styling",
         "ui-ux-pro-max",
+        "unslop",
         "web-design",
     }
 )
@@ -221,8 +223,8 @@ def test_load_and_validate_skills_dir_real_repo(monkeypatch: pytest.MonkeyPatch)
     loaded = load_skills()
     validated = validate_skills_dir()
 
-    assert len(loaded) == len(EXPECTED_SKILL_DIRS) == 77
-    assert len(validated) == len(EXPECTED_SKILL_DIRS) == 77
+    assert len(loaded) == len(EXPECTED_SKILL_DIRS) == 79
+    assert len(validated) == len(EXPECTED_SKILL_DIRS) == 79
     assert {s.path.name for s in loaded} == EXPECTED_SKILL_DIRS
     assert {s.path.name for s in validated} == EXPECTED_SKILL_DIRS
 
@@ -304,11 +306,11 @@ def test_runtime_and_telegram_skills_wiring(
     rt = state.ensure_runtime()
 
     assert rt.skills_dir == (REPO_ROOT / "skills").resolve()
-    assert len(rt.skills) == 77
+    assert len(rt.skills) == len(EXPECTED_SKILL_DIRS) == 79
 
     summary = _tg_format_skills(state)
     assert "Skills & Outils" in summary
-    assert "77 skill(s)" in summary
+    assert "79 skill(s)" in summary
 
     filtered = _tg_format_skills(state, query="notion")
     assert "notion-setup" in filtered
