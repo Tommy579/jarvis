@@ -71,7 +71,7 @@ function parseBudget(value: string): number | null {
 
 function missionReason(goal: GoalRecord, mode: ComposerMode): string | null {
   if (mode === "secret") {
-    return goal.pause_reason || goal.pending_secret_request?.reason || goal.current_phase;
+    return goal.pause_reason?.trim() || goal.pending_secret_request?.reason || goal.current_phase;
   }
   if (goal.status === "completed" || goal.status === "cancelled") return null;
   return goal.pause_reason;

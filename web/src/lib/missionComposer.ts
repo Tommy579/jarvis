@@ -30,25 +30,27 @@ export const ACTIVE_STATUSES = new Set<GoalStatus>([
 const FINISHED_STATUSES = new Set<GoalStatus>(["completed", "failed", "abandoned", "cancelled"]);
 const WAITING_STATUSES = new Set<GoalStatus>(["waiting_user", "waiting_approval", "paused_budget"]);
 
-/**
- * Statuts que l'orchestrateur n'atteint qu'après avoir repris. Le backend n'efface pas
- * `pending_secret_request` à la reprise : sans cette liste, le champ resterait masqué
- * jusqu'à la fin de la mission.
- */
+/** Statuts que l'orchestrateur n'atteint qu'après avoir repris : voir `isSecretRequested`. */
 const RESUMED_STATUSES = new Set<GoalStatus>(["planning", "running", "verifying", "paused_budget"]);
 
 export type ComposerMode = "create" | "steer" | "answer" | "budget" | "secret" | "hidden";
 
 /**
- * Jarvis attend un secret. `goal.updated` ne transporte pas `pending_secret_request` :
- * jusqu'au rafraîchissement suivant, seuls les deux textes écrits par `request_secret`
- * (orchestrator.py) l'annoncent.
+ * Jarvis attend-il un secret ? `request_secret` (orchestrator.py) écrit ensemble la raison,
+ * la phase et `pending_secret_request`.
+ * - Les deux textes suffisent : `goal.updated` ne transporte pas `pending_secret_request`,
+ *   qui n'arrive qu'au rafraîchissement suivant.
+ * - `pending_secret_request` seul ne suffit pas : le backend ne l'efface pas à la reprise.
+ *   C'est un reste si la mission a repris, ou si la pause a depuis une autre raison
+ *   (question, budget, pause demandée). Sans raison écrite, on masque par prudence.
  */
 function isSecretRequested(goal: GoalRecord): boolean {
+  if (goal.pause_reason?.startsWith("Secret requis (")) return true;
+  if (goal.current_phase?.startsWith("En attente du secret '")) return true;
   return (
-    Boolean(goal.pause_reason?.startsWith("Secret requis (")) ||
-    Boolean(goal.current_phase?.startsWith("En attente du secret '")) ||
-    (Boolean(goal.pending_secret_request) && !RESUMED_STATUSES.has(goal.status))
+    Boolean(goal.pending_secret_request) &&
+    !goal.pause_reason?.trim() &&
+    !RESUMED_STATUSES.has(goal.status)
   );
 }
 

@@ -103,6 +103,53 @@ describe("getComposerMode", () => {
     expect(getComposerMode(goal({ ...resumed, status: "paused_budget" }), false)).toBe("budget");
   });
 
+  it("ignore une ancienne demande dès que la pause a une autre raison", () => {
+    const leftover = { pending_secret_request: secret, current_phase: "En attente de votre réponse" };
+    expect(
+      getComposerMode(
+        goal({ ...leftover, status: "waiting_user", pause_reason: "Quel budget ?" }),
+        false
+      )
+    ).toBe("answer");
+    expect(
+      getComposerMode(
+        goal({
+          ...leftover,
+          status: "paused",
+          current_phase: "Reprise en cours",
+          pause_reason: "Pause demandée par l'utilisateur.",
+        }),
+        false
+      )
+    ).toBe("steer");
+  });
+
+  it("reste sur le secret quand la pause n'a pas de raison écrite", () => {
+    for (const pause_reason of [null, "", "  "]) {
+      expect(
+        getComposerMode(
+          goal({ status: "waiting_user", pending_secret_request: secret, pause_reason }),
+          false
+        )
+      ).toBe("secret");
+    }
+  });
+
+  it("reconnaît une nouvelle demande de secret après une première", () => {
+    // Temps réel : `pending_secret_request` est encore celui de la première demande.
+    expect(
+      getComposerMode(
+        goal({
+          status: "waiting_user",
+          pending_secret_request: secret,
+          current_phase: "En attente du secret 'IBAN'",
+          pause_reason: "Secret requis (IBAN / iban) : virement",
+        }),
+        false
+      )
+    ).toBe("secret");
+  });
+
   it("permet une nouvelle mission quand celle qui demandait un secret est arrêtée", () => {
     expect(
       getComposerMode(
@@ -143,6 +190,14 @@ describe("MissionDock : secret", () => {
     expect(props.onResume).toHaveBeenCalledWith(g.id);
   });
 
+  it("affiche la raison de la demande quand celle de la pause est vide", () => {
+    setup({
+      goal: goal({ status: "waiting_user", pending_secret_request: secret, pause_reason: "  " }),
+    });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByText("Encaisser les paiements")).toBeTruthy();
+  });
+
   it("retire le champ pendant la frappe et n'envoie rien", () => {
     const { props, update } = setup({ goal: goal() });
     type("sk_live_123");
@@ -170,6 +225,22 @@ describe("MissionDock : secret", () => {
 });
 
 describe("MissionDock : envoi", () => {
+  it("transmet la réponse à une question posée après un secret déjà réglé", async () => {
+    const g = goal({
+      status: "waiting_user",
+      pending_secret_request: secret,
+      current_phase: "En attente de votre réponse",
+      pause_reason: "Quel budget ?",
+    });
+    const { props } = setup({ goal: g });
+    expect(screen.getByText("Quel budget ?")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ouvrir le coffre" })).toBeNull();
+    type("20 €");
+    submit();
+    expect(props.onSteer).toHaveBeenCalledWith(g.id, "20 €", null);
+    await waitFor(() => expect(field().value).toBe(""));
+  });
+
   it("n'envoie qu'une fois pour deux soumissions dans le même instant, puis vide le champ", async () => {
     const pending = deferred();
     const { props } = setup({ onCreate: vi.fn(() => pending.promise) });
