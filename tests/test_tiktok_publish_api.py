@@ -49,6 +49,9 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         calls["publish"].append(kwargs)
         return {"ok": True, "publish_id": "p~1"}
 
+    async def revoke_access() -> None:
+        calls.setdefault("revoke", []).append(True)
+
     async def fetch_publish_status(publish_id: str) -> dict[str, Any]:
         return {"ok": True, "status": "PUBLISH_COMPLETE", "data": {}}
 
@@ -56,6 +59,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(connector, "get_creator_info", get_creator_info)
     monkeypatch.setattr(connector, "publish_video", publish_video)
     monkeypatch.setattr(connector, "fetch_publish_status", fetch_publish_status)
+    monkeypatch.setattr(connector, "revoke_access", revoke_access)
     (ready_dir(tmp_path) / "final.mp4").write_bytes(b"videobytes")
     return {
         "client": TestClient(create_app(state)),
@@ -120,6 +124,22 @@ def test_disconnect_clears_tokens(env: dict[str, Any], monkeypatch: pytest.Monke
 
     assert "TIKTOK_ACCESS_TOKEN" not in os.environ
     assert env["client"].get("/api/tiktok/status").json()["connected"] is False
+    assert env["calls"]["revoke"] == [True]
+    assert res.json()["revoke_error"] is None
+
+
+def test_disconnect_clears_tokens_even_if_revoke_fails(env: dict[str, Any]) -> None:
+    _connect(env)
+
+    async def refuse() -> None:
+        raise RuntimeError("Erreur TikTok (invalid_request)")
+
+    env["monkeypatch"].setattr(env["connector"], "revoke_access", refuse)
+    res = env["client"].post("/api/tiktok/disconnect")
+    assert res.status_code == 200
+    assert res.json()["connected"] is False
+    assert "invalid_request" in res.json()["revoke_error"]
+    assert env["connector"].access_token == ""
 
 
 def test_videos_lists_ready_and_file_serves_bytes(env: dict[str, Any]) -> None:

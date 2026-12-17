@@ -926,6 +926,7 @@ class TikTokAccountStatus(BaseModel):
     open_id: str | None = None
     display_name: str | None = None
     client_configured: bool
+    revoke_error: str | None = None
 
 
 class TikTokReadyVideo(BaseModel):

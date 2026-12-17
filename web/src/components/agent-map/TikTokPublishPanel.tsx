@@ -60,8 +60,13 @@ export function TikTokPublishPanel() {
     setAccountBusy(true);
     setAccountError(null);
     try {
-      await apiClient.disconnectTikTok();
+      const res = await apiClient.disconnectTikTok();
       setSelected(null);
+      if (res.revoke_error) {
+        setAccountError(
+          `Déconnecté de Jarvis, mais TikTok n'a pas retiré l'autorisation : ${res.revoke_error}`
+        );
+      }
       await queryClient.invalidateQueries({ queryKey: ["tiktok-status"] });
     } catch (err) {
       setAccountError(errorText(err));

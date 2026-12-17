@@ -329,6 +329,34 @@ class TikTokIntegration(BaseIntegration):
             "publish_id": publish_id,
         }
 
+    async def revoke_access(self) -> None:
+        """Retire chez TikTok l'autorisation donnee a l'app (le jeton devient inutilisable)."""
+        token = (self.access_token or "").strip()
+        if not token:
+            return
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                f"{_TIKTOK_API_BASE}/oauth/revoke/",
+                data={
+                    "client_key": os.environ.get("TIKTOK_CLIENT_KEY", "").strip(),
+                    "client_secret": os.environ.get("TIKTOK_CLIENT_SECRET", "").strip(),
+                    "token": token,
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+        try:
+            payload = resp.json()
+        except ValueError:
+            payload = {}
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if resp.status_code >= 400 or (isinstance(error, str) and error):
+            detail = payload.get("error_description") if isinstance(payload, dict) else ""
+            raise RuntimeError(
+                redact_sensitive_text(
+                    f"Erreur TikTok ({error or resp.status_code}) : {detail or 'revocation refusee'}"
+                )
+            )
+
     async def fetch_publish_status(self, publish_id: str) -> dict[str, Any]:
         """Recupere l'avancement du traitement ou de la publication d'un publish_id."""
         clean_id = (publish_id or "").strip()

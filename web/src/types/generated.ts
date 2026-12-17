@@ -1143,6 +1143,7 @@ export interface TikTokAccountStatus {
   open_id: string | null;
   display_name: string | null;
   client_configured: boolean;
+  revoke_error: string | null;
 }
 
 export interface TikTokReadyVideo {

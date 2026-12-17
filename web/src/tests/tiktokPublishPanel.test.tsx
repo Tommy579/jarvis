@@ -154,4 +154,18 @@ describe("TikTokPublishPanel", () => {
     expect(await screen.findByRole("button", { name: "Connecter TikTok" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Publier" })).toBeNull();
   });
+
+  it("disconnect revokes and reports a revoke failure", async () => {
+    api.disconnectTikTok.mockResolvedValue({
+      connected: false,
+      open_id: null,
+      display_name: null,
+      client_configured: true,
+      revoke_error: "Erreur TikTok (invalid_request)",
+    });
+    renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: "Déconnecter" }));
+    expect(api.disconnectTikTok).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/invalid_request/)).toBeTruthy();
+  });
 });

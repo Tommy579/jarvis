@@ -75,8 +75,13 @@ def register_tiktok_routes(application: FastAPI, core_state: Any) -> None:
         )
 
     @application.post("/api/tiktok/disconnect", response_model=TikTokAccountStatus)
-    def tiktok_disconnect() -> TikTokAccountStatus:
+    async def tiktok_disconnect() -> TikTokAccountStatus:
         connector = _connector()
+        revoke_error: str | None = None
+        try:
+            await connector.revoke_access()
+        except Exception as exc:
+            revoke_error = _tiktok_error_detail(exc)
         for key in ("TIKTOK_ACCESS_TOKEN", "TIKTOK_REFRESH_TOKEN"):
             os.environ.pop(key, None)
             if not core_state._is_isolated_test:
@@ -85,7 +90,9 @@ def register_tiktok_routes(application: FastAPI, core_state: Any) -> None:
         connector.connected = False
         core_state.save_integrations_state()
         return TikTokAccountStatus(
-            connected=False, client_configured=connector.is_oauth_client_configured()
+            connected=False,
+            client_configured=connector.is_oauth_client_configured(),
+            revoke_error=revoke_error,
         )
 
     @application.get("/api/tiktok/videos", response_model=list[TikTokReadyVideo])

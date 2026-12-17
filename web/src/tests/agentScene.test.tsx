@@ -890,6 +890,7 @@ describe("nœud TikTok", () => {
         open_id: "oid",
         display_name: "Noopie",
         client_configured: true,
+        revoke_error: null,
       },
     });
     const node = scene.nodesById[TIKTOK_AGENT_NODE_ID];
@@ -901,7 +902,13 @@ describe("nœud TikTok", () => {
   it("est inactif sans clé client TikTok", () => {
     const scene = computeAgentScene({
       ...base,
-      tiktokStatus: { connected: false, open_id: null, display_name: null, client_configured: false },
+      tiktokStatus: {
+        connected: false,
+        open_id: null,
+        display_name: null,
+        client_configured: false,
+        revoke_error: null,
+      },
     });
     expect(scene.nodesById[TIKTOK_AGENT_NODE_ID].availability).toBe("inactive");
     expect(scene.nodesById[TIKTOK_AGENT_NODE_ID].detail?.stats).toContainEqual({

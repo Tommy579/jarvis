@@ -355,3 +355,43 @@ def test_publish_video_sends_brand_toggles(monkeypatch: pytest.MonkeyPatch) -> N
     post_info = sent[-1]["post_info"]
     assert post_info["brand_content_toggle"] is True
     assert post_info["brand_organic_toggle"] is False
+
+
+def test_revoke_access_posts_token_and_client_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TIKTOK_CLIENT_KEY", "ck")
+    monkeypatch.setenv("TIKTOK_CLIENT_SECRET", "cs")
+    connector = TikTokIntegration(access_token="tok-1", enabled=True)
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["form"] = dict(parse_qs(request.content.decode()))
+        return httpx.Response(200, json={})
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "jarvis_core.integrations.tiktok.httpx.AsyncClient",
+        lambda *a, **k: real_client(transport=transport),
+    )
+    asyncio.run(connector.revoke_access())
+    assert seen["url"] == "https://open.tiktokapis.com/v2/oauth/revoke/"
+    assert seen["form"] == {"client_key": ["ck"], "client_secret": ["cs"], "token": ["tok-1"]}
+
+
+def test_revoke_access_raises_on_tiktok_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TIKTOK_CLIENT_KEY", "ck")
+    monkeypatch.setenv("TIKTOK_CLIENT_SECRET", "cs")
+    connector = TikTokIntegration(access_token="tok-1", enabled=True)
+    transport = httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"error": "invalid_request", "error_description": "bad"})
+    )
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "jarvis_core.integrations.tiktok.httpx.AsyncClient",
+        lambda *a, **k: real_client(transport=transport),
+    )
+    with pytest.raises(RuntimeError):
+        asyncio.run(connector.revoke_access())
