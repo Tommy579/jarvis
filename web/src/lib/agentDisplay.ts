@@ -8,6 +8,8 @@ import {
   TRADING_ORCHESTRATOR_NODE_ID,
   type AgentScene,
   type AgentSceneInput,
+  isCeoGoalRecord,
+  isHeartbeatGoalRecord,
   type SceneNode,
 } from "./agentScene";
 import { ORCHESTRATOR_NODE_ID, getAgentRoleMeta } from "./goalTopology";
@@ -221,6 +223,7 @@ function gate(source: QueryState): StateInfo | null {
 
 const UNCONFIGURED: StateInfo = { state: "unconfigured", text: "Non configuré" };
 const READY: StateInfo = { state: "ready", text: "Prêt" };
+const UNKNOWN: StateInfo = { state: "unknown", text: "État inconnu" };
 const WORKING: StateInfo = { state: "run", text: "Au travail" };
 
 function stepState(node: SceneNode): StateInfo {
@@ -294,11 +297,8 @@ function displayedGoals(input: AgentSceneInput): GoalRecord[] {
 }
 
 function goalFamily(goal: GoalRecord, input: AgentSceneInput): AgentFamily {
-  if ((goal.goal || "").includes("[ORCHESTRATEUR SAAS HEARTBEAT")) return "heartbeat";
-  const ventureGoalIds = (input.ventureOverview?.ventures ?? []).map((v) => v.goal_id);
-  if (ventureGoalIds.includes(goal.id) || (goal.goal || "").includes("[VENTURE STUDIO - BRIEF CEO]")) {
-    return "business";
-  }
+  if (isHeartbeatGoalRecord(goal)) return "heartbeat";
+  if (isCeoGoalRecord(goal, input.ventureOverview)) return "business";
   return "mission";
 }
 
@@ -331,11 +331,13 @@ export function computeDisplay(
   };
   const sourceBased = (
     source: QueryState,
+    status: unknown,
     configured: boolean,
     node: SceneNode
   ): StateInfo => {
     const pending = gate(source);
     if (pending) return pending;
+    if (!status) return UNKNOWN;
     if (!configured) return UNCONFIGURED;
     return node.status === "running" ? WORKING : READY;
   };
@@ -378,6 +380,7 @@ export function computeDisplay(
         case "agent:mcp":
           info = sourceBased(
             input.sources.mcp,
+            input.mcpServers,
             input.mcpServers.some((s) => s.connected),
             node
           );
@@ -388,7 +391,9 @@ export function computeDisplay(
           const tiktok = input.tiktokStatus;
           info =
             pending ??
-            (!tiktok?.client_configured
+            (!tiktok
+              ? UNKNOWN
+              : !tiktok.client_configured
               ? UNCONFIGURED
               : tiktok.connected
                 ? READY
@@ -414,7 +419,9 @@ export function computeDisplay(
           const pending = gate(input.sources.ventures);
           info =
             pending ??
-            (input.ventureOverview?.ceo_status === "paused"
+            (!input.ventureOverview
+              ? UNKNOWN
+              : input.ventureOverview.ceo_status === "paused"
               ? { state: "paused", text: "En pause" }
               : node.status === "running"
                 ? WORKING
@@ -423,10 +430,10 @@ export function computeDisplay(
         }
         case HEARTBEAT_ORCHESTRATOR_NODE_ID:
         case "subrole:heartbeat_ops":
-          info = sourceBased(input.sources.heartbeat, heartbeatOk, node);
+          info = sourceBased(input.sources.heartbeat, input.heartbeatStatus, heartbeatOk, node);
           break;
         default:
-          info = sourceBased(input.sources.trading, tradingOk, node);
+          info = sourceBased(input.sources.trading, input.tradingStatus, tradingOk, node);
       }
     } else if (node.ventureId) {
       identity = {

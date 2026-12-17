@@ -335,6 +335,20 @@ describe("agentDisplay : états", () => {
     expect(display(overrides)[id]).toMatchObject({ state, stateText: text });
   });
 
+  it("source prête mais statut absent : « État inconnu », jamais « Non configuré »", () => {
+    const d = display({ heartbeatStatus: null, tradingStatus: null, ventureOverview: null });
+    for (const id of [
+      "orchestrator:heartbeat",
+      "subrole:heartbeat_ops",
+      "orchestrator:trading",
+      "subrole:trading_reports",
+      "orchestrator:ceo",
+      "subrole:ceo_portfolio",
+    ]) {
+      expect(d[id]).toMatchObject({ state: "unknown", stateText: "État inconnu" });
+    }
+  });
+
   it("ne marque pas « Non configuré » un nœud dont la source est en chargement", () => {
     const d = display({ sources: { models: "loading", mcp: "loading", trading: "loading" } });
     for (const id of ["agent:memory", "agent:triage", "agent:mcp", "orchestrator:trading"]) {

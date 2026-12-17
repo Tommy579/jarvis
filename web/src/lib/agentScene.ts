@@ -275,6 +275,22 @@ function statusToEdgeState(avail: EcosystemAvailability, status?: AgentVisualSta
   return "idle";
 }
 
+export function isHeartbeatGoalRecord(g: GoalRecord): boolean {
+  return (g.goal || "").includes("[ORCHESTRATEUR SAAS HEARTBEAT");
+}
+
+export function isCeoGoalRecord(
+  g: GoalRecord,
+  ventureOverview?: VentureStudioOverview | null
+): boolean {
+  const ceoGoalIds = new Set(
+    (ventureOverview?.ventures ?? [])
+      .map((v) => v.goal_id)
+      .filter((id): id is string => Boolean(id))
+  );
+  return ceoGoalIds.has(g.id) || (g.goal || "").includes("[VENTURE STUDIO - BRIEF CEO]");
+}
+
 /**
  * Construit la scène unifiée du Mode Objectif :
  * - Agent principal toujours au centre (0, 0)
@@ -624,24 +640,16 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
         ? [goal]
         : [];
   const multiGoal = displayGoals.length > 1;
-  const isHeartbeatGoalRecord = (g: GoalRecord) =>
-    (g.goal || "").includes("[ORCHESTRATEUR SAAS HEARTBEAT");
-  const ceoGoalIds = new Set(
-    (input.ventureOverview?.ventures ?? [])
-      .map((v) => v.goal_id)
-      .filter((id): id is string => Boolean(id))
-  );
-  const isCeoGoalRecord = (g: GoalRecord) =>
-    ceoGoalIds.has(g.id) || (g.goal || "").includes("[VENTURE STUDIO - BRIEF CEO]");
+  const isCeoGoalRecordHere = (g: GoalRecord) => isCeoGoalRecord(g, input.ventureOverview);
   const hasActiveGeneralGoal = displayGoals.some(
-    (g) => !isHeartbeatGoalRecord(g) && !isCeoGoalRecord(g)
+    (g) => !isHeartbeatGoalRecord(g) && !isCeoGoalRecordHere(g)
   );
   const hasActiveHeartbeatGoal = displayGoals.some((g) => isHeartbeatGoalRecord(g));
-  const ceoGoalsCount = displayGoals.filter(isCeoGoalRecord).length;
+  const ceoGoalsCount = displayGoals.filter(isCeoGoalRecordHere).length;
 
   for (const currentGoal of displayGoals) {
     const isHeartbeatGoal = isHeartbeatGoalRecord(currentGoal);
-    const isCeoGoal = !isHeartbeatGoal && isCeoGoalRecord(currentGoal);
+    const isCeoGoal = !isHeartbeatGoal && isCeoGoalRecordHere(currentGoal);
     const scopeId = (rawId: string) =>
       multiGoal || isHeartbeatGoal || isCeoGoal ? `${currentGoal.id}::${rawId}` : rawId;
     const orchId = scopeId(ORCHESTRATOR_NODE_ID);
