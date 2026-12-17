@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { describe, expect, it, vi } from "vitest";
 import { MissionDock, type MissionDockProps } from "../components/agent-map/MissionDock";
 import { getComposerMode, pickDefaultGoal } from "../lib/missionComposer";
+import { HttpError } from "../api/client";
 import type { GoalRecord, PendingSecretRequest } from "../types/generated";
 import { makeGoal as goal } from "./fixtures/agentScene";
 
@@ -210,6 +211,34 @@ describe("MissionDock : secret", () => {
     expect(props.onCreate).not.toHaveBeenCalled();
   });
 
+  it("déplace le focus vers le coffre seulement si le champ l'avait", () => {
+    const asking = goal({ status: "waiting_user", pause_reason: SECRET_REASON });
+    const { update } = setup({ goal: goal() });
+    field().focus();
+    update({ goal: asking });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Ouvrir le coffre" }));
+
+    update({ goal: goal() });
+    const refresh = screen.getByRole("button", { name: "Plus d'actions" });
+    refresh.focus();
+    update({ goal: asking });
+    expect(document.activeElement).toBe(refresh);
+
+    update({ goal: goal() });
+    refresh.blur();
+    update({ goal: asking });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("garde la zone d'annonce en place avant que la raison arrive", () => {
+    const { update } = setup({ goal: goal() });
+    const live = screen.getByRole("status");
+    expect(live.textContent).toBe("");
+    update({ goal: goal({ status: "waiting_user", pause_reason: SECRET_REASON }) });
+    expect(screen.getByRole("status")).toBe(live);
+    expect(live.textContent).toBe(SECRET_REASON);
+  });
+
   it("masque aussi le champ « nouvelle mission » et n'y donne plus accès", () => {
     const { update } = setup({ goal: goal() });
     openMenu();
@@ -310,16 +339,195 @@ describe("MissionDock : envoi", () => {
     for (const value of ["0.09", "20.01", "-1", ""]) {
       fireEvent.change(amount, { target: { value } });
       expect(button.disabled).toBe(true);
-      submit();
+      fireEvent.click(button);
     }
     expect(props.onSteer).not.toHaveBeenCalled();
     for (const value of ["0.10", "20", "2.5"]) {
       fireEvent.change(amount, { target: { value } });
       expect(button.disabled).toBe(false);
     }
-    submit();
+    fireEvent.click(button);
     expect(props.onSteer).toHaveBeenCalledWith(g.id, "", 2.5);
     await waitFor(() => expect(amount.value).toBe("0.50"));
+  });
+
+  it("n'ajoute jamais de budget avec Entrée dans un champ", async () => {
+    const { props, update } = setup({ goal: goal() });
+    type("plus court");
+    update({ goal: goal({ status: "paused_budget" }) });
+    expect(field().value).toBe("plus court");
+    submit();
+    expect(props.onSteer).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Ajouter et reprendre" }));
+    expect(props.onSteer).toHaveBeenCalledWith("goal_scene_1", "plus court", 0.5);
+    await waitFor(() => expect(field().value).toBe(""));
+  });
+
+  it("remplace le bouton Envoyer, pour qu'un clic déjà commencé n'ajoute pas de budget", () => {
+    const { update } = setup({ goal: goal() });
+    const before = screen.getByRole("button", { name: "Envoyer" });
+    update({ goal: goal({ status: "paused_budget" }) });
+    expect(before.isConnected).toBe(false);
+  });
+
+  it.each([401, 403])("dit que le texte est conservé même sur un refus %i", async (status) => {
+    setup({ onCreate: vi.fn(() => Promise.reject(new HttpError("refus", status))) });
+    type("Ma mission");
+    submit();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Envoi impossible, ton texte est conservé.");
+    expect(alert.textContent).toContain("jeton");
+    expect(field().value).toBe("Ma mission");
+  });
+});
+
+describe("MissionDock : textes non envoyés", () => {
+  const a = goal({ id: "a", title: "Mission A" });
+  const b = goal({ id: "b", title: "Mission B" });
+  const doneA: GoalRecord = { ...a, status: "completed" };
+  const button = (name: string) => screen.getByRole("button", { name });
+
+  it("montre l'échec d'une consigne dont la mission s'est terminée entre-temps", async () => {
+    const pending = deferred();
+    const { props, update } = setup({ goal: a, onSteer: vi.fn(() => pending.promise) });
+    type("plus court");
+    submit();
+    update({ goal: doneA, goals: [doneA] });
+    // L'envoi est en cours : rien à signaler tant que le résultat est inconnu.
+    expect(screen.queryByText("plus court")).toBeNull();
+    await act(async () => pending.reject(new Error("Coupure")));
+    expect(
+      screen.getByText("Mission « Mission A ». Envoi impossible, ton texte est conservé. Coupure")
+    ).toBeTruthy();
+    expect(screen.getByText("plus court")).toBeTruthy();
+    expect(field().value).toBe("");
+
+    fireEvent.click(button("Reprendre dans une nouvelle mission"));
+    expect(field().value).toBe("plus court");
+    expect(document.activeElement).toBe(field());
+    expect(screen.queryByText(/Mission « Mission A »/)).toBeNull();
+    expect(props.onCreate).not.toHaveBeenCalled();
+    expect(props.onSteer).toHaveBeenCalledTimes(1);
+  });
+
+  it("ne signale rien quand cet envoi réussit", async () => {
+    const pending = deferred();
+    const { update } = setup({ goal: a, onSteer: vi.fn(() => pending.promise) });
+    type("plus court");
+    submit();
+    update({ goal: doneA, goals: [doneA] });
+    await act(async () => pending.resolve());
+    expect(screen.queryByText("plus court")).toBeNull();
+    expect(screen.queryByText(/Mission A ».* n'a pas été envoyé/)).toBeNull();
+  });
+
+  it("montre l'échec d'une nouvelle mission quand une autre est apparue", async () => {
+    const pending = deferred();
+    const { update } = setup({ onCreate: vi.fn(() => pending.promise) });
+    type("Comparer");
+    submit();
+    update({ goal: b, goals: [b] });
+    await act(async () => pending.reject(new Error("Coupure")));
+    expect(
+      screen.getByText("Nouvelle mission. Envoi impossible, ton texte est conservé. Coupure")
+    ).toBeTruthy();
+    expect(field().value).toBe("");
+    fireEvent.click(button("Reprendre ce texte"));
+    expect(field().placeholder).toBe(CREATE);
+    expect(field().value).toBe("Comparer");
+  });
+
+  it("signale une consigne commencée quand sa mission se termine, et l'efface sur demande", () => {
+    const { update } = setup({ goal: a });
+    type("plus court");
+    update({ goal: doneA, goals: [doneA] });
+    const message =
+      "Ta consigne pour « Mission A » n'a pas été envoyée : la mission n'est plus active.";
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.getByText("plus court")).toBeTruthy();
+    // Toujours vrai quand la mission a quitté la liste.
+    update({ goal: b, goals: [b] });
+    expect(screen.getByText(message)).toBeTruthy();
+    fireEvent.click(button("Effacer ce texte"));
+    expect(screen.queryByText(message)).toBeNull();
+    expect(screen.queryByText("plus court")).toBeNull();
+  });
+
+  it("ajoute le texte repris sans écraser une nouvelle mission déjà commencée", () => {
+    const { update } = setup({ goal: a, goals: [a, b] });
+    type("plus court");
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Nouvelle mission" }));
+    type("Comparer");
+    update({ goal: b, goals: [b] });
+    fireEvent.click(button("Reprendre dans une nouvelle mission"));
+    expect(field().placeholder).toBe(CREATE);
+    expect(field().value).toBe("Comparer plus court");
+  });
+
+  it("ne signale qu'un envoi raté quand Tom change de mission, pas un brouillon", async () => {
+    const pending = deferred();
+    const { props, update } = setup({
+      goal: a,
+      goals: [a, b],
+      onSteer: vi.fn(() => pending.promise),
+    });
+    type("pour A");
+    update({ goal: b });
+    expect(screen.queryByText("pour A")).toBeNull();
+    update({ goal: a });
+    submit();
+    update({ goal: b });
+    await act(async () => pending.reject(new Error("Coupure")));
+    expect(screen.getByText("pour A")).toBeTruthy();
+    fireEvent.click(button("Voir cette mission"));
+    expect(props.onSelectGoal).toHaveBeenCalledWith("a");
+
+    fireEvent.click(button("Ignorer"));
+    expect(screen.queryByText("pour A")).toBeNull();
+    update({ goal: a });
+    expect(field().value).toBe("pour A");
+  });
+
+  it("ne permet aucune reprise tant qu'un secret est demandé", () => {
+    const { update } = setup({ goal: a, goals: [a, b] });
+    type("plus court");
+    const secretB: GoalRecord = { ...b, status: "waiting_user", pause_reason: SECRET_REASON };
+    update({ goal: secretB, goals: [secretB] });
+    expect(screen.getByText("plus court")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Reprendre (ce|dans)/ })).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(button("Effacer ce texte")).toBeTruthy();
+  });
+
+  it("montre un échec en lecture seule, sans reprise", async () => {
+    const pending = deferred();
+    const { update } = setup({ goal: a, onSteer: vi.fn(() => pending.promise) });
+    type("pour A");
+    submit();
+    update({ goal: { ...b, status: "completed" }, goals: [], readOnly: true });
+    await act(async () => pending.reject(new Error("Coupure")));
+    expect(screen.getByText(/Coupure/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Reprendre/ })).toBeNull();
+    // « Ignorer » ferme l'avis mais ne perd pas le texte.
+    fireEvent.click(button("Ignorer"));
+    update({ goal: a, goals: [a], readOnly: false });
+    expect(field().value).toBe("pour A");
+  });
+
+  it("quitte la saisie d'une nouvelle mission quand la mission affichée change", () => {
+    const { update } = setup({ goal: a, goals: [a, b] });
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Nouvelle mission" }));
+    type("Comparer");
+    update({ goal: b });
+    expect(field().placeholder).toBe(STEER);
+    expect(field().value).toBe("");
+    update({ goal: a });
+    expect(field().placeholder).toBe(STEER);
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Nouvelle mission" }));
+    expect(field().value).toBe("Comparer");
   });
 });
 

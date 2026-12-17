@@ -1,12 +1,4 @@
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type FocusEvent,
-  type FormEvent,
-  type KeyboardEvent,
-} from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { describeApiError } from "../../lib/apiErrors";
 import {
   ACTIVE_STATUSES,
@@ -16,7 +8,8 @@ import {
 } from "../../lib/missionComposer";
 import type { GoalRecord } from "../../types/generated";
 import { Icon } from "../Icon";
-import { ConfirmButton } from "../ui";
+import { MissionMenu } from "./MissionMenu";
+import { MissionNotice } from "./MissionNotice";
 
 export interface MissionDockProps {
   goal: GoalRecord | null;
@@ -59,10 +52,22 @@ const RESUMABLE_STATUSES = new Set<GoalRecord["status"]>([
 interface Draft {
   text: string;
   budget: string;
+  /** Titre de la mission au moment de la frappe : elle peut ensuite quitter la liste. */
+  title: string;
+  /** Message du dernier envoi raté, vide sinon. */
+  error: string;
 }
 
-const EMPTY_DRAFT: Draft = { text: "", budget: "0.50" };
+const EMPTY_DRAFT: Draft = { text: "", budget: "0.50", title: "", error: "" };
 const NEW_MISSION_KEY = "new";
+const goalKey = (id: string) => `goal:${id}`;
+
+function sendError(err: unknown, hasText: boolean): string {
+  const base = hasText ? "Envoi impossible, ton texte est conservé." : "Envoi impossible.";
+  // Sur un 401 ou un 403, describeApiError ne reprend pas le texte de base.
+  const detail = describeApiError(err, base);
+  return detail.startsWith(base) ? detail : `${base} ${detail}`;
+}
 
 function parseBudget(value: string): number | null {
   const amount = Number.parseFloat(value);
@@ -80,12 +85,19 @@ function missionReason(goal: GoalRecord, mode: ComposerMode): string | null {
 export function MissionDock(props: MissionDockProps) {
   const { goal, goals, readOnly, busy } = props;
   const reasonId = useId();
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const vaultRef = useRef<HTMLButtonElement>(null);
+  const fieldLostFocusRef = useRef(false);
 
   const [creating, setCreating] = useState(false);
+  const [shownGoalId, setShownGoalId] = useState(goal?.id);
+  if (shownGoalId !== goal?.id) {
+    // Une autre mission s'affiche : son champ, pas celui d'une nouvelle mission.
+    setShownGoalId(goal?.id);
+    setCreating(false);
+  }
   // Un brouillon par mission, en mémoire seulement : le texte peut être sensible.
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
-  const [errors, setErrors] = useState<Record<string, string>>({});
   const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
   // Copies lues par l'envoi : deux Entrée peuvent arriver avant le rendu suivant.
   const draftsRef = useRef(drafts);
@@ -97,7 +109,7 @@ export function MissionDock(props: MissionDockProps) {
   const creatingBeside = creating && canCreateBeside;
   const mode = creatingBeside ? "create" : goalMode;
 
-  const draftKey = mode === "create" || !goal ? NEW_MISSION_KEY : `goal:${goal.id}`;
+  const draftKey = mode === "create" || !goal ? NEW_MISSION_KEY : goalKey(goal.id);
   const draft = drafts[draftKey] ?? EMPTY_DRAFT;
   const budget = parseBudget(draft.budget);
   const isSending = sending.has(draftKey);
@@ -105,18 +117,36 @@ export function MissionDock(props: MissionDockProps) {
   const canSend = !busy && !isSending && isComplete;
   const reason = goal && !readOnly && !creatingBeside ? missionReason(goal, mode) : null;
 
+  // React appelle ce nettoyage juste avant de retirer le champ de la page.
+  const attachInput = useCallback((el: HTMLInputElement | null) => {
+    inputRef.current = el;
+    return () => {
+      fieldLostFocusRef.current = document.activeElement === el;
+      inputRef.current = null;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (mode === "secret" && fieldLostFocusRef.current) vaultRef.current?.focus();
+    fieldLostFocusRef.current = false;
+  }, [mode]);
+
+  function readDraft(key: string): Draft {
+    return draftsRef.current[key] ?? EMPTY_DRAFT;
+  }
+
   function writeDraft(key: string, next: Draft) {
     draftsRef.current = { ...draftsRef.current, [key]: next };
     setDrafts(draftsRef.current);
   }
 
   function editDraft(patch: Partial<Draft>) {
-    writeDraft(draftKey, { ...(draftsRef.current[draftKey] ?? EMPTY_DRAFT), ...patch });
-    setError(draftKey, "");
-  }
-
-  function setError(key: string, message: string) {
-    setErrors((prev) => ((prev[key] ?? "") === message ? prev : { ...prev, [key]: message }));
+    writeDraft(draftKey, {
+      ...readDraft(draftKey),
+      ...patch,
+      title: goal?.title ?? "",
+      error: "",
+    });
   }
 
   function markSending(key: string, active: boolean) {
@@ -127,18 +157,17 @@ export function MissionDock(props: MissionDockProps) {
     setSending(next);
   }
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
+  async function send() {
     // `mode` vient de la mission affichée maintenant, pas de celle du début de la frappe.
     if (mode === "secret" || mode === "hidden") return;
     if (busy || sendingRef.current.has(draftKey)) return;
-    const sent = draftsRef.current[draftKey] ?? EMPTY_DRAFT;
+    const sent: Draft = { ...readDraft(draftKey), title: goal?.title ?? "", error: "" };
     const text = sent.text.trim();
     const extraBudget = mode === "budget" ? parseBudget(sent.budget) : null;
     if (mode === "budget" ? extraBudget === null : !text) return;
 
     markSending(draftKey, true);
-    setError(draftKey, "");
+    writeDraft(draftKey, sent);
     try {
       if (mode === "create") {
         await props.onCreate(text);
@@ -146,12 +175,18 @@ export function MissionDock(props: MissionDockProps) {
       } else if (goal) {
         await props.onSteer(goal.id, text, extraBudget);
       }
-      if ((draftsRef.current[draftKey] ?? EMPTY_DRAFT) === sent) writeDraft(draftKey, EMPTY_DRAFT);
+      if (readDraft(draftKey) === sent) writeDraft(draftKey, EMPTY_DRAFT);
     } catch (err) {
-      setError(draftKey, describeApiError(err, "Envoi impossible, ton texte est conservé."));
+      writeDraft(draftKey, { ...readDraft(draftKey), error: sendError(err, text !== "") });
     } finally {
       markSending(draftKey, false);
     }
+  }
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    // Entrée dans un champ ne dépense rien : seul le bouton « Ajouter et reprendre » le fait.
+    if (mode !== "budget") void send();
   }
 
   function startCreating() {
@@ -159,7 +194,74 @@ export function MissionDock(props: MissionDockProps) {
     inputRef.current?.focus();
   }
 
-  if (!goal && mode === "hidden") return null;
+  const listed = goal ? [goal, ...goals] : goals;
+  const canRestore =
+    !readOnly &&
+    !sending.has(NEW_MISSION_KEY) &&
+    !listed.some((g) => getComposerMode(g, false) === "secret");
+
+  /** Le texte attend dans le champ « nouvelle mission » : Tom le relit et l'envoie lui-même. */
+  function restoreAsNewMission(key: string) {
+    if (!canRestore) return;
+    if (key !== NEW_MISSION_KEY) {
+      const pending = readDraft(NEW_MISSION_KEY);
+      const text = [pending.text.trim(), readDraft(key).text.trim()].filter(Boolean).join(" ");
+      writeDraft(NEW_MISSION_KEY, { ...pending, text, error: "" });
+      writeDraft(key, EMPTY_DRAFT);
+    }
+    if (canCreateBeside) setCreating(true);
+    inputRef.current?.focus();
+  }
+
+  function showMission(id: string) {
+    setCreating(false);
+    if (id !== goal?.id) props.onSelectGoal(id);
+  }
+
+  // Les textes non envoyés que le champ affiché ne montre pas : envoi raté, ou consigne
+  // d'une mission qui n'est plus active.
+  const notices = Object.entries(drafts).flatMap(([key, kept]) => {
+    if (key === draftKey && mode !== "hidden") return [];
+    if (sending.has(key)) return [];
+    const isNew = key === NEW_MISSION_KEY;
+    const target = listed.find((g) => goalKey(g.id) === key);
+    const isGone =
+      !readOnly && !isNew && (!target || getComposerMode(target, false) === "create");
+    const text = kept.text.trim();
+    if (!kept.error && !(isGone && text)) return [];
+
+    let action: { label: string; run(): void } | null = null;
+    if (isNew || isGone) {
+      if (canRestore && text) {
+        action = {
+          label: isNew ? "Reprendre ce texte" : "Reprendre dans une nouvelle mission",
+          run: () => restoreAsNewMission(key),
+        };
+      }
+    } else if (target && !readOnly) {
+      action = { label: "Voir cette mission", run: () => showMission(target.id) };
+    }
+    const origin = isNew ? "Nouvelle mission." : `Mission « ${kept.title} ».`;
+    return [
+      <MissionNotice
+        key={key}
+        message={
+          kept.error
+            ? `${origin} ${kept.error}`
+            : `Ta consigne pour « ${kept.title} » n'a pas été envoyée : la mission n'est plus active.`
+        }
+        text={text}
+        action={action}
+        dismissLabel={isGone && text ? "Effacer ce texte" : "Ignorer"}
+        onDismiss={() => {
+          writeDraft(key, isGone ? EMPTY_DRAFT : { ...readDraft(key), error: "" });
+          inputRef.current?.focus();
+        }}
+      />,
+    ];
+  });
+
+  if (!goal && mode === "hidden" && notices.length === 0) return null;
 
   return (
     <div className="mission-dock" data-testid="active-goal-hud">
@@ -168,10 +270,7 @@ export function MissionDock(props: MissionDockProps) {
           <MissionHeading
             goal={goal}
             goals={readOnly ? [] : goals}
-            onSelectGoal={(id) => {
-              setCreating(false);
-              props.onSelectGoal(id);
-            }}
+            onSelectGoal={props.onSelectGoal}
           />
           {!readOnly && (
             <div className="mission-dock__actions">
@@ -202,7 +301,7 @@ export function MissionDock(props: MissionDockProps) {
                 key={goal.id}
                 busy={busy}
                 canStop={ACTIVE_STATUSES.has(goal.status)}
-                canEmergencyStop={[goal, ...goals].some((g) => ACTIVE_STATUSES.has(g.status))}
+                canEmergencyStop={listed.some((g) => ACTIVE_STATUSES.has(g.status))}
                 showNewMission={goalMode !== "create" && !creatingBeside}
                 newMissionDisabled={!canCreateBeside}
                 onNewMission={startCreating}
@@ -215,24 +314,28 @@ export function MissionDock(props: MissionDockProps) {
         </div>
       )}
 
-      {reason && (
-        <p
-          id={reasonId}
-          className={`mission-dock__reason${mode === "secret" || mode === "answer" ? " is-ask" : ""}`}
-          role="status"
-        >
-          {reason}
+      {/* Toujours en place, même vide : un lecteur d'écran n'annonce que ce qui y change. */}
+      <p
+        id={reasonId}
+        className={`mission-dock__reason${mode === "secret" || mode === "answer" ? " is-ask" : ""}`}
+        role="status"
+      >
+        {reason}
+      </p>
+
+      {draft.error && mode !== "hidden" && (
+        <p className="mission-dock__error" role="alert">
+          {draft.error}
         </p>
       )}
 
-      {errors[draftKey] && mode !== "hidden" && (
-        <p className="mission-dock__error" role="alert">
-          {errors[draftKey]}
-        </p>
-      )}
+      <div className="mission-dock__notices" aria-live="polite">
+        {notices}
+      </div>
 
       {mode === "secret" && (
         <button
+          ref={vaultRef}
           type="button"
           className="btn btn--primary mission-dock__vault"
           onClick={props.onOpenVault}
@@ -250,7 +353,7 @@ export function MissionDock(props: MissionDockProps) {
             </button>
           )}
           <input
-            ref={inputRef}
+            ref={attachInput}
             type="text"
             className="mission-dock__input"
             aria-label="Message à Jarvis"
@@ -276,9 +379,27 @@ export function MissionDock(props: MissionDockProps) {
               />
             </label>
           )}
-          <button type="submit" className="btn btn--primary mission-dock__send" disabled={!canSend}>
-            {mode === "budget" ? "Ajouter et reprendre" : "Envoyer"}
-          </button>
+          {/* Deux `key` : un clic commencé sur « Envoyer » ne doit pas ajouter de budget. */}
+          {mode === "budget" ? (
+            <button
+              key="budget"
+              type="button"
+              className="btn btn--primary mission-dock__send"
+              disabled={!canSend}
+              onClick={() => void send()}
+            >
+              Ajouter et reprendre
+            </button>
+          ) : (
+            <button
+              key="send"
+              type="submit"
+              className="btn btn--primary mission-dock__send"
+              disabled={!canSend}
+            >
+              Envoyer
+            </button>
+          )}
         </form>
       )}
     </div>
@@ -328,142 +449,6 @@ function MissionHeading({
       >
         {progress} %
       </span>
-    </div>
-  );
-}
-
-function MissionMenu({
-  busy,
-  canStop,
-  canEmergencyStop,
-  showNewMission,
-  newMissionDisabled,
-  onNewMission,
-  onRefresh,
-  onCancel,
-  onEmergencyStop,
-}: {
-  busy: boolean;
-  canStop: boolean;
-  canEmergencyStop: boolean;
-  showNewMission: boolean;
-  newMissionDisabled: boolean;
-  onNewMission(): void;
-  onRefresh(): void;
-  onCancel(): void;
-  onEmergencyStop(): void;
-}) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  const menuItems = () =>
-    Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
-
-  useEffect(() => {
-    if (!open) return;
-    menuItems()[0]?.focus();
-    const onDown = (e: MouseEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
-  }, [open]);
-
-  function handleKeyDown(e: KeyboardEvent) {
-    if (!open) return;
-    if (e.key === "Escape") {
-      // Échap ferme le menu seul, pas aussi le panneau ouvert derrière.
-      e.stopPropagation();
-      close();
-      return;
-    }
-    const items = menuItems();
-    const index = items.indexOf(document.activeElement as HTMLButtonElement);
-    const targets: Record<string, number> = {
-      ArrowDown: (index + 1) % items.length,
-      ArrowUp: (index <= 0 ? items.length : index) - 1,
-      Home: 0,
-      End: items.length - 1,
-    };
-    if (!(e.key in targets)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    items[targets[e.key]]?.focus();
-  }
-
-  function handleBlur(e: FocusEvent) {
-    if (e.relatedTarget && !rootRef.current?.contains(e.relatedTarget)) setOpen(false);
-  }
-
-  function close() {
-    setOpen(false);
-    triggerRef.current?.focus();
-  }
-
-  function choose(action: () => void) {
-    close();
-    action();
-  }
-
-  return (
-    <div
-      className="mission-dock__more"
-      ref={rootRef}
-      onKeyDown={handleKeyDown}
-      onBlur={handleBlur}
-    >
-      <button
-        ref={triggerRef}
-        type="button"
-        className="icon-btn"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label="Plus d'actions"
-        onClick={() => setOpen((v) => !v)}
-      >
-        <Icon name="sliders" size={16} />
-      </button>
-      {open && (
-        <div className="mission-dock__menu" role="menu" aria-label="Plus d'actions" ref={menuRef}>
-          {showNewMission && (
-            <button
-              type="button"
-              role="menuitem"
-              disabled={newMissionDisabled}
-              onClick={() => choose(onNewMission)}
-            >
-              <Icon name="plus" size={14} />
-              Nouvelle mission
-            </button>
-          )}
-          <button type="button" role="menuitem" onClick={() => choose(onRefresh)}>
-            <Icon name="refresh" size={14} />
-            Actualiser
-          </button>
-          {canStop && (
-            <button
-              type="button"
-              role="menuitem"
-              className="is-danger"
-              disabled={busy}
-              onClick={() => choose(onCancel)}
-            >
-              <Icon name="stop" size={14} />
-              Arrêter l'objectif
-            </button>
-          )}
-          {canEmergencyStop && (
-            <ConfirmButton
-              onConfirm={() => choose(onEmergencyStop)}
-              label="Arrêt d'urgence"
-              confirmLabel="Confirmer"
-              className="btn btn--danger"
-            />
-          )}
-        </div>
-      )}
     </div>
   );
 }
