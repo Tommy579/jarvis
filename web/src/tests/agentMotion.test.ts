@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PlacedNode } from "../lib/agentLayout";
-import { HOVER, createMotion, type Body, type Motion } from "../lib/agentMotion";
+import { FLOW, GLIDE, HOVER, RETURN, createMotion, type Body, type Motion } from "../lib/agentMotion";
 
 const FRAME = 1 / 60;
 
@@ -168,6 +168,174 @@ describe("inertie de la carte", () => {
     motion.release();
     expect(run(motion, 2)).toBe(false);
     expectHome(motion, loop);
+  });
+});
+
+describe("réglages", () => {
+  it("reprend les valeurs de la maquette", () => {
+    expect(FLOW).toEqual([
+      { share: 0.05, stiffness: 170, damping: 24, maxLagPx: 5 },
+      { share: 0.22, stiffness: 90, damping: 13, maxLagPx: 26 },
+      { share: 0.62, stiffness: 40, damping: 7.2, maxLagPx: 78 },
+    ]);
+    expect(HOVER).toEqual({
+      scale: 1.14, selectedScale: 1.1, stiffness: 260, damping: 17, pulsePerSec: 1.7, dimOpacity: 0.38,
+    });
+    expect(RETURN).toEqual({ stiffness: 130, damping: 21 });
+    expect(GLIDE).toEqual({ maxPxPerSec: 900, friction: 4, cameraShare: 0.3 });
+  });
+
+  const DT = 0.01;
+  const { share, stiffness, maxLagPx } = FLOW[2];
+  /** Retard avant adoucissement d'un agent de niveau 2, au zoom 1. */
+  const rawLag = (motion: Motion, id: string) =>
+    maxLagPx * Math.atanh(body(motion, id).lagX / maxLagPx);
+
+  it.each([
+    [0, 1.2],
+    [530, 0.975],
+    [1060, 0.75],
+    [3000, 0.75],
+  ])("à %s de Jarvis, la raideur est multipliée par %s", (distance, factor) => {
+    const motion = start({ nodes: [node("a", 2, 0, distance)] });
+    motion.pushCamera(10, 0, 1, "gesture");
+    motion.step(DT);
+    const pushed = 10 * share;
+    const measured = (pushed - rawLag(motion, "a")) / (pushed * DT * DT);
+    expect(measured / stiffness).toBeCloseTo(factor, 5);
+  });
+
+  it("un agent lointain revient plus lentement qu'un proche de même niveau", () => {
+    const motion = start({ nodes: [node("near", 2, 100, 0), node("far", 2, 1060, 0)] });
+    motion.pushCamera(60, 0, 1, "gesture");
+    run(motion, 0.15);
+    expect(body(motion, "far").lagX).toBeGreaterThan(body(motion, "near").lagX * 1.1);
+  });
+
+  it("un enfant vise la moitié du retard moyen de ses parents", () => {
+    const motion = start({
+      nodes: [
+        node("p0", 0, 0, 0),
+        node("p1", 1, 400, 0),
+        node("child", 2, 0, 1060, ["p0", "p1"]),
+        node("orphan", 2, 0, 1060),
+      ],
+    });
+    motion.pushCamera(20, 0, 1, "gesture");
+    motion.step(DT);
+    const pull = (rawLag(motion, "child") - rawLag(motion, "orphan")) / (stiffness * 0.75 * DT * DT);
+    const parentsMean = (body(motion, "p0").lagX + body(motion, "p1").lagX) / 2;
+    expect(pull / parentsMean).toBeCloseTo(0.5, 5);
+  });
+});
+
+describe("zoom pendant l'inertie", () => {
+  const screenLags = (motion: Motion, zoom: number) =>
+    NODES.map(({ id }) => body(motion, id).lagX * zoom);
+
+  function expectSameOnScreen(a: Motion, zoomA: number, b: Motion, zoomB: number) {
+    const lagsB = screenLags(b, zoomB);
+    screenLags(a, zoomA).forEach((lag, i) => expect(lag).toBeCloseTo(lagsB[i], 8));
+  }
+
+  it.each([
+    [0.3, 1],
+    [0.3, 2.2],
+    [2.2, 0.3],
+  ])("passer de %s à %s ne change pas le retard à l'écran", (from, to) => {
+    const zoomed = start();
+    const plain = start();
+    for (const motion of [zoomed, plain]) panMotion(motion, 60, { zoom: from, frames: 22 });
+
+    zoomed.pushCamera(0, 0, to, "gesture");
+    expectSameOnScreen(zoomed, to, plain, from);
+    for (const { id, x } of NODES) expect(body(zoomed, id).x).toBe(x + body(zoomed, id).lagX);
+
+    for (let i = 0; i < 120; i++) {
+      expect(zoomed.step(FRAME)).toBe(plain.step(FRAME));
+      expectSameOnScreen(zoomed, to, plain, from);
+    }
+    expectHome(zoomed);
+  });
+
+  it.each([
+    [0.3, 2.2],
+    [2.2, 0.3],
+  ])("un zoom de %s à %s reçu avec un déplacement garde le même retard", (from, to) => {
+    const zoomed = start();
+    const plain = start();
+    for (const motion of [zoomed, plain]) panMotion(motion, 60, { zoom: from });
+    zoomed.pushCamera(60 / to, 0, to, "gesture");
+    plain.pushCamera(60 / from, 0, from, "gesture");
+    for (let i = 0; i < 30; i++) {
+      zoomed.step(FRAME);
+      plain.step(FRAME);
+      expectSameOnScreen(zoomed, to, plain, from);
+    }
+  });
+
+  it.each([0.3, 2.2])("le premier zoom reçu, %s, donne le même effet à l'écran", (zoom) => {
+    const expected = pan(14);
+    pan(14, { zoom }).forEach((lag, i) => expect(lag).toBeCloseTo(expected[i], 8));
+  });
+
+  it.each([0, -1, NaN, Infinity])("ignore un zoom invalide (%s)", (invalid) => {
+    const motion = start();
+    const plain = start();
+    for (const m of [motion, plain]) panMotion(m, 14);
+    motion.pushCamera(0, 0, invalid, "gesture");
+    motion.step(FRAME);
+    plain.step(FRAME);
+    expectSameOnScreen(motion, 1, plain, 1);
+    expect(run(motion, 2)).toBe(false);
+    expectHome(motion);
+  });
+});
+
+describe("fin du retard", () => {
+  it.each<[string, number, (motion: Motion, count: number) => void]>([
+    ["des données identiques", 20, (motion) => motion.sync(NODES)],
+    ["des données identiques", 60, (motion) => motion.sync(NODES)],
+    ["le survol", 20, (motion, count) => motion.setHover(count % 2 ? null : "s1")],
+    ["la sélection", 20, (motion, count) => motion.setSelected(count % 2 ? null : "s1")],
+    ["un agent tenu", 1, (motion, count) => motion.hold("s1", 700 + count, 0)],
+  ])("%s toutes les %s images ne retarde pas le retour", (_, every, act) => {
+    const motion = start();
+    panMotion(motion, 42);
+    let before = 0;
+    for (let i = 0; i < 120; i++) {
+      if (i % every === 0) act(motion, i / every);
+      const lag = Math.max(...NODES.map(({ id }) => Math.abs(body(motion, id).lagX)));
+      if (lag > 0) before = lag;
+      motion.step(FRAME);
+    }
+    for (const { id } of NODES) expect(body(motion, id)).toMatchObject({ lagX: 0, lagY: 0 });
+    // Et sans saut au moment du calage.
+    expect(before).toBeLessThan(0.1);
+  });
+
+  it("des données identiques laissent step() s'arrêter en 2 s", () => {
+    const motion = start();
+    panMotion(motion, 42);
+    let moving = true;
+    for (let i = 0; i < 120; i++) {
+      if (i % 20 === 0) motion.sync(NODES);
+      moving = motion.step(FRAME);
+    }
+    expect(moving).toBe(false);
+    expectHome(motion);
+  });
+
+  it("un survol pendant le retour garde son propre ressort", () => {
+    const motion = start();
+    panMotion(motion, 42);
+    run(motion, 1.8);
+    motion.setHover("s1");
+    expect(run(motion, 0.2)).toBe(true);
+    expect(body(motion, "s1").scale).toBeGreaterThan(1);
+    expect(body(motion, "s1").lagX).toBe(0);
+    expect(run(motion, 2)).toBe(false);
+    expect(body(motion, "s1").scale).toBe(HOVER.scale);
   });
 });
 

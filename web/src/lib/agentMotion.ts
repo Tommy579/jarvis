@@ -36,8 +36,9 @@ const MAX_STEP_SEC = 0.012;
 /** Seuil de repos, en px et en px/s à l'écran. */
 const REST_PX = 0.05;
 /**
- * Sans nouvelle action, tout est calé après ce délai : le retour prend 2 s au
- * plus. Le ressort du niveau 2 seul met plus longtemps à passer sous REST_PX.
+ * Le retard est effacé ce délai après la dernière poussée de caméra, quoi qu'il
+ * arrive entre-temps, et tout est calé ce délai après la dernière action : le
+ * retour prend 2 s au plus. Le ressort du niveau 2 seul serait plus lent.
  */
 const SETTLE_SEC = 1.9;
 /** Le reste du retard s'efface sur cette durée avant le calage, pour éviter un saut. */
@@ -60,7 +61,7 @@ export interface Body {
 export interface Motion {
   bodies: ReadonlyMap<string, Body>;
   sync(nodes: PlacedNode[]): void;
-  /** Déplacement de la caméra en unités monde. */
+  /** Déplacement de la caméra en unités monde. Nul, il ne fait que transmettre le zoom. */
   pushCamera(dx: number, dy: number, zoom: number, source: "gesture" | "auto"): void;
   hold(id: string, x: number, y: number): void;
   release(): void;
@@ -121,7 +122,9 @@ export function createMotion({ reduced }: { reduced: boolean }): Motion {
   let selected: MovingBody | null = null;
   let zoom = 1;
   let resting = true;
+  /** Temps écoulé depuis la dernière action, puis depuis la dernière poussée de caméra. */
   let idleSec = 0;
+  let lagIdleSec = 0;
   /** Position visée par le dernier agent passé à `aim`. */
   let aimX = 0;
   let aimY = 0;
@@ -206,17 +209,30 @@ export function createMotion({ reduced }: { reduced: boolean }): Motion {
     body.lagY = body.rawY * soften;
   }
 
-  function fadeLag(dt: number) {
-    const left = SETTLE_SEC - idleSec;
-    if (left >= FADE_SEC) return;
-    const keep = left / (left + dt);
+  function scaleLag(factor: number) {
     for (let i = 0; i < list.length; i++) {
       const body = list[i];
-      body.rawX *= keep;
-      body.rawY *= keep;
-      body.rawVx *= keep;
-      body.rawVy *= keep;
+      body.rawX *= factor;
+      body.rawY *= factor;
+      body.rawVx *= factor;
+      body.rawVy *= factor;
+      body.lagX *= factor;
+      body.lagY *= factor;
+      place(body);
     }
+  }
+
+  /** Le retard est en unités monde : le convertir garde le même retard à l'écran. */
+  function setZoom(next: number) {
+    if (next === zoom || !(next > 0 && Number.isFinite(next))) return;
+    scaleLag(zoom / next);
+    zoom = next;
+  }
+
+  function fadeLag(dt: number) {
+    const left = SETTLE_SEC - lagIdleSec;
+    if (left <= 0) list.forEach(clearLag);
+    else if (left < FADE_SEC) scaleLag(left / (left + dt));
   }
 
   function integrate(dt: number) {
@@ -295,7 +311,7 @@ export function createMotion({ reduced }: { reduced: boolean }): Motion {
     },
 
     pushCamera(dx, dy, nextZoom, source) {
-      zoom = nextZoom;
+      setZoom(nextZoom);
       if (reduced || (dx === 0 && dy === 0)) return;
       const strength = source === "auto" ? GLIDE.cameraShare : 1;
       for (const body of list) {
@@ -311,6 +327,7 @@ export function createMotion({ reduced }: { reduced: boolean }): Motion {
           body.rawY *= limit / raw;
         }
       }
+      lagIdleSec = 0;
       wake();
     },
 
@@ -349,6 +366,7 @@ export function createMotion({ reduced }: { reduced: boolean }): Motion {
     step(dtSec) {
       if (resting) return false;
       idleSec += dtSec;
+      lagIdleSec += dtSec;
       if (idleSec < SETTLE_SEC) {
         fadeLag(dtSec);
         for (let left = dtSec; left > 0; left -= MAX_STEP_SEC) {
