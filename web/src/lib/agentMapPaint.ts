@@ -18,7 +18,7 @@ export const SHIMMER = { tripsPerSec: 0.38, length: 0.25, width: 2.2, slices: 14
 export const PULSE = { trail: 7, spacing: 0.018, dotRadius: 3.2 };
 export const BURST = { durationSec: 0.9, growth: 0.55, width: 1.25, alpha: 0.7 };
 export const HALO = { reach: 2.1, alpha: 0.5 };
-const GRID = { step: 46, dot: 1.6 };
+const GRID = { step: 28, dot: 2 };
 
 // ---------------------------------------------------------------------------
 // Couleurs
@@ -62,7 +62,7 @@ export function readPalette(probe: Element | null, light: boolean): Palette {
     light,
     accent,
     grid,
-    gridAlpha: light ? 0.2 : 0.12,
+    gridAlpha: light ? 0.18 : 0.16,
     spark: (hue) => memo(`s${hue}`, () => (light ? vivid(hue, 1) : "oklch(1 0 0)")),
     idle: (hue) => memo(`i${hue}`, () => `oklch(${light ? 0.6 : 0.62} 0.04 ${hue})`),
     vivid: (hue) => memo(`v${hue}`, () => vivid(hue, 0.8)),
@@ -175,8 +175,9 @@ function segment(ctx: CanvasRenderingContext2D, a: number, b: number) {
 
 function paintGrid(ctx: CanvasRenderingContext2D, scene: PaintScene, palette: Palette) {
   const { zoom, width, height } = scene;
-  const step = GRID.step * zoom * (zoom < 0.6 ? 2 : 1);
-  if (step < 8) return;
+  let step = GRID.step * zoom;
+  if (step <= 0) return;
+  while (step < 14) step *= 2;
   const startX = ((scene.originX % step) + step) % step;
   const startY = ((scene.originY % step) + step) % step;
   const half = GRID.dot / 2;

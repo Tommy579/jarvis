@@ -42,7 +42,7 @@
     height: 100%;
     pointer-events: none;
     color: var(--accent);
-    border: 0 solid var(--text-3);
+    border: 0 solid var(--text);
   }
   .amap__agents {
     position: absolute;
