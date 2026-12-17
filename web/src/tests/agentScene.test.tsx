@@ -284,6 +284,12 @@ describe("agentScene & GraphCanvas unifiés", () => {
     const hbOrchId = `${hbGoal.id}::${ORCHESTRATOR_NODE_ID}`;
     expect(scene.nodesById[hbOrchId]).toBeDefined();
     expect(scene.nodesById[hbOrchId].label).toBe("Orchestrateur Heartbeat");
+    expect(scene.nodesById[hbOrchId].parentIds).toEqual([HEARTBEAT_ORCHESTRATOR_NODE_ID]);
+    expect(scene.edges.filter((e) => e.toId === hbOrchId).map((e) => e.fromId)).toEqual([
+      HEARTBEAT_ORCHESTRATOR_NODE_ID,
+    ]);
+    expect(scene.nodesById[HEARTBEAT_ORCHESTRATOR_NODE_ID]).toBeDefined();
+    expect(scene.nodesById["subrole:heartbeat_ops"]).toBeDefined();
     expect(scene.nodesById[ORCHESTRATOR_NODE_ID]).toBeDefined();
     expect(scene.nodesById[ORCHESTRATOR_NODE_ID].label).toBe("Orchestrateur");
     expect(scene.nodesById["subrole:coder"]).toBeDefined();

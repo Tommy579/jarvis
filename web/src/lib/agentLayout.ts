@@ -355,8 +355,11 @@ const STEP_Y = 180;
 const MIN_GAP_Y = 160;
 const NAME_MARGIN = 24;
 const MISSION_X = 430;
-const CEO_MISSION_X = 620;
+/** Les missions parties de Projets business ou de Heartbeat commencent à leur droite. */
+const SECTOR_MISSION_X = 680;
 const MISSION_GAP = 60;
+/** Largeur des tranches qui décrivent le contour d'une branche. */
+const SLICE = 20;
 const CHILDREN_PER_ROW = 4;
 const CHILD_ROW_STEP = 205;
 const CHILDREN_SHIFT_X = 94;
@@ -633,6 +636,80 @@ function layoutChildren(
     .map((item) => ({ id: item.id, at: { x: item.across, y: -item.along } }));
 }
 
+const BUSINESS_ZONE = 0;
+const GENERAL_ZONE = 1;
+const HEARTBEAT_ZONE = 2;
+
+function zoneOf(chief: SceneNode): number {
+  if (chief.parentIds.includes(CEO_ORCHESTRATOR_NODE_ID)) return BUSINESS_ZONE;
+  if (chief.parentIds.includes(HEARTBEAT_ORCHESTRATOR_NODE_ID)) return HEARTBEAT_ZONE;
+  return GENERAL_ZONE;
+}
+
+/**
+ * Empile les branches de haut en bas, au plus près : chacune descend jusqu'à toucher le
+ * contour de celles du dessus, au lieu de réserver un rectangle entier.
+ */
+function stackBranches(
+  branches: Array<{ x: number; items: LayerItem[] }>,
+  placer: Placer
+): { chiefs: number[]; top: number; bottom: number } {
+  const chiefs: number[] = [];
+  const floor = new Map<number, number>();
+  let top = Infinity;
+  let bottom = -Infinity;
+  for (const { x, items } of branches) {
+    const outline = outlineOf(x, items, placer);
+    let chiefY = chiefs.length === 0 ? 0 : -Infinity;
+    for (const [slice, span] of outline) {
+      const above = floor.get(slice);
+      if (above !== undefined) chiefY = Math.max(chiefY, above + MISSION_GAP - span.top);
+    }
+    chiefs.push(chiefY);
+    for (const [slice, span] of outline) {
+      floor.set(slice, Math.max(floor.get(slice) ?? -Infinity, chiefY + span.bottom));
+      top = Math.min(top, chiefY + span.top);
+      bottom = Math.max(bottom, chiefY + span.bottom);
+    }
+  }
+  return { chiefs, top, bottom };
+}
+
+/** Hauteurs occupées par une branche (agents, noms, liens), par tranche verticale. */
+function outlineOf(
+  x: number,
+  items: LayerItem[],
+  placer: Placer
+): Map<number, { top: number; bottom: number }> {
+  const outline = new Map<number, { top: number; bottom: number }>();
+  const cover = (left: number, right: number, spanAt: (x: number) => [number, number]) => {
+    for (let slice = Math.floor(left / SLICE); slice <= Math.ceil(right / SLICE); slice += 1) {
+      const [top, bottom] = spanAt(Math.max(left, Math.min(right, slice * SLICE)));
+      const known = outline.get(slice);
+      outline.set(slice, {
+        top: Math.min(known?.top ?? Infinity, top),
+        bottom: Math.max(known?.bottom ?? -Infinity, bottom),
+      });
+    }
+  };
+  for (const item of items) {
+    const node = placer.node(item.id, { x: x + item.along, y: item.across });
+    const box = placer.box(node);
+    const half = item.radius + NAME_MARGIN;
+    cover(node.x - half, node.x + half, () => [node.y - item.radius, node.y + item.radius]);
+    cover(box.left, box.right, () => [box.top, box.bottom]);
+  }
+  for (const [from, to] of linksBetween(items, placer)) {
+    const [a, b] = [items[from], items[to]].sort((p, q) => p.along - q.along);
+    const slope = (b.across - a.across) / Math.max(1, b.along - a.along);
+    cover(x + a.along, x + b.along, (at) => {
+      const y = a.across + (at - x - a.along) * slope;
+      return [y, y];
+    });
+  }
+  return outline;
+}
+
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
@@ -665,44 +742,27 @@ export function layoutAgents(
     placer.add([placer.node(MAIN_AGENT_NODE_ID, { x: 0, y: 0 })]);
   }
 
-  // Missions : business en haut, générales centrées sur Jarvis, Heartbeat en bas.
-  const missions = chiefs
-    .map((chief) => ({ chief, key: chief.goalId ?? chief.id }))
-    .sort((a, b) => byText(a.key, b.key))
-    .map(({ chief, key }) => {
-      const items = layoutMission(chief.id, membersOf(key), placer);
-      const reach = RADIUS[2] + (LABEL_GAP + LABEL_HEIGHT) / LABEL_ZOOM + MISSION_GAP / 2;
-      return {
-        zone: chief.parentIds.includes(CEO_ORCHESTRATOR_NODE_ID)
-          ? ("business" as const)
-          : display[chief.id]?.family === "heartbeat"
-            ? ("heartbeat" as const)
-            : ("general" as const),
-        items,
-        top: Math.min(...items.map((item) => item.across)) - reach,
-        bottom: Math.max(...items.map((item) => item.across)) + reach,
-      };
-    });
-  const inZone = (zone: string) => missions.filter((mission) => mission.zone === zone);
-  const heightOf = (stack: typeof missions) =>
-    stack.reduce((sum, mission) => sum + mission.bottom - mission.top, 0);
-  const placeStack = (stack: typeof missions, x: number, from: number) => {
-    let y = from;
-    for (const { items, top, bottom } of stack) {
-      const chiefY = y - top;
-      placer.add(
-        items.map((item) => placer.node(item.id, { x: x + item.along, y: chiefY + item.across }))
-      );
-      y += bottom - top;
-    }
-  };
-  const general = inZone("general");
-  // Une mission seule garde son chef à la hauteur de Jarvis.
-  const generalTop = general.length === 1 ? general[0].top : -heightOf(general) / 2;
-  placeStack(general, MISSION_X, generalTop);
-  const business = inZone("business");
-  placeStack(business, CEO_MISSION_X, generalTop - heightOf(business));
-  placeStack(inZone("heartbeat"), MISSION_X, generalTop + heightOf(general));
+  // Missions : business en haut, générales au milieu, Heartbeat en bas.
+  const branches = chiefs
+    .map((chief) => ({ chief, key: chief.goalId ?? chief.id, zone: zoneOf(chief) }))
+    .sort((a, b) => a.zone - b.zone || byText(a.key, b.key))
+    .map(({ chief, key, zone }) => ({
+      zone,
+      idle: chief.goalId === undefined,
+      x: zone === GENERAL_ZONE ? MISSION_X : SECTOR_MISSION_X,
+      items: layoutMission(chief.id, membersOf(key), placer),
+    }));
+  const stack = stackBranches(branches, placer);
+  // Une mission seule reste près de son responsable, la branche générale face à Jarvis.
+  const middle = branches.findIndex((branch) => branch.zone === GENERAL_ZONE);
+  const alone = branches.filter((branch) => !branch.idle).length <= 1;
+  const center = alone && middle >= 0 ? stack.chiefs[middle] : (stack.top + stack.bottom) / 2;
+  branches.forEach(({ x, items }, i) => {
+    const chiefY = stack.chiefs[i] - center;
+    placer.add(
+      items.map((item) => placer.node(item.id, { x: x + item.along, y: chiefY + item.across }))
+    );
+  });
 
   // Secteurs fixes, repoussés seulement si une mission occupe leur place.
   const done = new Set(placer.placed.map((node) => node.id));

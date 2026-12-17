@@ -644,7 +644,6 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
   const hasActiveGeneralGoal = displayGoals.some(
     (g) => !isHeartbeatGoalRecord(g) && !isCeoGoalRecordHere(g)
   );
-  const hasActiveHeartbeatGoal = displayGoals.some((g) => isHeartbeatGoalRecord(g));
   const ceoGoalsCount = displayGoals.filter(isCeoGoalRecordHere).length;
 
   for (const currentGoal of displayGoals) {
@@ -658,6 +657,11 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
     const orchStatus = topo.orchestrator.visualStatus;
     const orchAvail = statusToAvailability(orchStatus, emergencyStop);
     const orchStatusMeta = SUBTASK_STATUS_META[orchStatus];
+    const orchParentId = isCeoGoal
+      ? CEO_ORCHESTRATOR_NODE_ID
+      : isHeartbeatGoal
+        ? HEARTBEAT_ORCHESTRATOR_NODE_ID
+        : MAIN_AGENT_NODE_ID;
     const orchTone: EcosystemTone = isHeartbeatGoal
       ? "rose"
       : isCeoGoal
@@ -686,7 +690,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
         tone: orchTone,
         progress: currentGoal.progress_pct,
         goalId: currentGoal.id,
-        parentIds: [isCeoGoal ? CEO_ORCHESTRATOR_NODE_ID : MAIN_AGENT_NODE_ID],
+        parentIds: [orchParentId],
         detail: {
           roleLabel: isHeartbeatGoal
             ? "Orchestrateur SaaS Heartbeat"
@@ -714,8 +718,8 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
         },
       });
       edges.push({
-        id: `${isCeoGoal ? CEO_ORCHESTRATOR_NODE_ID : MAIN_AGENT_NODE_ID}->${orchId}`,
-        fromId: isCeoGoal ? CEO_ORCHESTRATOR_NODE_ID : MAIN_AGENT_NODE_ID,
+        id: `${orchParentId}->${orchId}`,
+        fromId: orchParentId,
         toId: orchId,
         availability: orchAvail,
         state: statusToEdgeState(orchAvail, orchStatus),
@@ -991,107 +995,105 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
     }
   }
 
-  if (!hasActiveHeartbeatGoal) {
-    // Orchestrateur dédié SaaS Heartbeat (toujours visible sur la carte Agents, même en mode Goal)
-    const hbStatus = input.heartbeatStatus ?? null;
-    const hbProdOk = Boolean(hbStatus?.environments.prod.configured);
-    const hbLocalOk = Boolean(hbStatus?.environments.local.configured);
-    const hbConfigured = hbProdOk || hbLocalOk;
-    const hbRunningTool = hasPendingToolMatching(input.pendingTools, ["heartbeat"]);
-    const hbLiveWorker = liveWorkers.find((w) => w.role_profile === "heartbeat_ops");
-    const hbIsLive =
-      hbRunningTool ||
-      Boolean(hbLiveWorker && (hbLiveWorker.status === "running" || hbLiveWorker.status === "retrying"));
-    const hbAvail: EcosystemAvailability =
-      emergencyStop || !orchRole
-        ? "inactive"
-        : hbIsLive
-          ? "active"
-          : "potential";
-    const hbMeta = availabilityMeta(hbAvail);
-    const hbEnvSummary = [
-      hbProdOk ? "prod" : null,
-      hbLocalOk ? "local" : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+  // Orchestrateur dédié SaaS Heartbeat (toujours visible sur la carte Agents, même en mode Goal)
+  const hbStatus = input.heartbeatStatus ?? null;
+  const hbProdOk = Boolean(hbStatus?.environments.prod.configured);
+  const hbLocalOk = Boolean(hbStatus?.environments.local.configured);
+  const hbConfigured = hbProdOk || hbLocalOk;
+  const hbRunningTool = hasPendingToolMatching(input.pendingTools, ["heartbeat"]);
+  const hbLiveWorker = liveWorkers.find((w) => w.role_profile === "heartbeat_ops");
+  const hbIsLive =
+    hbRunningTool ||
+    Boolean(hbLiveWorker && (hbLiveWorker.status === "running" || hbLiveWorker.status === "retrying"));
+  const hbAvail: EcosystemAvailability =
+    emergencyStop || !orchRole
+      ? "inactive"
+      : hbIsLive
+        ? "active"
+        : "potential";
+  const hbMeta = availabilityMeta(hbAvail);
+  const hbEnvSummary = [
+    hbProdOk ? "prod" : null,
+    hbLocalOk ? "local" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
-    nodes.push({
-      id: HEARTBEAT_ORCHESTRATOR_NODE_ID,
-      kind: "orchestrator",
-      size: "orchestrator",
-      label: "Orchestrateur Heartbeat",
-      subtitle: hbConfigured ? `SaaS · ${hbEnvSummary}` : "SaaS Heartbeat · À configurer",
-      icon: "workflow",
-      availability: hbAvail,
-      status: hbIsLive ? "running" : "pending",
-      tone: "rose",
-      goalId: HEARTBEAT_ORCHESTRATOR_NODE_ID,
-      parentIds: [MAIN_AGENT_NODE_ID],
-      detail: {
-        roleLabel: "Orchestrateur SaaS Heartbeat",
-        statusLabel: hbMeta.label,
-        statusBadgeClass: hbMeta.badgeClass,
-        model: orchRole?.model ?? "gemini-4-argon",
-        thinkingMode: orchRole?.thinking_mode ?? "auto",
-        reason: hbConfigured
-          ? "Pilote Ops, Business/Stripe, Engineering et Support de Heartbeat. Clique pour lancer une mission."
-          : "Prêt à orchestrer Heartbeat. Configure HEARTBEAT_PROD_* ou HEARTBEAT_LOCAL_* dans .env pour activer les sondes Supabase.",
-        stats: [
-          { label: "Env. par défaut", value: hbStatus?.default_env ?? "prod" },
-          { label: "Prod", value: hbProdOk ? "Configuré" : "Non configuré" },
-          { label: "Local", value: hbLocalOk ? "Configuré" : "Non configuré" },
-          { label: "Watchdog 5m", value: hbStatus?.watch_enabled ? "Actif" : "Opt-in (off)" },
-        ],
-      },
-    });
-    edges.push({
-      id: `${MAIN_AGENT_NODE_ID}->${HEARTBEAT_ORCHESTRATOR_NODE_ID}`,
-      fromId: MAIN_AGENT_NODE_ID,
-      toId: HEARTBEAT_ORCHESTRATOR_NODE_ID,
-      availability: hbAvail,
-      state: statusToEdgeState(hbAvail),
-      tone: "rose",
-    });
+  nodes.push({
+    id: HEARTBEAT_ORCHESTRATOR_NODE_ID,
+    kind: "orchestrator",
+    size: "orchestrator",
+    label: "Orchestrateur Heartbeat",
+    subtitle: hbConfigured ? `SaaS · ${hbEnvSummary}` : "SaaS Heartbeat · À configurer",
+    icon: "workflow",
+    availability: hbAvail,
+    status: hbIsLive ? "running" : "pending",
+    tone: "rose",
+    goalId: HEARTBEAT_ORCHESTRATOR_NODE_ID,
+    parentIds: [MAIN_AGENT_NODE_ID],
+    detail: {
+      roleLabel: "Orchestrateur SaaS Heartbeat",
+      statusLabel: hbMeta.label,
+      statusBadgeClass: hbMeta.badgeClass,
+      model: orchRole?.model ?? "gemini-4-argon",
+      thinkingMode: orchRole?.thinking_mode ?? "auto",
+      reason: hbConfigured
+        ? "Pilote Ops, Business/Stripe, Engineering et Support de Heartbeat. Clique pour lancer une mission."
+        : "Prêt à orchestrer Heartbeat. Configure HEARTBEAT_PROD_* ou HEARTBEAT_LOCAL_* dans .env pour activer les sondes Supabase.",
+      stats: [
+        { label: "Env. par défaut", value: hbStatus?.default_env ?? "prod" },
+        { label: "Prod", value: hbProdOk ? "Configuré" : "Non configuré" },
+        { label: "Local", value: hbLocalOk ? "Configuré" : "Non configuré" },
+        { label: "Watchdog 5m", value: hbStatus?.watch_enabled ? "Actif" : "Opt-in (off)" },
+      ],
+    },
+  });
+  edges.push({
+    id: `${MAIN_AGENT_NODE_ID}->${HEARTBEAT_ORCHESTRATOR_NODE_ID}`,
+    fromId: MAIN_AGENT_NODE_ID,
+    toId: HEARTBEAT_ORCHESTRATOR_NODE_ID,
+    availability: hbAvail,
+    state: statusToEdgeState(hbAvail),
+    tone: "rose",
+  });
 
-    const hbSubId = "subrole:heartbeat_ops";
-    const hbSubAvail: EcosystemAvailability =
-      hbAvail === "inactive" ? "inactive" : hbIsLive ? "active" : "potential";
-    const hbSubMeta = availabilityMeta(hbSubAvail);
-    nodes.push({
-      id: hbSubId,
-      kind: "worker",
-      size: "worker",
-      label: "Heartbeat Ops",
-      subtitle: "Santé, incidents & KPIs",
-      icon: "zap",
-      availability: hbSubAvail,
-      status: hbIsLive ? "running" : "pending",
-      tone: "rose",
-      waveIndex: 0,
-      goalId: HEARTBEAT_ORCHESTRATOR_NODE_ID,
-      roleProfile: "heartbeat_ops",
-      parentIds: [HEARTBEAT_ORCHESTRATOR_NODE_ID],
-      detail: {
-        roleLabel: "Sous-agent · Heartbeat Ops & Business",
-        statusLabel: hbSubMeta.label,
-        statusBadgeClass: hbSubMeta.badgeClass,
-        model: hbLiveWorker?.model || "",
-        thinkingMode: mainThinking,
-        reason:
-          "Diagnostic autonome (santé, incidents, outbox, KPIs Stripe) ; toute action d'écriture exige une approbation.",
-        stats: [{ label: "Profil", value: "heartbeat_ops" }],
-      },
-    });
-    edges.push({
-      id: `${HEARTBEAT_ORCHESTRATOR_NODE_ID}->${hbSubId}`,
-      fromId: HEARTBEAT_ORCHESTRATOR_NODE_ID,
-      toId: hbSubId,
-      availability: hbSubAvail,
-      state: statusToEdgeState(hbSubAvail),
-      tone: "rose",
-    });
-  }
+  const hbSubId = "subrole:heartbeat_ops";
+  const hbSubAvail: EcosystemAvailability =
+    hbAvail === "inactive" ? "inactive" : hbIsLive ? "active" : "potential";
+  const hbSubMeta = availabilityMeta(hbSubAvail);
+  nodes.push({
+    id: hbSubId,
+    kind: "worker",
+    size: "worker",
+    label: "Heartbeat Ops",
+    subtitle: "Santé, incidents & KPIs",
+    icon: "zap",
+    availability: hbSubAvail,
+    status: hbIsLive ? "running" : "pending",
+    tone: "rose",
+    waveIndex: 0,
+    goalId: HEARTBEAT_ORCHESTRATOR_NODE_ID,
+    roleProfile: "heartbeat_ops",
+    parentIds: [HEARTBEAT_ORCHESTRATOR_NODE_ID],
+    detail: {
+      roleLabel: "Sous-agent · Heartbeat Ops & Business",
+      statusLabel: hbSubMeta.label,
+      statusBadgeClass: hbSubMeta.badgeClass,
+      model: hbLiveWorker?.model || "",
+      thinkingMode: mainThinking,
+      reason:
+        "Diagnostic autonome (santé, incidents, outbox, KPIs Stripe) ; toute action d'écriture exige une approbation.",
+      stats: [{ label: "Profil", value: "heartbeat_ops" }],
+    },
+  });
+  edges.push({
+    id: `${HEARTBEAT_ORCHESTRATOR_NODE_ID}->${hbSubId}`,
+    fromId: HEARTBEAT_ORCHESTRATOR_NODE_ID,
+    toId: hbSubId,
+    availability: hbSubAvail,
+    state: statusToEdgeState(hbSubAvail),
+    tone: "rose",
+  });
 
   // Agent dédié au Bot de Trading (toujours visible sur la carte Agents, comme Heartbeat)
   const trStatus = input.tradingStatus ?? null;

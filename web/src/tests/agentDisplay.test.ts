@@ -231,6 +231,29 @@ describe("agentDisplay : noms, familles, niveaux", () => {
     expect(d[`ceo1::${GOAL_ORCH}`].family).toBe("business");
     expect(d[`ceo1::__verifier__`].family).toBe("business");
   });
+
+  it.each([
+    ["configuré", HEARTBEAT_CONFIGURED, "ready", "Prêt"],
+    ["non configuré", HEARTBEAT_EMPTY, "unconfigured", "Non configuré"],
+  ])("Heartbeat %s reste affiché pendant sa mission", (_label, heartbeatStatus, state, text) => {
+    const goal = makeGoal({ id: "hb1", goal: "[ORCHESTRATEUR SAAS HEARTBEAT] Vérifier la prod." });
+    const d = display(withGoal(goal, { heartbeatStatus }));
+    expect(d["orchestrator:heartbeat"]).toMatchObject({
+      name: "Heartbeat",
+      family: "heartbeat",
+      level: 1,
+      state,
+      stateText: text,
+    });
+    expect(d["subrole:heartbeat_ops"]).toMatchObject({ name: "Santé du service", state });
+    expect(d[`hb1::${GOAL_ORCH}`]).toMatchObject({
+      name: "Chef de mission",
+      family: "heartbeat",
+      level: 1,
+      state: "run",
+      stateText: "Répartit le travail",
+    });
+  });
 });
 
 describe("agentDisplay : états", () => {

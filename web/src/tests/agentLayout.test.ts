@@ -207,6 +207,47 @@ describe("layoutAgents", () => {
     }
   });
 
+  it("fait partir les missions Heartbeat de Heartbeat", () => {
+    const heartbeat = goalWith(12, "pending", { id: "hb", goal: HEARTBEAT_TEXT });
+    const others = [
+      goalWith(12, "pending", { id: "gen" }),
+      goalWith(12, "pending", { id: "biz", goal: CEO_TEXT }),
+    ];
+    for (const goals of [[heartbeat], [...others, heartbeat]]) {
+      const { layout, names } = place(goals);
+      expect(layout.byId[`hb::${CHIEF}`].parentIds).toEqual(["orchestrator:heartbeat"]);
+      expect(layout.byId["orchestrator:heartbeat"].parentIds).toEqual(["__main_agent__"]);
+      expect(layout.byId["subrole:heartbeat_ops"]).toBeDefined();
+      expect(findConflicts(layout, names)).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["business", CEO_TEXT, "orchestrator:ceo"],
+    ["Heartbeat", HEARTBEAT_TEXT, "orchestrator:heartbeat"],
+  ])("garde une mission %s seule près de son responsable", (_label, goal, headId) => {
+    for (const n of [1, 12]) {
+      const { layout, names } = place([goalWith(n, "pending", { id: "seule", goal })]);
+      const head = layout.byId[headId];
+      const chief = layout.byId[`seule::${CHIEF}`];
+      expect(Math.hypot(chief.x - head.x, chief.y - head.y), `${n} étapes`).toBeLessThan(560);
+      expect(layout.byId[CHIEF]).toMatchObject({ x: 430, y: 0 });
+      expect(findConflicts(layout, names)).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["business", CEO_TEXT],
+    ["Heartbeat", HEARTBEAT_TEXT],
+  ])("centre 3 missions %s de 12 étapes sur Jarvis", (_label, goal) => {
+    const goals = ["a", "b", "c"].map((id) => goalWith(12, "pending", { id, goal }));
+    const { layout, names } = place(goals);
+    expect(findConflicts(layout, names)).toEqual([]);
+    const { minY, maxY } = layout.bounds;
+    expect(Math.abs(minY + maxY)).toBeLessThan(200);
+    expect(maxY - minY).toBeLessThan(4700);
+  });
+
   it("garde les positions quand seuls les statuts changent", () => {
     expect(positions(goalWith(12, "pending"))).toEqual(positions(goalWith(12, "running")));
     expect(positions(goalWith(12, "pending"))).toEqual(
