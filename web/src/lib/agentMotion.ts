@@ -11,9 +11,9 @@ export const FLOW: readonly {
   damping: number;
   maxLagPx: number;
 }[] = [
-  { share: 0.05, stiffness: 170, damping: 24, maxLagPx: 5 },
-  { share: 0.22, stiffness: 90, damping: 13, maxLagPx: 26 },
-  { share: 0.62, stiffness: 40, damping: 7.2, maxLagPx: 78 },
+  { share: 0.04, stiffness: 170, damping: 24, maxLagPx: 5 },
+  { share: 0.34, stiffness: 68, damping: 14, maxLagPx: 26 },
+  { share: 0.86, stiffness: 30, damping: 8.2, maxLagPx: 78 },
 ];
 export const HOVER = {
   scale: 1.14,
