@@ -1,15 +1,22 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { apiClient } from "../api/client";
-import { GraphCanvas, type GraphCanvasHandle } from "../components/agent-map/GraphCanvas";
-import { SidePanel, type SidePanelTab } from "../components/agent-map/SidePanel";
-import { Icon } from "../components/Icon";
+import { AgentMap, type AgentMapHandle } from "../components/agent-map/AgentMap";
+import { FamilyBar } from "../components/agent-map/FamilyBar";
+import { MissionDock } from "../components/agent-map/MissionDock";
+import { AgentPanel, type AgentPanelTab } from "../components/agent-map/panel/AgentPanel";
+import { Icon, type IconName } from "../components/Icon";
 import { QueryErrorBanner } from "../components/QueryErrorBanner";
-import { ConfirmButton, Skeleton } from "../components/ui";
-import { TIKTOK_AGENT_NODE_ID, computeAgentScene, layoutAgentScene } from "../lib/agentScene";
-import { ACTIVE_STATUSES, GOAL_STATUS_META } from "../lib/missionComposer";
-import { isSafeHttpUrl } from "../lib/safeUrl";
+import { Skeleton } from "../components/ui";
+import { computeDisplay, summarize, type AgentFamily, type QueryState } from "../lib/agentDisplay";
+import { layoutAgents, type AgentLayout } from "../lib/agentLayout";
+import {
+  MAIN_AGENT_NODE_ID,
+  TIKTOK_AGENT_NODE_ID,
+  computeAgentScene,
+} from "../lib/agentScene";
+import { ACTIVE_STATUSES, GOAL_STATUS_META, pickDefaultGoal } from "../lib/missionComposer";
 import { useJarvisStore } from "../store/useJarvisStore";
 import { toast } from "../store/useToastStore";
 import type { GoalRecord, VentureStudioConfigUpdate } from "../types/generated";
@@ -30,23 +37,6 @@ function isRecentlyFinished(goal: GoalRecord, nowMs: number): boolean {
   return nowMs - ts < RECENT_FINISH_GRACE_MS;
 }
 
-const PANEL_STORAGE_KEY = "jarvis_goals_panel_open";
-
-function readInitialPanelOpen(): boolean {
-  if (typeof window === "undefined") return true;
-  try {
-    const raw = window.localStorage.getItem(PANEL_STORAGE_KEY);
-    return raw === null ? true : raw === "1";
-  } catch {
-    return true;
-  }
-}
-
-function clamp01(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.min(1, Math.max(0, value));
-}
-
 function formatHistoryDate(iso: string | null | undefined): string {
   if (!iso) return "";
   try {
@@ -61,7 +51,13 @@ function formatHistoryDate(iso: string | null | undefined): string {
   }
 }
 
-export function GoalsPage() {
+function queryStateOf(q: { isLoading: boolean; isError: boolean }): QueryState {
+  if (q.isError) return "error";
+  if (q.isLoading) return "loading";
+  return "ready";
+}
+
+export function GoalsPage({ onOpenVault }: { onOpenVault?: () => void }) {
   const goalsMap = useJarvisStore((s) => s.goals);
   const liveSubagents = useJarvisStore((s) => s.liveSubagents);
   const sensors = useJarvisStore((s) => s.sensors);
@@ -75,9 +71,13 @@ export function GoalsPage() {
   const setGoals = useJarvisStore((s) => s.setGoals);
   const upsertGoal = useJarvisStore((s) => s.upsertGoal);
 
-  const canvasRef = useRef<GraphCanvasHandle | null>(null);
+  const mapRef = useRef<AgentMapHandle | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const pendingFrameGoalRef = useRef<string | null>(null);
+
   const [selectedActiveId, setSelectedActiveId] = useState<string | null>(null);
   const [archivedGoalId, setArchivedGoalId] = useState<string | null>(null);
+
   // Retour de la connexion TikTok (?oauth=success&provider=tiktok) : ouvrir son panneau.
   const [returnedFromTikTok] = useState(
     () => new URLSearchParams(window.location.search).get("provider") === "tiktok"
@@ -85,20 +85,16 @@ export function GoalsPage() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
     returnedFromTikTok ? TIKTOK_AGENT_NODE_ID : null
   );
-  const [panelOpen, setPanelOpen] = useState<boolean>(
-    () => returnedFromTikTok || readInitialPanelOpen()
-  );
+  const [panelOpen, setPanelOpen] = useState<boolean>(returnedFromTikTok);
+
   useEffect(() => {
     if (returnedFromTikTok) {
       window.history.replaceState(null, "", window.location.pathname);
     }
   }, [returnedFromTikTok]);
-  const [panelTab, setPanelTab] = useState<SidePanelTab>("details");
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
 
-  const [steerText, setSteerText] = useState("");
-  const [extraBudget, setExtraBudget] = useState("0.50");
+  const [panelTab, setPanelTab] = useState<AgentPanelTab>("details");
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [ceoBusy, setCeoBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -122,6 +118,7 @@ export function GoalsPage() {
     retry: false,
     staleTime: 30_000,
   });
+
   const mcpQuery = useQuery({
     queryKey: ["mcp-servers"],
     queryFn: apiClient.getMcpServers,
@@ -176,33 +173,20 @@ export function GoalsPage() {
     }
   }, [goalsQuery.data, setGoals]);
 
-  const togglePanel = () => {
-    setPanelOpen((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(PANEL_STORAGE_KEY, next ? "1" : "0");
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  };
-
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
         e.preventDefault();
-        togglePanel();
+        setPanelOpen((v) => !v);
         return;
       }
-      if (e.key === "Escape") {
-        if (historyOpen) setHistoryOpen(false);
-        else if (menuOpen) setMenuOpen(false);
+      if (e.key === "Escape" && historyOpen) {
+        setHistoryOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [historyOpen, menuOpen]);
+  }, [historyOpen]);
 
   const goals = useMemo(
     () => Object.values(goalsMap).sort((a, b) => b.created_at.localeCompare(a.created_at)),
@@ -229,6 +213,7 @@ export function GoalsPage() {
     () => goals.filter((g) => ACTIVE_STATUSES.has(g.status) || isRecentlyFinished(g, nowMs)),
     [goals, nowMs]
   );
+
   const finishedGoals = useMemo(
     () =>
       goals.filter(
@@ -245,7 +230,7 @@ export function GoalsPage() {
       const match = activeGoals.find((g) => g.id === selectedActiveId);
       if (match) return match;
     }
-    return activeGoals[0];
+    return pickDefaultGoal(activeGoals);
   }, [activeGoals, selectedActiveId]);
 
   const archivedGoal: GoalRecord | null = useMemo(() => {
@@ -256,27 +241,26 @@ export function GoalsPage() {
   const focusGoal = archivedGoal ?? currentGoal;
   const isArchivedReadOnly = Boolean(archivedGoal);
 
-  const scene = useMemo(
-    () =>
-      computeAgentScene({
-        models: roleModelsQuery.data ?? [],
-        sensors,
-        sphereState,
-        wsConnected,
-        voiceMode,
-        thinkingMode,
-        pendingTools,
-        alerts,
-        focusGoal,
-        activeGoals: isArchivedReadOnly ? undefined : activeGoals,
-        liveSubagents: isArchivedReadOnly ? {} : liveSubagents,
-        mcpServers: mcpQuery.data ?? [],
-        autonomyPolicy: policyQuery.data ?? null,
-        heartbeatStatus: heartbeatStatusQuery.data ?? null,
-        tradingStatus: tradingStatusQuery.data ?? null,
-        ventureOverview: venturesQuery.data ?? null,
-        tiktokStatus: tiktokStatusQuery.data ?? null,
-      }),
+  const sceneInput = useMemo(
+    () => ({
+      models: roleModelsQuery.data ?? [],
+      sensors,
+      sphereState,
+      wsConnected,
+      voiceMode,
+      thinkingMode,
+      pendingTools,
+      alerts,
+      focusGoal,
+      activeGoals: isArchivedReadOnly ? undefined : activeGoals,
+      liveSubagents: isArchivedReadOnly ? {} : liveSubagents,
+      mcpServers: mcpQuery.data ?? [],
+      autonomyPolicy: policyQuery.data ?? null,
+      heartbeatStatus: heartbeatStatusQuery.data ?? null,
+      tradingStatus: tradingStatusQuery.data ?? null,
+      ventureOverview: venturesQuery.data ?? null,
+      tiktokStatus: tiktokStatusQuery.data ?? null,
+    }),
     [
       roleModelsQuery.data,
       sensors,
@@ -299,13 +283,138 @@ export function GoalsPage() {
     ]
   );
 
-  const laidOut = useMemo(() => layoutAgentScene(scene), [scene]);
+  const scene = useMemo(() => computeAgentScene(sceneInput), [sceneInput]);
 
+  const display = useMemo(
+    () =>
+      computeDisplay(scene, {
+        ...sceneInput,
+        sources: {
+          models: queryStateOf(roleModelsQuery),
+          mcp: queryStateOf(mcpQuery),
+          heartbeat: queryStateOf(heartbeatStatusQuery),
+          trading: queryStateOf(tradingStatusQuery),
+          tiktok: queryStateOf(tiktokStatusQuery),
+          ventures: queryStateOf(venturesQuery),
+        },
+      }),
+    [
+      scene,
+      sceneInput,
+      roleModelsQuery.isLoading,
+      roleModelsQuery.isError,
+      mcpQuery.isLoading,
+      mcpQuery.isError,
+      heartbeatStatusQuery.isLoading,
+      heartbeatStatusQuery.isError,
+      tradingStatusQuery.isLoading,
+      tradingStatusQuery.isError,
+      tiktokStatusQuery.isLoading,
+      tiktokStatusQuery.isError,
+      venturesQuery.isLoading,
+      venturesQuery.isError,
+    ]
+  );
+
+  const structureKey = useMemo(
+    () =>
+      scene.nodes
+        .map((n) => `${n.id}:${n.parentIds.join(",")}:${display[n.id]?.name ?? n.label}`)
+        .join("|"),
+    [scene.nodes, display]
+  );
+
+  const layoutCacheRef = useRef<{ key: string; layout: AgentLayout } | null>(null);
+  const layout = useMemo(() => {
+    if (layoutCacheRef.current && layoutCacheRef.current.key === structureKey) {
+      return layoutCacheRef.current.layout;
+    }
+    const next = layoutAgents(scene, display);
+    layoutCacheRef.current = { key: structureKey, layout: next };
+    return next;
+  }, [structureKey, scene, display]);
+
+  const icons = useMemo(() => {
+    const out: Record<string, IconName> = {};
+    for (const n of scene.nodes) out[n.id] = n.icon;
+    return out;
+  }, [scene.nodes]);
+
+  const families = useMemo(() => {
+    const present = new Set<AgentFamily>();
+    for (const n of scene.nodes) {
+      const fam = display[n.id]?.family;
+      if (fam && fam !== "jarvis") present.add(fam);
+    }
+    return Array.from(present);
+  }, [scene.nodes, display]);
+
+  const summary = useMemo(
+    () =>
+      summarize(
+        scene,
+        display,
+        {
+          ...sceneInput,
+          sources: {
+            models: queryStateOf(roleModelsQuery),
+            mcp: queryStateOf(mcpQuery),
+            heartbeat: queryStateOf(heartbeatStatusQuery),
+            trading: queryStateOf(tradingStatusQuery),
+            tiktok: queryStateOf(tiktokStatusQuery),
+            ventures: queryStateOf(venturesQuery),
+          },
+        },
+        nowMs
+      ),
+    [scene, display, sceneInput, nowMs]
+  );
+
+  const missionIds = useMemo(() => {
+    if (!focusGoal) return [];
+    const ids = scene.nodes
+      .filter(
+        (n) =>
+          n.goalId === focusGoal.id ||
+          n.id === "__orchestrator__" ||
+          n.id === "__verifier__"
+      )
+      .map((n) => n.id);
+    if (ids.length > 0 && !ids.includes(MAIN_AGENT_NODE_ID)) {
+      ids.unshift(MAIN_AGENT_NODE_ID);
+    }
+    return ids;
+  }, [scene.nodes, focusGoal]);
+
+  // Fermer le panneau et rendre le focus à la carte si l'agent sélectionné disparaît.
+  const seenSelectedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (selectedNodeId && !scene.nodesById[selectedNodeId]) {
+    if (!selectedNodeId) {
+      seenSelectedRef.current = null;
+      return;
+    }
+    if (scene.nodesById[selectedNodeId]) {
+      seenSelectedRef.current = selectedNodeId;
+      return;
+    }
+    if (seenSelectedRef.current === selectedNodeId) {
+      seenSelectedRef.current = null;
       setSelectedNodeId(null);
+      setPanelOpen(false);
+      stageRef.current?.querySelector<HTMLElement>('[data-testid="agent-map"]')?.focus();
     }
   }, [selectedNodeId, scene.nodesById]);
+
+  // Cadrer une mission nouvellement créée une fois qu'elle est dans la scène.
+  useEffect(() => {
+    const goalId = pendingFrameGoalRef.current;
+    if (!goalId) return;
+    const ids = scene.nodes.filter((n) => n.goalId === goalId).map((n) => n.id);
+    if (ids.length > 0) {
+      pendingFrameGoalRef.current = null;
+      mapRef.current?.frame(ids);
+    }
+  }, [scene.nodes]);
 
   const selectedNode = selectedNodeId ? scene.nodesById[selectedNodeId] ?? null : null;
 
@@ -317,16 +426,43 @@ export function GoalsPage() {
         setSelectedActiveId(nodeGoalId);
       }
       setPanelTab("details");
-      if (!panelOpen) {
-        setPanelOpen(true);
-      }
+      setPanelOpen(true);
+    } else {
+      setPanelOpen(false);
     }
   };
 
   const handleSelectAndFocus = (nodeId: string | null) => {
     handleSelectNode(nodeId);
     if (nodeId) {
-      canvasRef.current?.focusNode(nodeId);
+      mapRef.current?.focusNode(nodeId);
+    }
+  };
+
+  const handleClosePanel = () => {
+    const prevId = selectedNodeId;
+    setSelectedNodeId(null);
+    setPanelOpen(false);
+    window.setTimeout(() => {
+      if (prevId) {
+        const btn = stageRef.current?.querySelector<HTMLElement>(
+          `[data-testid="dag-node-${CSS.escape(prevId)}"]`
+        );
+        if (btn) {
+          btn.focus();
+          return;
+        }
+      }
+      stageRef.current?.querySelector<HTMLElement>('[data-testid="agent-map"]')?.focus();
+    }, 0);
+  };
+
+  const handlePickFamily = (family: AgentFamily) => {
+    const ids = scene.nodes
+      .filter((n) => display[n.id]?.family === family)
+      .map((n) => n.id);
+    if (ids.length > 0) {
+      mapRef.current?.frame(ids);
     }
   };
 
@@ -353,27 +489,51 @@ export function GoalsPage() {
     }
     setSelectedNodeId(null);
     setPanelTab("details");
-    if (!panelOpen) {
-      setPanelOpen(true);
-    }
+    setPanelOpen(true);
   }
 
-  async function handleEmergencyStop() {
-    setMenuOpen(false);
-    try {
-      await apiClient.triggerEmergencyStop();
-      await goalsQuery.refetch();
-      toast.info("Arrêt d'urgence activé pour tous les objectifs.");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Échec arrêt d'urgence.");
-    }
-  }
-
-  async function handlePauseCurrent() {
-    if (!currentGoal) return;
+  async function handleCreateGoal(text: string) {
     setActionBusy(true);
     try {
-      const updated = await apiClient.pauseGoal(currentGoal.id);
+      const created = await apiClient.createGoal({
+        goal: text,
+        notify_on_finish: true,
+      });
+      upsertGoal(created);
+      setArchivedGoalId(null);
+      setSelectedActiveId(created.id);
+      pendingFrameGoalRef.current = created.id;
+      toast.ok("Mission confiée à Jarvis.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Impossible de créer la mission.");
+      throw err;
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleSteerGoal(goalId: string, text: string, extraBudgetUsd: number | null) {
+    setActionBusy(true);
+    try {
+      const updated = await apiClient.steerGoal(goalId, {
+        message: text || "Continue avec la rallonge budgétaire.",
+        resume: true,
+        extra_budget_usd: extraBudgetUsd,
+      });
+      upsertGoal(updated);
+      toast.ok("Consigne transmise à l'orchestrateur.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Erreur d'envoi.");
+      throw err;
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handlePauseGoal(goalId: string) {
+    setActionBusy(true);
+    try {
+      const updated = await apiClient.pauseGoal(goalId);
       upsertGoal(updated);
       toast.info("Objectif mis en pause.");
     } catch (err) {
@@ -383,11 +543,10 @@ export function GoalsPage() {
     }
   }
 
-  async function handleResumeCurrent() {
-    if (!currentGoal) return;
+  async function handleResumeGoal(goalId: string) {
     setActionBusy(true);
     try {
-      const updated = await apiClient.resumeGoal(currentGoal.id);
+      const updated = await apiClient.resumeGoal(goalId);
       upsertGoal(updated);
       toast.ok("Objectif relancé.");
     } catch (err) {
@@ -397,12 +556,10 @@ export function GoalsPage() {
     }
   }
 
-  async function handleCancelCurrent() {
-    if (!currentGoal) return;
-    setMenuOpen(false);
+  async function handleCancelGoal(goalId: string) {
     setActionBusy(true);
     try {
-      const updated = await apiClient.cancelGoal(currentGoal.id);
+      const updated = await apiClient.cancelGoal(goalId);
       upsertGoal(updated);
       void goalsQuery.refetch();
       toast.info("Objectif arrêté et archivé dans l'historique.");
@@ -413,530 +570,226 @@ export function GoalsPage() {
     }
   }
 
-  async function handleRefreshCurrent() {
-    setMenuOpen(false);
-    if (!focusGoal) return;
+  async function handleRefreshGoal(goalId: string) {
     try {
-      const full = await apiClient.getGoal(focusGoal.id);
+      const full = await apiClient.getGoal(goalId);
       upsertGoal(full);
     } catch {
       // ignore
     }
   }
 
-  async function handleSteerSubmit(e: FormEvent) {
-    e.preventDefault();
-    const targetGoal = steerableGoal;
-    if (!targetGoal || isArchivedReadOnly) return;
-    if (!steerText.trim() && targetGoal.status !== "paused_budget") return;
-    setActionBusy(true);
+  async function handleEmergencyStop() {
     try {
-      const parsedBudget =
-        targetGoal.status === "paused_budget" ? Number.parseFloat(extraBudget) || 0.5 : null;
-      const updated = await apiClient.steerGoal(targetGoal.id, {
-        message: steerText.trim() || "Continue avec la rallonge budgétaire.",
-        resume: true,
-        extra_budget_usd: parsedBudget,
-      });
-      upsertGoal(updated);
-      setSteerText("");
-      toast.ok("Consigne transmise à l'orchestrateur.");
+      await apiClient.triggerEmergencyStop();
+      await goalsQuery.refetch();
+      toast.info("Arrêt d'urgence activé pour tous les objectifs.");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Erreur d'envoi.");
-    } finally {
-      setActionBusy(false);
+      toast.error(err instanceof Error ? err.message : "Échec arrêt d'urgence.");
     }
   }
 
-  const steerableGoals = useMemo(
-    () => activeGoals.filter((g) => ACTIVE_STATUSES.has(g.status)),
-    [activeGoals]
-  );
-  const steerableGoal: GoalRecord | null = useMemo(() => {
-    if (steerableGoals.length === 0) return null;
-    if (selectedActiveId) {
-      const match = steerableGoals.find((g) => g.id === selectedActiveId);
-      if (match) return match;
+  async function handleToggleSpending() {
+    const policy = spendingPolicyQuery.data;
+    if (!policy) return;
+    try {
+      if (policy.frozen) {
+        await apiClient.unfreezeSpending();
+        toast.ok("Dépenses dégelées.");
+      } else {
+        await apiClient.freezeSpending();
+        toast.info("Dépenses gelées.");
+      }
+      void spendingPolicyQuery.refetch();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Erreur gel dépenses.");
     }
-    return steerableGoals[0];
-  }, [steerableGoals, selectedActiveId]);
+  }
 
-  const focusMeta = focusGoal
-    ? GOAL_STATUS_META[focusGoal.status] ?? { label: focusGoal.status, cls: "badge" }
-    : null;
-  const isCurrentRunning =
-    currentGoal !== null &&
-    (currentGoal.status === "planning" ||
-      currentGoal.status === "running" ||
-      currentGoal.status === "verifying" ||
-      currentGoal.status === "waiting_approval");
-  const isCurrentPaused =
-    currentGoal !== null &&
-    (currentGoal.status === "paused" ||
-      currentGoal.status === "paused_budget" ||
-      currentGoal.status === "waiting_user");
-  const progressRatio = focusGoal ? clamp01(focusGoal.progress_pct / 100) : 0;
+  const insets = useMemo(
+    () => ({
+      top: 120,
+      right: panelOpen ? 360 : 24,
+      bottom: 120,
+      left: 24,
+    }),
+    [panelOpen]
+  );
+
+  const hasScene = scene.nodes.length > 0;
+  const stageTestId = focusGoal ? "active-goal-stage" : "empty-goal-stage";
 
   return (
     <section className="page goals-page">
-      {/* Bandeau compact */}
-      <header className="goal-hud">
-        <div className="goal-hud__left">
-          <h1 className="goal-hud__heading">Agents</h1>
+      <div className="agents-stage" ref={stageRef} data-testid={stageTestId}>
+        {goalsQuery.isLoading && !goalsQuery.data && !hasScene ? (
+          <div style={{ padding: "var(--sp-4)" }}>
+            <Skeleton lines={5} />
+          </div>
+        ) : (
+          <AgentMap
+            ref={mapRef}
+            layout={layout}
+            display={display}
+            icons={icons}
+            selectedId={selectedNodeId}
+            onSelect={handleSelectNode}
+            missionIds={missionIds}
+            insets={insets}
+            live={wsConnected}
+            ariaLabel={
+              focusGoal
+                ? `Carte d'agents de l'objectif ${focusGoal.title}`
+                : "Carte de l'écosystème d'agents Jarvis"
+            }
+          />
+        )}
 
-          {focusGoal && focusMeta && (
-            <div className="goal-hud__active" data-testid="active-goal-hud">
-              <span className={focusMeta.cls}>{focusMeta.label}</span>
-
-              {!isArchivedReadOnly && activeGoals.length > 1 ? (
-                <select
-                  className="select goal-hud__switcher"
-                  aria-label="Objectif en cours affiché"
-                  value={focusGoal.id}
-                  onChange={(e) => setSelectedActiveId(e.target.value)}
-                >
-                  {activeGoals.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.title} ({g.progress_pct}%)
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span className="goal-hud__goal-title" title={focusGoal.title}>
-                  {focusGoal.title}
-                </span>
-              )}
-
-              <div className="goal-hud__telemetry">
-                <div
-                  className="goal-hud__progress"
-                  role="progressbar"
-                  aria-label="Avancement de l'objectif"
-                  aria-valuenow={focusGoal.progress_pct}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                >
-                  <div
-                    className="goal-hud__progress-fill"
-                    style={{ transform: `scaleX(${progressRatio})` }}
-                  />
-                </div>
-                <span className="goal-hud__pct mono">{focusGoal.progress_pct}%</span>
-                <span className="goal-hud__metric mono" title="Coût consommé / Plafond">
-                  ${focusGoal.cost_usd.toFixed(2)} / ${focusGoal.max_cost_usd.toFixed(2)}
-                </span>
-              </div>
+        <header className="agents-top">
+          <div className="agents-top__row">
+            <div className="agents-top__heading">
+              <h1 className="agents-top__title">Agents</h1>
+              <p className="agents-top__summary">{summary}</p>
             </div>
-          )}
-        </div>
 
-        <div className="goal-hud__right">
-          {currentGoal && !isArchivedReadOnly && (
-            <>
-              {isCurrentRunning && (
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  onClick={handlePauseCurrent}
-                  disabled={actionBusy}
-                >
-                  <Icon name="pause" size={13} />
-                  Pause
-                </button>
-              )}
-              {isCurrentPaused && (
-                <button
-                  type="button"
-                  className="btn btn--primary btn--sm"
-                  onClick={handleResumeCurrent}
-                  disabled={actionBusy}
-                >
-                  <Icon name="play" size={13} />
-                  Reprendre
-                </button>
-              )}
-
-              <div className="goal-hud__more">
-                <button
-                  type="button"
-                  className="icon-btn icon-btn--sm"
-                  aria-expanded={menuOpen}
-                  aria-label="Plus d'actions"
-                  onClick={() => setMenuOpen((v) => !v)}
-                >
-                  <Icon name="sliders" size={14} />
-                </button>
-                {menuOpen && (
-                  <div className="goal-hud__menu" role="menu">
-                    <button type="button" role="menuitem" onClick={handleRefreshCurrent}>
-                      <Icon name="refresh" size={13} />
-                      Actualiser
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="is-danger"
-                      onClick={handleCancelCurrent}
-                      disabled={actionBusy}
-                    >
-                      <Icon name="stop" size={13} />
-                      Arrêter l'objectif
-                    </button>
-                    {activeGoals.length > 1 && (
-                      <ConfirmButton
-                        onConfirm={handleEmergencyStop}
-                        label="Arrêt d'urgence"
-                        confirmLabel="Confirmer"
-                        className="btn btn--danger btn--sm"
-                      />
-                    )}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-
-          <button
-            type="button"
-            className="btn btn--sm"
-            aria-pressed={panelOpen}
-            onClick={togglePanel}
-            title="Afficher ou masquer le panneau (⌘\)"
-          >
-            <Icon name="panelLeft" size={14} />
-            <span>Panneau</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn btn--sm goal-hud__history-btn"
-            data-testid="goal-history-button"
-            aria-expanded={historyOpen}
-            aria-controls="goal-history-drawer"
-            onClick={() => setHistoryOpen((v) => !v)}
-          >
-            <Icon name="layers" size={14} />
-            <span>Historique</span>
-            <span className="goal-hud__count">{finishedGoals.length}</span>
-          </button>
-        </div>
-      </header>
-
-      <QueryErrorBanner
-        query={goalsQuery}
-        fallback="Impossible de charger les objectifs autonomes."
-        testId="goals-error-banner"
-      />
-
-      <div className="goal-workspace">
-        {goalsQuery.isLoading && goals.length === 0 ? (
-          <div className="goal-empty-stage">
-            <div className="goal-empty-stage__skeleton">
-              <Skeleton lines={4} />
+            <div className="agents-top__actions">
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => {
+                  setSelectedNodeId(null);
+                  setPanelTab("journal");
+                  setPanelOpen(true);
+                }}
+              >
+                <Icon name="layers" size={14} />
+                Journal
+              </button>
+              <button
+                type="button"
+                className="btn btn--sm"
+                data-testid="goal-history-button"
+                aria-expanded={historyOpen}
+                aria-controls="goal-history-drawer"
+                onClick={() => setHistoryOpen(true)}
+              >
+                <Icon name="list" size={14} />
+                Historique{finishedGoals.length > 0 ? ` (${finishedGoals.length})` : ""}
+              </button>
             </div>
           </div>
-        ) : !goalsQuery.isError ? (
-          <div
-            className="goal-stage"
-            data-testid={focusGoal ? "active-goal-stage" : "empty-goal-stage"}
-          >
+
+          <FamilyBar families={families} onPick={handlePickFamily} />
+
+          <div className="agents-banners">
+            {goalsQuery.isError && (
+              <div data-testid="goals-error-banner">
+                <QueryErrorBanner
+                  query={goalsQuery}
+                  fallback="Impossible de charger les objectifs."
+                />
+              </div>
+            )}
+
             {isArchivedReadOnly && archivedGoal && (
-              <div className="goal-stage__archive-banner" data-testid="archive-readonly-banner">
+              <div className="goal-archive-banner" data-testid="archive-readonly-banner">
                 <span>
-                  Objectif terminé ·{" "}
-                  {formatHistoryDate(
-                    archivedGoal.finished_at || archivedGoal.updated_at || archivedGoal.created_at
-                  )}
+                  Archive en lecture seule : <strong>{archivedGoal.title}</strong>
                 </span>
                 <button
                   type="button"
                   className="btn btn--sm"
-                  onClick={() => setArchivedGoalId(null)}
+                  onClick={() => {
+                    setArchivedGoalId(null);
+                    setSelectedNodeId(null);
+                  }}
                 >
                   Revenir au direct
                 </button>
               </div>
             )}
-
-            {focusGoal?.pause_reason && !isArchivedReadOnly && (
-              <div className="goal-stage__alert" role="status">
-                <Icon name="alert" size={15} />
-                <span>{focusGoal.pause_reason}</span>
-              </div>
-            )}
-
-            {focusGoal &&
-              (focusGoal.mission_config?.kind === "earn" ||
-                (focusGoal.mission_config?.offers?.length ?? 0) > 0 ||
-                (focusGoal.mission_config?.deployments?.length ?? 0) > 0 ||
-                Boolean(focusGoal.mission_config?.last_funnel_metrics)) && (
-                <div
-                  className="card"
-                  data-testid="mission-monetization-card"
-                  style={{
-                    margin: "0.5rem 0.75rem",
-                    padding: "0.65rem 0.85rem",
-                    display: "flex",
-                    flexWrap: "wrap",
-                    gap: "1rem",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                  }}
-                >
-                  <div className="cluster" style={{ gap: "0.75rem", flexWrap: "wrap" }}>
-                    <span className="mono" style={{ fontSize: "var(--fs-xs)" }}>
-                      <strong>Funnel :</strong>{" "}
-                      {(() => {
-                        const fm = focusGoal.mission_config?.last_funnel_metrics as
-                          | {
-                              traffic?: { visitors?: number } | string;
-                              payments?: { paid_orders?: number; revenue_eur?: number } | string;
-                              diagnosis?: string;
-                            }
-                          | null
-                          | undefined;
-                        const visitors =
-                          fm && typeof fm.traffic === "object" && fm.traffic !== null
-                            ? (fm.traffic.visitors ?? "—")
-                            : "—";
-                        const orders =
-                          fm && typeof fm.payments === "object" && fm.payments !== null
-                            ? (fm.payments.paid_orders ?? 0)
-                            : 0;
-                        const eur =
-                          fm && typeof fm.payments === "object" && fm.payments !== null
-                            ? Number(
-                                fm.payments.revenue_eur ??
-                                  focusGoal.revenue_oracle?.last_observed_eur ??
-                                  0
-                              )
-                            : Number(focusGoal.revenue_oracle?.last_observed_eur ?? 0);
-                        return `${visitors} visiteurs → ${orders} ventes → ${eur.toFixed(2)} €`;
-                      })()}
-                    </span>
-
-                    {(focusGoal.mission_config?.deployments ?? []).map((dep, idx) => (
-                      <span key={`${dep.project_name}-${idx}`} className="cluster" style={{ gap: "0.35rem" }}>
-                        <span
-                          className={`badge ${dep.healthy ? "badge--ok" : "badge--danger"}`}
-                          title={`HTTP ${dep.status_code}`}
-                        >
-                          {dep.healthy ? "OK" : `HTTP ${dep.status_code || "ERR"}`}
-                        </span>
-                        {isSafeHttpUrl(dep.url) ? (
-                          <a
-                            href={dep.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="mono"
-                            style={{ fontSize: "var(--fs-xs)" }}
-                          >
-                            {dep.project_name}
-                          </a>
-                        ) : (
-                          <span className="mono" style={{ fontSize: "var(--fs-xs)" }}>
-                            {dep.project_name}
-                          </span>
-                        )}
-                      </span>
-                    ))}
-
-                    {(focusGoal.mission_config?.offers ?? []).map((offer, idx) => (
-                      <span key={`${offer.product_id}-${idx}`} className="cluster" style={{ gap: "0.35rem" }}>
-                        <span className="badge badge--info">
-                          {offer.price_eur.toFixed(2)} € · {offer.provider}
-                        </span>
-                        {isSafeHttpUrl(offer.checkout_url) ? (
-                          <a
-                            href={offer.checkout_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{ fontSize: "var(--fs-xs)" }}
-                          >
-                            {offer.name || "Lien paiement"}
-                          </a>
-                        ) : (
-                          <span style={{ fontSize: "var(--fs-xs)" }}>
-                            {offer.name || "Lien paiement"}
-                          </span>
-                        )}
-                      </span>
-                    ))}
-                  </div>
-
-                  <div className="cluster" style={{ gap: "0.5rem" }}>
-                    <span className="mono" style={{ fontSize: "var(--fs-xs)" }}>
-                      <strong>Dépensé :</strong>{" "}
-                      {(focusGoal.autonomy_scope?.spent_eur ?? 0).toFixed(2)} € /{" "}
-                      {(focusGoal.autonomy_scope?.max_spend_eur ?? 0).toFixed(2)} €
-                    </span>
-                    {spendingPolicyQuery.data && (
-                      <button
-                        type="button"
-                        className={`btn btn--sm ${
-                          spendingPolicyQuery.data.frozen ? "" : "btn--danger"
-                        }`}
-                        onClick={async () => {
-                          try {
-                            if (spendingPolicyQuery.data.frozen) {
-                              await apiClient.unfreezeSpending();
-                              toast.ok("Dépenses dégelées.");
-                            } else {
-                              await apiClient.freezeSpending();
-                              toast.info("Dépenses gelées.");
-                            }
-                            void spendingPolicyQuery.refetch();
-                          } catch (err) {
-                            toast.error(
-                              err instanceof Error ? err.message : "Erreur gel dépenses."
-                            );
-                          }
-                        }}
-                      >
-                        {spendingPolicyQuery.data.frozen ? "Dégeler dépenses" : "Geler dépenses"}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-            <div className="goal-stage__split">
-              <div className="goal-stage__canvas">
-                <GraphCanvas
-                  ref={canvasRef}
-                  laidOut={laidOut}
-                  selectedId={selectedNodeId}
-                  onSelect={handleSelectNode}
-                  readOnly={isArchivedReadOnly}
-                  ariaLabel={
-                    focusGoal
-                      ? `Carte d'agents de l'objectif ${focusGoal.title}`
-                      : "Carte de l'écosystème d'agents Jarvis"
-                  }
-                />
-
-                {!focusGoal && (
-                  <div className="goal-stage__hint">
-                    Lance un objectif depuis la conversation avec <code>/goal</code>
-                  </div>
-                )}
-
-                {steerableGoal && !isArchivedReadOnly && (
-                  <div className="goal-stage-dock">
-                    <form className="goal-stage-dock__steer" onSubmit={handleSteerSubmit}>
-                      <select
-                        className="goal-stage-dock__select"
-                        aria-label="Choisir l'orchestrateur"
-                        title={steerableGoal.title}
-                        value={steerableGoal.id}
-                        onChange={(e) => setSelectedActiveId(e.target.value)}
-                        disabled={actionBusy}
-                      >
-                        {steerableGoals.map((g) => (
-                          <option key={g.id} value={g.id}>
-                            {g.title}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="text"
-                        className="goal-stage-dock__input"
-                        placeholder={
-                          steerableGoal.status === "waiting_user"
-                            ? "Répondre à Jarvis pour débloquer l'objectif…"
-                            : "Envoyer une consigne directe à l'orchestrateur…"
-                        }
-                        value={steerText}
-                        onChange={(e) => setSteerText(e.target.value)}
-                        disabled={actionBusy}
-                      />
-                      {steerableGoal.status === "paused_budget" && (
-                        <label className="goal-steer__budget">
-                          <span>+$</span>
-                          <input
-                            type="number"
-                            step="0.05"
-                            min="0.10"
-                            max="20"
-                            value={extraBudget}
-                            onChange={(e) => setExtraBudget(e.target.value)}
-                            disabled={actionBusy}
-                          />
-                        </label>
-                      )}
-                      <button
-                        type="submit"
-                        className="btn btn--primary btn--sm"
-                        disabled={
-                          actionBusy || (!steerText.trim() && steerableGoal.status !== "paused_budget")
-                        }
-                      >
-                        Envoyer
-                      </button>
-                    </form>
-                  </div>
-                )}
-              </div>
-
-              <SidePanel
-                open={panelOpen}
-                tab={panelTab}
-                onTabChange={setPanelTab}
-                onToggleOpen={togglePanel}
-                scene={scene}
-                selectedNode={selectedNode}
-                focusGoal={focusGoal}
-                allGoals={goals}
-                liveSubagents={liveSubagents}
-                onSelectAndFocus={handleSelectAndFocus}
-                heartbeatStatus={heartbeatStatusQuery.data ?? null}
-                onLaunchHeartbeat={async (payload) => {
-                  setActionBusy(true);
-                  try {
-                    const created = await apiClient.launchHeartbeatOrchestrator(payload);
-                    upsertGoal(created);
-                    setArchivedGoalId(null);
-                    setSelectedActiveId(created.id);
-                    toast.ok("Orchestrateur Heartbeat lancé.");
-                  } catch (err) {
-                    toast.error(
-                      err instanceof Error
-                        ? err.message
-                        : "Impossible de lancer l'orchestrateur Heartbeat."
-                    );
-                  } finally {
-                    setActionBusy(false);
-                  }
-                }}
-                actionBusy={actionBusy}
-                ventureOverview={venturesQuery.data ?? null}
-                ceoBusy={ceoBusy}
-                onStartCeo={() => runCeoAction(apiClient.startVenturesCeo, "Agent CEO démarré.")}
-                onPauseCeo={() => runCeoAction(apiClient.pauseVenturesCeo, "Agent CEO mis en pause.")}
-                onTickCeo={() => runCeoAction(apiClient.tickVenturesCeo, "Cycle CEO exécuté.")}
-                onUpdateVentureConfig={(patch: Partial<VentureStudioConfigUpdate>) =>
-                  runCeoAction(
-                    () => apiClient.updateVenturesConfig(patch),
-                    "Plafonds Studio enregistrés."
-                  )
-                }
-                onPauseVenture={(id) =>
-                  runCeoAction(() => apiClient.pauseVenture(id), "Venture mise en pause.")
-                }
-                onResumeVenture={(id) =>
-                  runCeoAction(() => apiClient.resumeVenture(id), "Venture relancée.")
-                }
-                onKillVenture={(id) =>
-                  runCeoAction(() => apiClient.killVenture(id), "Venture arrêtée.")
-                }
-                onScaleVenture={(id) =>
-                  runCeoAction(() => apiClient.scaleVenture(id), "Venture priorisée pour scaling.")
-                }
-                onInspectVentureGoal={handleInspectVentureGoal}
-              />
-            </div>
           </div>
-        ) : null}
+        </header>
+
+        <MissionDock
+          goal={focusGoal}
+          goals={isArchivedReadOnly ? [] : activeGoals}
+          readOnly={isArchivedReadOnly}
+          busy={actionBusy}
+          onSelectGoal={(id) => {
+            setSelectedActiveId(id);
+            pendingFrameGoalRef.current = id;
+          }}
+          onCreate={handleCreateGoal}
+          onSteer={handleSteerGoal}
+          onPause={handlePauseGoal}
+          onResume={handleResumeGoal}
+          onCancel={handleCancelGoal}
+          onRefresh={handleRefreshGoal}
+          onEmergencyStop={handleEmergencyStop}
+          onOpenVault={() => onOpenVault?.()}
+        />
+
+        {panelOpen && (
+          <AgentPanel
+            tab={panelTab}
+            onTabChange={setPanelTab}
+            onClose={handleClosePanel}
+            scene={scene}
+            display={display}
+            selectedNode={selectedNode}
+            focusGoal={focusGoal}
+            allGoals={goals}
+            liveSubagents={liveSubagents}
+            onSelectAndFocus={handleSelectAndFocus}
+            heartbeatStatus={heartbeatStatusQuery.data ?? null}
+            onLaunchHeartbeat={async (payload) => {
+              setActionBusy(true);
+              try {
+                const created = await apiClient.launchHeartbeatOrchestrator(payload);
+                upsertGoal(created);
+                setArchivedGoalId(null);
+                setSelectedActiveId(created.id);
+                toast.ok("Orchestrateur Heartbeat lancé.");
+              } catch (err) {
+                toast.error(
+                  err instanceof Error
+                    ? err.message
+                    : "Impossible de lancer l'orchestrateur Heartbeat."
+                );
+              } finally {
+                setActionBusy(false);
+              }
+            }}
+            actionBusy={actionBusy}
+            ventureOverview={venturesQuery.data ?? null}
+            ceoBusy={ceoBusy}
+            onStartCeo={() => runCeoAction(apiClient.startVenturesCeo, "Agent CEO démarré.")}
+            onPauseCeo={() => runCeoAction(apiClient.pauseVenturesCeo, "Agent CEO mis en pause.")}
+            onTickCeo={() => runCeoAction(apiClient.tickVenturesCeo, "Cycle CEO exécuté.")}
+            onUpdateVentureConfig={(patch: Partial<VentureStudioConfigUpdate>) =>
+              runCeoAction(
+                () => apiClient.updateVenturesConfig(patch),
+                "Plafonds Studio enregistrés."
+              )
+            }
+            onPauseVenture={(id) =>
+              runCeoAction(() => apiClient.pauseVenture(id), "Venture mise en pause.")
+            }
+            onResumeVenture={(id) =>
+              runCeoAction(() => apiClient.resumeVenture(id), "Venture relancée.")
+            }
+            onKillVenture={(id) =>
+              runCeoAction(() => apiClient.killVenture(id), "Venture arrêtée.")
+            }
+            onScaleVenture={(id) =>
+              runCeoAction(() => apiClient.scaleVenture(id), "Venture priorisée pour scaling.")
+            }
+            onInspectVentureGoal={handleInspectVentureGoal}
+            spending={spendingPolicyQuery.data ? { frozen: spendingPolicyQuery.data.frozen } : null}
+            onToggleSpending={handleToggleSpending}
+          />
+        )}
       </div>
 
       {/* Tiroir Historique : liste simple ouvrant l'objectif dans la carte principale en lecture seule */}

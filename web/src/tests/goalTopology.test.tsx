@@ -10,7 +10,6 @@ import {
   MAIN_AGENT_NODE_ID,
   TRADING_ORCHESTRATOR_NODE_ID,
   computeAgentScene,
-  layoutAgentScene,
 } from "../lib/agentScene";
 import {
   ORCHESTRATOR_NODE_ID,
@@ -256,14 +255,9 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
       mcpServers: [],
       autonomyPolicy: null,
     });
-    const laidOut = layoutAgentScene(scene);
-    expect(laidOut.positionsById[MAIN_AGENT_NODE_ID].x).toBe(0);
-    expect(laidOut.positionsById[ORCHESTRATOR_NODE_ID].x).toBeGreaterThan(0);
-    expect(laidOut.positionsById.sub_c.x).toBeGreaterThan(laidOut.positionsById.sub_a.x);
-    expect(laidOut.positionsById[VERIFIER_NODE_ID].x).toBeGreaterThan(
-      laidOut.positionsById.sub_c.x
-    );
-    expect(laidOut.edges.every((edge) => edge.d.startsWith("M "))).toBe(true);
+    expect(scene.nodesById[MAIN_AGENT_NODE_ID]).toBeDefined();
+    expect(scene.nodesById[ORCHESTRATOR_NODE_ID]).toBeDefined();
+    expect(scene.nodesById[VERIFIER_NODE_ID]).toBeDefined();
   });
 
   it("affiche la carte unifiée sur GoalsPage, ouvre le détail dans SidePanel et permet de naviguer", async () => {
@@ -298,17 +292,17 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
     const map = await screen.findByTestId("agent-map");
     expect(map).toBeDefined();
 
-    const subBPoint = screen.getByTestId("dag-node-sub_b");
+    const subBPoint = await screen.findByTestId("dag-node-sub_b");
     fireEvent.click(subBPoint);
     const inspector = await screen.findByTestId("goal-node-inspector");
     expect(inspector.textContent).toContain("cargo_check");
     expect(inspector.textContent).toContain(
       "Implémentation sans allocation dynamique sur le thread temps réel."
     );
-    expect(inspector.textContent).toContain("Valider les benchmarks temps réel");
+    expect(inspector.textContent).toContain("Vérification");
 
     const downstreamChip = within(inspector).getByRole("button", {
-      name: /Valider les benchmarks temps réel/i,
+      name: /Vérification/i,
     });
     fireEvent.click(downstreamChip);
     await waitFor(() => {
@@ -410,7 +404,7 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
 
     fireEvent.click(screen.getByTestId("history-open-goal_archived_past"));
     const archiveBanner = await screen.findByTestId("archive-readonly-banner");
-    expect(archiveBanner.textContent).toContain("Objectif terminé");
+    expect(archiveBanner.textContent).toContain("Archive en lecture seule");
     expect(screen.queryByPlaceholderText(/Envoyer une consigne/i)).toBeNull();
 
     fireEvent.click(within(archiveBanner).getByRole("button", { name: /Revenir au direct/i }));
@@ -437,11 +431,11 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
     );
 
     const verifierNode = await screen.findByTestId("dag-node-__verifier__");
-    expect(verifierNode.textContent).toContain("HOCS");
+    expect(verifierNode.textContent).toContain("Vérification");
 
     fireEvent.click(verifierNode);
     const inspector = await screen.findByTestId("goal-node-inspector");
-    expect(inspector.textContent).toContain("Head of Common Sense");
+    expect(inspector.textContent).toContain("Contrôle le résultat avant de te le rendre.");
     expect(inspector.textContent).toContain("Gemini 4 Neon");
     vi.restoreAllMocks();
   });
@@ -613,11 +607,6 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
     expect(
       scene.edges.some((e) => e.fromId === ORCHESTRATOR_NODE_ID && e.toId === "subrole:coder")
     ).toBe(true);
-
-    const laidOut = layoutAgentScene(scene);
-    expect(laidOut.positionsById[MAIN_AGENT_NODE_ID].x).toBe(0);
-    expect(laidOut.positionsById[MAIN_AGENT_NODE_ID].y).toBe(0);
-    expect(laidOut.positionsById["subrole:coder"].weight).toBe(1.0);
   });
 
   it("affiche la carte unifiée sur la page de base de GoalsPage et ouvre l'inspecteur dans SidePanel", async () => {
@@ -679,14 +668,16 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
     const memoryNode = screen.getByTestId("dag-node-agent:memory");
     const mcpNode = screen.getByTestId("dag-node-agent:mcp");
 
-    expect(mainNode.getAttribute("data-availability")).toBe("potential");
-    expect(memoryNode.getAttribute("data-availability")).toBe("potential");
-    expect(mcpNode.getAttribute("data-availability")).toBe("inactive");
+    expect(mainNode.getAttribute("data-state")).toBe("ready");
+    await waitFor(() => {
+      expect(memoryNode.getAttribute("data-state")).toBe("ready");
+    });
+    expect(mcpNode.getAttribute("data-state")).toBe("unconfigured");
 
     fireEvent.click(memoryNode);
     const inspector = await screen.findByTestId("goal-node-inspector");
     expect(inspector.textContent).toContain("Mémoire");
-    expect(inspector.textContent).toContain("En veille · Prêt");
+    expect(inspector.textContent).toContain("Prêt");
 
     vi.restoreAllMocks();
   });
@@ -758,25 +749,16 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
       mcpServers: [],
       autonomyPolicy: null,
     });
-    const multiLaidOut = layoutAgentScene(multiScene);
-    const orchNodes = multiLaidOut.nodes.filter((p) => p.node.kind === "orchestrator");
+    const orchNodes = multiScene.nodes.filter((n) => n.kind === "orchestrator");
     expect(orchNodes.length).toBe(6);
     const activeGoalOrchs = orchNodes.filter(
-      (p) =>
-        p.node.id !== CEO_ORCHESTRATOR_NODE_ID &&
-        p.node.id !== HEARTBEAT_ORCHESTRATOR_NODE_ID &&
-        p.node.id !== TRADING_ORCHESTRATOR_NODE_ID &&
-        p.node.id !== GENERAL_SUBAGENT_NODE_ID
+      (n) =>
+        n.id !== CEO_ORCHESTRATOR_NODE_ID &&
+        n.id !== HEARTBEAT_ORCHESTRATOR_NODE_ID &&
+        n.id !== TRADING_ORCHESTRATOR_NODE_ID &&
+        n.id !== GENERAL_SUBAGENT_NODE_ID
     );
     expect(activeGoalOrchs.length).toBe(2);
-    const r0 = Math.hypot(activeGoalOrchs[0].x, activeGoalOrchs[0].y);
-    const r1 = Math.hypot(activeGoalOrchs[1].x, activeGoalOrchs[1].y);
-    expect(r0).toBeGreaterThan(0);
-    expect(r1).toBeCloseTo(r0, 1);
-    expect(
-      activeGoalOrchs[0].x !== activeGoalOrchs[1].x ||
-        activeGoalOrchs[0].y !== activeGoalOrchs[1].y
-    ).toBe(true);
 
     // En mode historique (pas d'activeGoals passé), une seule session objectif est affichée (+ Heartbeat & TraderBot)
     const historyScene = computeAgentScene({
@@ -845,9 +827,9 @@ describe("Topologie DAG & interface visuelle du Mode Objectif", () => {
       </QueryClientProvider>
     );
 
-    const hud = await screen.findByTestId("active-goal-hud");
-    expect(hud.textContent).toContain("Audit Heartbeat terminé");
-    expect(hud.textContent).toContain("Accompli");
+    const stage = await screen.findByTestId("active-goal-stage");
+    expect(stage.textContent).toContain("Audit Heartbeat terminé");
+    expect(stage.textContent).toContain("Accompli");
     expect(screen.queryByPlaceholderText(/Envoyer une consigne/i)).toBeNull();
     vi.restoreAllMocks();
   });

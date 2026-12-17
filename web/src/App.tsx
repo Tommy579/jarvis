@@ -1818,7 +1818,16 @@ export function App() {
                   onOpenGoals={() => navigate("/goals")}
                 />
               )}
-              {route === "/goals" && <GoalsPage />}
+              {route === "/goals" && (
+                <GoalsPage
+                  onOpenVault={() => {
+                    navigate("/config");
+                    window.setTimeout(() => {
+                      document.getElementById("coffre")?.scrollIntoView({ behavior: "smooth" });
+                    }, 120);
+                  }}
+                />
+              )}
               {route === "/alerts" && (
                 <AlertsApprovalsPage
                   onApproveAction={handleApproveAction}

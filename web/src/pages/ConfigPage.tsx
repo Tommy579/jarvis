@@ -754,7 +754,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
             </p>
 
             {/* Coffre & Monétisation */}
-            <section id="coffre-monetisation" className="settings__section" style={{ marginTop: "1.25rem" }}>
+            <section id="coffre" className="settings__section" style={{ marginTop: "1.25rem" }}>
               <h2>Coffre &amp; Monétisation</h2>
               <p>
                 Clés stockées dans le coffre-fort chiffré (jamais exposées en clair). Utilisez

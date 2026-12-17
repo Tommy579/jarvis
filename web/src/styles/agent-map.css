@@ -593,6 +593,81 @@
   }
 
   /* -------------------------------------------------------------------------
+   * Scène complète de la page Agents
+   * ------------------------------------------------------------------------- */
+
+  .agents-stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    overflow: hidden;
+    background: var(--bg);
+  }
+  .agents-top {
+    position: absolute;
+    z-index: 4;
+    left: 24px;
+    top: 20px;
+    right: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    pointer-events: none;
+  }
+  .agents-top::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    left: -24px;
+    right: -24px;
+    top: -20px;
+    height: 150px;
+    background: linear-gradient(var(--bg) 45%, transparent);
+    opacity: 0.88;
+    pointer-events: none;
+  }
+  .agents-top__row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .agents-top__heading,
+  .agents-top__actions,
+  .agents-top .family-bar,
+  .agents-banners {
+    pointer-events: auto;
+  }
+  .agents-top__title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--text);
+  }
+  .agents-top__summary {
+    margin: 2px 0 0;
+    font-size: var(--fs-md);
+    color: var(--text-2);
+  }
+  .agents-top__actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .agents-banners {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-self: flex-start;
+    max-width: min(560px, 100%);
+  }
+
+  /* -------------------------------------------------------------------------
    * Panneau de détail et journal
    * ------------------------------------------------------------------------- */
 
