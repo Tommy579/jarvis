@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from jarvis_shared.models import Entity, Message, Role, Sensitivity
 
+from .engine import MEMORY_LLM_TIMEOUT_S
 from .entities import normalize_name, provider_trusted_for_memory
 from .schema import utc_now_iso
 
@@ -117,10 +119,13 @@ class MemoryGardener:
                 )
                 calls += 1
                 try:
-                    delta = await router.complete(
-                        role="memory",
-                        messages=[Message(role=Role.USER, content=prompt)],
-                        temperature=0.0,
+                    delta = await asyncio.wait_for(
+                        router.complete(
+                            role="memory",
+                            messages=[Message(role=Role.USER, content=prompt)],
+                            temperature=0.0,
+                        ),
+                        timeout=MEMORY_LLM_TIMEOUT_S,
                     )
                     parsed = self._parse_json_object(delta.text)
                 except Exception:
@@ -167,10 +172,13 @@ class MemoryGardener:
             "Format JSON strict :\n"
             '{"doublons":["fact_..."],"contradictions":[{"garder":"fact_...","archiver":["fact_..."]}],"resume":"..."}'
         )
-        delta = await router.complete(
-            role="memory",
-            messages=[Message(role=Role.USER, content=prompt)],
-            temperature=0.0,
+        delta = await asyncio.wait_for(
+            router.complete(
+                role="memory",
+                messages=[Message(role=Role.USER, content=prompt)],
+                temperature=0.0,
+            ),
+            timeout=MEMORY_LLM_TIMEOUT_S,
         )
         parsed = self._parse_json_object(delta.text)
         if parsed is None:

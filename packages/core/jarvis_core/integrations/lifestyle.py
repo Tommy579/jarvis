@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import html
 import io
 import os
 from typing import Any, Literal
@@ -150,14 +151,17 @@ class LibreFmIntegration(BaseIntegration):
         )
 
         top_artists = [
-            {"name": str(a.get("name") or "").strip(), "playcount": int(a.get("playcount") or 0)}
+            {
+                "name": html.unescape(str(a.get("name") or "")).strip(),
+                "playcount": int(a.get("playcount") or 0),
+            }
             for a in self._as_list((artists_data.get("topartists") or {}).get("artist"))
             if isinstance(a, dict) and a.get("name")
         ]
         top_tracks = [
             {
-                "name": str(t.get("name") or "").strip(),
-                "artist": str((t.get("artist") or {}).get("name") or "").strip(),
+                "name": html.unescape(str(t.get("name") or "")).strip(),
+                "artist": html.unescape(str((t.get("artist") or {}).get("name") or "")).strip(),
                 "playcount": int(t.get("playcount") or 0),
             }
             for t in self._as_list((tracks_data.get("toptracks") or {}).get("track"))
@@ -165,8 +169,8 @@ class LibreFmIntegration(BaseIntegration):
         ]
         recent_tracks = [
             {
-                "name": str(t.get("name") or "").strip(),
-                "artist": str((t.get("artist") or {}).get("#text") or "").strip(),
+                "name": html.unescape(str(t.get("name") or "")).strip(),
+                "artist": html.unescape(str((t.get("artist") or {}).get("#text") or "")).strip(),
             }
             for t in self._as_list((recent_data.get("recenttracks") or {}).get("track"))
             if isinstance(t, dict) and t.get("name")

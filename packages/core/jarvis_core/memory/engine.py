@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -211,6 +213,34 @@ def strip_telegram_suite_prompt_instructions(text: str) -> str:
     return result
 
 
+FACT_CATEGORIES = (
+    "identite", "famille", "relations", "education", "travail", "projet", "preferences",
+    "outils", "finances", "sante", "logement", "objectifs", "regles", "contact", "jarvis",
+)  # fmt: skip
+_CATEGORY_SYNONYMS = {
+    "outil": "outils", "tool": "outils", "tools": "outils",
+    "preference": "preferences", "gouts": "preferences", "gout": "preferences",
+    "preference_projet": "projet", "projets": "projet", "technique": "projet",
+    "etudes": "education", "etude": "education", "ecole": "education",
+    "ami": "relations", "amis": "relations", "amitie": "relations",
+    "objectif": "objectifs", "regle": "regles", "finance": "finances",
+}  # fmt: skip
+
+
+def normalize_category(raw: str | None) -> str:
+    """Ramene les variantes libres du LLM (accents, pluriels, synonymes) a une categorie stable."""
+    folded = unicodedata.normalize("NFKD", (raw or "").strip().lower())
+    key = "".join(c for c in folded if not unicodedata.combining(c)).replace(" ", "_")
+    if not key:
+        return "general"
+    return _CATEGORY_SYNONYMS.get(key, key)
+
+
+# Plafond d'un appel LLM du role 'memory' : sans lui, un appel bloque (reseau lent,
+# client Gemini sans timeout) laissait la tache d'extraction ou de jardinage pendue a jamais.
+MEMORY_LLM_TIMEOUT_S = 90.0
+
+
 class MemoryEngine:
     """Orchestre les 5 couches de memoire d'JARVIS 2.0."""
 
@@ -374,7 +404,7 @@ class MemoryEngine:
             predicate=predicate,
             object=obj,
             text=natural_text,
-            category=category,
+            category=normalize_category(category),
             confidence=confidence,
             source=source,
             sensitivity=sensitivity,
@@ -712,17 +742,22 @@ class MemoryEngine:
             f"{cands_block}"
             "Format JSON strict :\n"
             '{"entities":[{"name":"...","type":"soi|personne|projet|lieu|organisation|outil|sujet","aliases":["..."]}],'
-            '"facts":[{"entity":"...","predicate":"...","object":"...","text":"...","category":"...","importance":0.5,'
+            '"facts":[{"entity":"...","predicate":"...","object":"...","text":"...","category":"'
+            + "|".join(FACT_CATEGORIES)
+            + '","importance":0.5,'
             '"confidence":0.9,"sensitivity":"normal|prive|tres_prive","remplace":"fact_xxx ou null"}],'
             '"links":[{"source":"...","relation":"...","target":"..."}]}\n'
             'Dans le doute ou si aucun fait durable n\'est present, reponds {"entities":[],"facts":[],"links":[]}.\n\n'
             f"Utilisateur : {user_text}\nAssistant : {assistant_text}"
         )
         try:
-            delta = await router.complete(
-                role="memory",
-                messages=[Message(role=Role.USER, content=prompt)],
-                temperature=0.0,
+            delta = await asyncio.wait_for(
+                router.complete(
+                    role="memory",
+                    messages=[Message(role=Role.USER, content=prompt)],
+                    temperature=0.0,
+                ),
+                timeout=MEMORY_LLM_TIMEOUT_S,
             )
             return self.apply_extracted_facts_json(delta.text)
         except Exception:
