@@ -8,7 +8,7 @@ import os
 from typing import Any, Literal
 
 import httpx
-from jarvis_shared.rest_models import FactCreate
+from jarvis_shared.rest_models import FactCreate, FactUpdate
 
 from ..memory.schema import MemoryDatabase
 from .base import (
@@ -56,149 +56,127 @@ class SpotifyIntegration(BaseIntegration):
         return {"ok": True, "connected": self.connected}
 
 
-class ListenBrainzIntegration(BaseIntegration):
-    id = "listenbrainz"
-    name = "ListenBrainz (Apple Music)"
+class LibreFmIntegration(BaseIntegration):
+    """Ecoutes Apple Music scrobblees (ex. via Finale) sur Libre.fm.
+
+    Libre.fm reprend l'API Last.fm 2.0 mais sans cle API : seul le pseudo est requis.
+    Le service limite le debit, d'ou un nombre d'appels volontairement reduit.
+    """
+
+    id = "librefm"
+    name = "Libre.fm (Apple Music)"
     priority = 3
     description = (
-        "Analyse des gouts musicaux et historique d'ecoute Apple Music via l'API gratuite ListenBrainz."
+        "Analyse des gouts musicaux et historique d'ecoute Apple Music via l'API gratuite Libre.fm."
     )
     auth_type: Literal["oauth", "api_key", "url", "csv"] = "api_key"
 
-    API_URL = "https://api.listenbrainz.org"
-    _PERIOD_MAP: dict[str, str] = {
-        "overall": "all_time",
-        "all_time": "all_time",
-        "7day": "week",
-        "week": "week",
-        "1month": "month",
-        "month": "month",
-        "3month": "quarter",
-        "quarter": "quarter",
-        "6month": "half_yearly",
-        "half_yearly": "half_yearly",
-        "12month": "year",
-        "year": "year",
-    }
+    API_URL = "https://libre.fm/2.0/"
 
     def __init__(self, enabled: bool = False) -> None:
         super().__init__(enabled=enabled)
-        self.username = os.environ.get("LISTENBRAINZ_USERNAME", "").strip()
-        self.user_token = os.environ.get("LISTENBRAINZ_TOKEN", "").strip()
+        self.username = os.environ.get("LIBREFM_USERNAME", "").strip()
         self.connected = bool(self.username)
 
     def get_authorize_url(self) -> str | None:
-        return "https://listenbrainz.org/settings/"
+        return "https://libre.fm/"
 
     def tools(self) -> list[str]:
         return ["music_taste_profile"]
 
-    async def _get(
+    async def _request(
         self,
-        path: str,
-        params: dict[str, Any] | None = None,
+        method: str,
+        extra_params: dict[str, Any] | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> dict[str, Any]:
-        headers: dict[str, str] = {"User-Agent": "JARVIS/2.0 (personal-assistant)"}
-        if self.user_token:
-            headers["Authorization"] = f"Token {self.user_token}"
-        url = f"{self.API_URL}{path}"
+        params: dict[str, Any] = {"method": method, "format": "json", **(extra_params or {})}
+        headers = {"User-Agent": "JARVIS/2.0 (personal-assistant)"}
         try:
             if client is not None:
-                resp = await client.get(url, params=params, headers=headers, timeout=10.0)
+                resp = await client.get(self.API_URL, params=params, headers=headers, timeout=10.0)
             else:
                 async with httpx.AsyncClient(timeout=10.0) as local_client:
-                    resp = await local_client.get(url, params=params, headers=headers)
-            if resp.status_code == 204:
-                return {"payload": {}}
-            if resp.status_code >= 400:
-                return {"error": resp.status_code, "message": resp.text[:200]}
+                    resp = await local_client.get(self.API_URL, params=params, headers=headers)
+            if resp.status_code == 429:
+                return {
+                    "error": 429,
+                    "message": "Libre.fm limite les requetes, reessaie plus tard.",
+                }
             data = resp.json()
         except Exception as exc:
             return {"error": 0, "message": str(exc)}
+        if isinstance(data, dict) and data.get("error"):
+            return data
+        if resp.status_code >= 400:
+            return {"error": resp.status_code, "message": resp.text[:200]}
         return data if isinstance(data, dict) else {"error": 0, "message": "Reponse invalide"}
+
+    @staticmethod
+    def _as_list(value: Any) -> list[Any]:
+        # L'API renvoie un objet seul (et non une liste) quand il n'y a qu'un resultat.
+        if isinstance(value, dict):
+            return [value]
+        return value if isinstance(value, list) else []
 
     async def analyze_taste(
         self,
-        period: str = "quarter",
+        period: str = "3month",
         limit: int = 10,
         client: httpx.AsyncClient | None = None,
     ) -> dict[str, Any]:
         if not self.username:
-            return {"ok": False, "error": "LISTENBRAINZ_USERNAME requis."}
+            return {"ok": False, "error": "LIBREFM_USERNAME requis."}
 
-        lb_range = self._PERIOD_MAP.get(period, "quarter")
-
-        artists_data = await self._get(
-            f"/1/stats/user/{self.username}/artists",
-            {"range": lb_range, "count": limit},
+        artists_data = await self._request(
+            "user.gettopartists",
+            {"user": self.username, "period": period, "limit": limit},
             client=client,
         )
         if artists_data.get("error"):
             return {
                 "ok": False,
-                "error": str(artists_data.get("message") or "Erreur API ListenBrainz"),
+                "error": str(artists_data.get("message") or "Erreur API Libre.fm"),
             }
-
-        tracks_data = await self._get(
-            f"/1/stats/user/{self.username}/recordings",
-            {"range": lb_range, "count": limit},
+        tracks_data = await self._request(
+            "user.gettoptracks",
+            {"user": self.username, "period": period, "limit": limit},
             client=client,
         )
-        recent_data = await self._get(
-            f"/1/user/{self.username}/listens",
-            {"count": min(limit, 15)},
+        recent_data = await self._request(
+            "user.getrecenttracks",
+            {"user": self.username, "limit": min(limit, 15)},
             client=client,
         )
 
-        raw_artists = ((artists_data.get("payload") or {}).get("artists")) or []
         top_artists = [
-            {
-                "name": str(a.get("artist_name") or "").strip(),
-                "playcount": int(a.get("listen_count") or 0),
-            }
-            for a in raw_artists
-            if isinstance(a, dict) and a.get("artist_name")
+            {"name": str(a.get("name") or "").strip(), "playcount": int(a.get("playcount") or 0)}
+            for a in self._as_list((artists_data.get("topartists") or {}).get("artist"))
+            if isinstance(a, dict) and a.get("name")
         ]
-
-        raw_tracks = ((tracks_data.get("payload") or {}).get("recordings")) or []
         top_tracks = [
             {
-                "name": str(t.get("track_name") or "").strip(),
-                "artist": str(t.get("artist_name") or "").strip(),
-                "playcount": int(t.get("listen_count") or 0),
+                "name": str(t.get("name") or "").strip(),
+                "artist": str((t.get("artist") or {}).get("name") or "").strip(),
+                "playcount": int(t.get("playcount") or 0),
             }
-            for t in raw_tracks
-            if isinstance(t, dict) and t.get("track_name")
+            for t in self._as_list((tracks_data.get("toptracks") or {}).get("track"))
+            if isinstance(t, dict) and t.get("name")
         ]
-
-        raw_recent = ((recent_data.get("payload") or {}).get("listens")) or []
-        recent_tracks: list[dict[str, str]] = []
-        for item in raw_recent:
-            if not isinstance(item, dict):
-                continue
-            meta = item.get("track_metadata") or {}
-            tname = str(meta.get("track_name") or "").strip()
-            aname = str(meta.get("artist_name") or "").strip()
-            if tname:
-                recent_tracks.append({"name": tname, "artist": aname})
-
-        # Si les stats agregees sont encore vides (nouveau compte), deduire les artistes depuis les ecoutes recentes
-        if not top_artists and recent_tracks:
-            counts: dict[str, int] = {}
-            for rt in recent_tracks:
-                if rt["artist"]:
-                    counts[rt["artist"]] = counts.get(rt["artist"], 0) + 1
-            top_artists = [
-                {"name": name, "playcount": cnt}
-                for name, cnt in sorted(counts.items(), key=lambda kv: kv[1], reverse=True)[:limit]
-            ]
+        recent_tracks = [
+            {
+                "name": str(t.get("name") or "").strip(),
+                "artist": str((t.get("artist") or {}).get("#text") or "").strip(),
+            }
+            for t in self._as_list((recent_data.get("recenttracks") or {}).get("track"))
+            if isinstance(t, dict) and t.get("name")
+        ]
 
         artist_names = ", ".join(str(a["name"]) for a in top_artists[:5])
         track_names = ", ".join(str(t["name"]) for t in (top_tracks or recent_tracks)[:3])
         summary_parts = []
         if artist_names:
-            summary_parts.append(f"Artistes favoris ({lb_range}) : {artist_names}")
+            summary_parts.append(f"Artistes favoris ({period}) : {artist_names}")
         if track_names:
             summary_parts.append(f"Titres recents/favoris : {track_names}")
         summary = " ; ".join(summary_parts) if summary_parts else "Aucune ecoute trouvee."
@@ -206,7 +184,7 @@ class ListenBrainzIntegration(BaseIntegration):
         return {
             "ok": True,
             "username": self.username,
-            "period": lb_range,
+            "period": period,
             "top_artists": top_artists,
             "top_tracks": top_tracks,
             "recent_tracks": recent_tracks,
@@ -217,27 +195,12 @@ class ListenBrainzIntegration(BaseIntegration):
         if not self.enabled:
             return {"skipped": True, "reason": "disabled"}
         if not self.connected:
-            return {
-                "ok": False,
-                "connected": False,
-                "error": "LISTENBRAINZ_USERNAME manquant.",
-            }
-        profile = await self.analyze_taste(period="quarter", limit=10)
+            return {"ok": False, "connected": False, "error": "LIBREFM_USERNAME manquant."}
+        profile = await self.analyze_taste(period="3month", limit=10)
         if not profile.get("ok"):
             return {"ok": False, "connected": True, "error": profile.get("error")}
         if profile["top_artists"] or profile["recent_tracks"]:
-            db.create_fact(
-                FactCreate(
-                    subject="Tom",
-                    predicate="gouts_musicaux",
-                    object=profile["summary"][:200],
-                    text=profile["summary"],
-                    category="preferences",
-                    confidence=0.9,
-                    source=self.id,
-                    sensitivity="normal",
-                )
-            )
+            self._store_taste_fact(db, profile["summary"])
         self.mark_synced()
         return {
             "ok": True,
@@ -245,6 +208,30 @@ class ListenBrainzIntegration(BaseIntegration):
             "top_artists": len(profile["top_artists"]),
             "recent_tracks": len(profile["recent_tracks"]),
         }
+
+    def _store_taste_fact(self, db: MemoryDatabase, summary: str) -> None:
+        """Un seul fait 'gouts_musicaux' actif : le nouveau remplace (supersede) l'ancien."""
+        previous = [
+            f
+            for f in db.list_facts(category="preferences", limit=500)
+            if f.predicate == "gouts_musicaux" and f.source == self.id
+        ]
+        if any(f.text == summary for f in previous):
+            return
+        new_fact = db.create_fact(
+            FactCreate(
+                subject="Tom",
+                predicate="gouts_musicaux",
+                object=summary[:200],
+                text=summary,
+                category="preferences",
+                confidence=0.9,
+                source=self.id,
+                sensitivity="normal",
+            )
+        )
+        for old in previous:
+            db.update_fact(old.id, FactUpdate(superseded_by=new_fact.id))
 
 
 class HealthIntegration(BaseIntegration):

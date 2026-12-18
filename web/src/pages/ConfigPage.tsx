@@ -2349,7 +2349,9 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
                                 >
                                   {isUrlAuth
                                     ? `Ouvrir ${item.name}`
-                                    : `Obtenir la clé sur ${item.name}`}
+                                    : item.id === "librefm"
+                                      ? "Ouvrir Libre.fm"
+                                      : `Obtenir la clé sur ${item.name}`}
                                 </a>
                               </div>
                             )}
@@ -2368,6 +2370,15 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
                                 onChange={(e) => setCfgUrl(e.target.value)}
                               />
                             )}
+                            {item.id === "librefm" && (
+                              <input
+                                type="text"
+                                className="input input--sm mono"
+                                placeholder="Pseudo Libre.fm (celui utilisé dans Finale)"
+                                value={cfgClientId}
+                                onChange={(e) => setCfgClientId(e.target.value)}
+                              />
+                            )}
                             {isFinance ? (
                               <textarea
                                 className="textarea mono"
@@ -2377,7 +2388,8 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
                                 onChange={(e) => setCfgCsv(e.target.value)}
                               />
                             ) : (
-                              (!isUrlAuth || needsTokenWithUrl) && (
+                              (!isUrlAuth || needsTokenWithUrl) &&
+                              item.id !== "librefm" && (
                                 <input
                                   type="password"
                                   className="input input--sm mono"

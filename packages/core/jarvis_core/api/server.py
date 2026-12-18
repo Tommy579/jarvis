@@ -59,8 +59,6 @@ from jarvis_shared.rest_models import (
     FactCreate,
     FactRecord,
     FactUpdate,
-    MemoryEntityCard,
-    MemoryGraph,
     GoalCreate,
     GoalRecord,
     GoalSecretSubmitRequest,
@@ -68,7 +66,9 @@ from jarvis_shared.rest_models import (
     GoalWakeRequest,
     IntegrationInfo,
     MCPServerStatus,
+    MemoryEntityCard,
     MemoryExport,
+    MemoryGraph,
     OnboardingAnswerRequest,
     OnboardingStatus,
     PersonRecord,
@@ -127,7 +127,7 @@ from ..integrations import (
     HealthIntegration,
     HomeAssistantIntegration,
     IntegrationRegistry,
-    ListenBrainzIntegration,
+    LibreFmIntegration,
     NotionIntegration,
     OutlookCalendarIntegration,
     OutlookMailIntegration,
@@ -202,9 +202,9 @@ from ..security import (
     verify_session_cookie,
 )
 from ..skills import get_default_skills_dir, load_skills
-from .tiktok_routes import register_tiktok_routes
 from ..updates import check_for_update
 from ..voice_profiles import VoiceProfileStore, decode_audio_to_16k
+from .tiktok_routes import register_tiktok_routes
 
 logger = logging.getLogger(__name__)
 
@@ -613,7 +613,7 @@ class JarvisCoreState:
                 NotionIntegration(),
                 WeatherTransportIntegration(enabled=True),
                 SpotifyIntegration(),
-                ListenBrainzIntegration(),
+                LibreFmIntegration(),
                 TikTokIntegration(),
                 HealthIntegration(),
                 FinanceIntegration(),
@@ -4528,23 +4528,19 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 return connector.info()
             else:
                 raise HTTPException(status_code=400, detail="Identifiant ou jeton Spotify requis.")
-        elif isinstance(connector, ListenBrainzIntegration):
+        elif isinstance(connector, LibreFmIntegration):
             raw_user = (client_id or url or "").strip()
             if raw_user.startswith(("http://", "https://")):
                 raw_user = raw_user.rstrip("/").split("/")[-1]
             raw_user = raw_user.lstrip("@").strip()
-            if raw_user:
-                connector.username = raw_user
-                _persist_env("LISTENBRAINZ_USERNAME", raw_user)
-            if token:
-                connector.user_token = token
-                _persist_env("LISTENBRAINZ_TOKEN", token)
-            if not raw_user and not token:
+            if not raw_user:
                 raise HTTPException(
                     status_code=400,
-                    detail="Nom d'utilisateur ListenBrainz (LISTENBRAINZ_USERNAME) requis.",
+                    detail="Nom d'utilisateur Libre.fm (LIBREFM_USERNAME) requis.",
                 )
-            connector.connected = bool(connector.username)
+            connector.username = raw_user
+            _persist_env("LIBREFM_USERNAME", raw_user)
+            connector.connected = True
         elif isinstance(connector, TikTokIntegration):
             if client_id:
                 _persist_env("TIKTOK_CLIENT_KEY", client_id)

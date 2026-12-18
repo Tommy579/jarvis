@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field, field_validator
 from ..integrations.apple_calendar import AppleCalendarIntegration
 from ..integrations.gmail import GmailIntegration
 from ..integrations.google_calendar import GoogleCalendarIntegration
-from ..integrations.lifestyle import ListenBrainzIntegration
+from ..integrations.lifestyle import LibreFmIntegration
 from ..integrations.outlook import OutlookCalendarIntegration, OutlookMailIntegration
 from ..integrations.tiktok import TikTokIntegration
 from ..integrations.tiktok_queue import write_sidecar
@@ -88,7 +88,7 @@ class TradingStatusArgs(BaseModel):
 class MusicTasteProfileArgs(BaseModel):
     period: Literal["overall", "7day", "1month", "3month", "6month", "12month"] = Field(
         default="3month",
-        description="Periode d'analyse des ecoutes Last.fm.",
+        description="Periode d'analyse des ecoutes Libre.fm.",
     )
     limit: int = Field(default=10, ge=1, le=25, description="Nombre max d'artistes/titres.")
 
@@ -1784,8 +1784,8 @@ class IntegrationToolkit:
         }
 
     async def music_taste_profile(self, args: MusicTasteProfileArgs) -> dict[str, Any]:
-        """Analyse les gouts musicaux Apple Music via ListenBrainz."""
-        connector = ListenBrainzIntegration(enabled=True)
+        """Analyse les gouts musicaux Apple Music via Libre.fm."""
+        connector = LibreFmIntegration(enabled=True)
         return await connector.analyze_taste(period=args.period, limit=args.limit)
 
     def register_all(self, registry: Any) -> None:
@@ -1793,7 +1793,7 @@ class IntegrationToolkit:
         specs: list[tuple[str, str, type[BaseModel], Any, RiskLevel, bool, str | None]] = [
             (
                 "music_taste_profile",
-                "Analyse les gouts musicaux et ecoutes recentes Apple Music via ListenBrainz (artistes, titres).",
+                "Analyse les gouts musicaux et ecoutes recentes Apple Music via Libre.fm (artistes, titres).",
                 MusicTasteProfileArgs,
                 self.music_taste_profile,
                 RiskLevel.READ_ONLY,
