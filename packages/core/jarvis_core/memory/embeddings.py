@@ -12,6 +12,16 @@ DEFAULT_FASTEMBED_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-
 _FASTEMBED_CACHE: dict[str, Any] = {}
 
 
+def fastembed_cache_dir() -> str:
+    """Cache persistant du modele : le defaut de fastembed (/tmp) est vide a chaque
+    redemarrage, ce qui forcait un re-telechargement bloquant au lancement de Jarvis."""
+    explicit = os.environ.get("FASTEMBED_CACHE_PATH", "").strip()
+    if explicit:
+        return os.path.expanduser(explicit)
+    base = os.environ.get("XDG_CACHE_HOME", "").strip() or os.path.expanduser("~/.cache")
+    return os.path.join(base, "jarvis", "fastembed")
+
+
 def _should_enable_fastembed(explicit: bool | None) -> bool:
     if explicit is not None:
         return explicit
@@ -43,7 +53,7 @@ class EmbeddingEngine:
                 if cached is None:
                     from fastembed import TextEmbedding  # type: ignore
 
-                    cached = TextEmbedding(model_name=model_name)
+                    cached = TextEmbedding(model_name=model_name, cache_dir=fastembed_cache_dir())
                     _FASTEMBED_CACHE[model_name] = cached
                 self._fastembed_model = cached
             except Exception:
