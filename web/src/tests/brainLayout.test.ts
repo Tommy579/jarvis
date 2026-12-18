@@ -117,4 +117,12 @@ describe("brainLayout", () => {
     expect(big).toBeGreaterThan(small);
     expect(self).toBeGreaterThanOrEqual(big);
   });
+
+  it("forme une scissure interhémisphérique et un cervelet distinct", () => {
+    // Sur le dessus du cortex, x=0 est creusé par la scissure par rapport aux deux hémisphères.
+    expect(brainDistance([0, 0.72, 0.1])).toBeGreaterThan(brainDistance([0.32, 0.72, 0.1]));
+    // Le cervelet bilobé est bien à l'intérieur sous le lobe occipital.
+    expect(brainDistance([0.24, -0.4, -0.58])).toBeLessThan(1);
+    expect(brainDistance([-0.24, -0.4, -0.58])).toBeLessThan(1);
+  });
 });

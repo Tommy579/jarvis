@@ -4,7 +4,7 @@ import { apiClient } from "../api/client";
 import { Icon } from "../components/Icon";
 import { QueryErrorBanner } from "../components/QueryErrorBanner";
 import { BrainView } from "../components/memory-brain/BrainView";
-import { ConfirmButton, EmptyState, PageHeader, Segmented, Skeleton } from "../components/ui";
+import { ConfirmButton, EmptyState, Segmented, Skeleton } from "../components/ui";
 import { errorMessage, toast } from "../store/useToastStore";
 import type { SensitivityLevel } from "../types/generated";
 
@@ -125,27 +125,6 @@ export function MemoryOnboardingPage() {
 
   return (
     <section className="page" aria-label="Mémoire et Onboarding">
-      <PageHeader
-        title="Mémoire et Onboarding"
-        description="Le cerveau de Jarvis : ses fiches reliées entre elles, les faits retenus, le wiki, tes proches et le questionnaire de profil."
-        actions={
-          <>
-            <button type="button" className="btn" onClick={() => handleExport("json")}>
-              <Icon name="download" size={15} />
-              Export JSON
-            </button>
-            <button
-              type="button"
-              className="btn btn--primary"
-              onClick={() => handleExport("md")}
-            >
-              <Icon name="download" size={15} />
-              Export Markdown
-            </button>
-          </>
-        }
-      />
-
       <div className="tabs-bar">
         <Segmented<TabId>
           label="Sections de la mémoire"
@@ -160,6 +139,20 @@ export function MemoryOnboardingPage() {
             { value: "onboarding", label: "Questionnaire" },
           ]}
         />
+        <div className="cluster">
+          <button type="button" className="btn" onClick={() => handleExport("json")}>
+            <Icon name="download" size={15} />
+            Export JSON
+          </button>
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={() => handleExport("md")}
+          >
+            <Icon name="download" size={15} />
+            Export Markdown
+          </button>
+        </div>
       </div>
 
       {tab === "brain" && <BrainView />}

@@ -127,7 +127,7 @@ from ..integrations import (
     HealthIntegration,
     HomeAssistantIntegration,
     IntegrationRegistry,
-    LastFmIntegration,
+    ListenBrainzIntegration,
     NotionIntegration,
     OutlookCalendarIntegration,
     OutlookMailIntegration,
@@ -613,7 +613,7 @@ class JarvisCoreState:
                 NotionIntegration(),
                 WeatherTransportIntegration(enabled=True),
                 SpotifyIntegration(),
-                LastFmIntegration(),
+                ListenBrainzIntegration(),
                 TikTokIntegration(),
                 HealthIntegration(),
                 FinanceIntegration(),
@@ -4528,23 +4528,23 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 return connector.info()
             else:
                 raise HTTPException(status_code=400, detail="Identifiant ou jeton Spotify requis.")
-        elif isinstance(connector, LastFmIntegration):
+        elif isinstance(connector, ListenBrainzIntegration):
             raw_user = (client_id or url or "").strip()
             if raw_user.startswith(("http://", "https://")):
                 raw_user = raw_user.rstrip("/").split("/")[-1]
             raw_user = raw_user.lstrip("@").strip()
-            if token:
-                connector.api_key = token
-                _persist_env("LASTFM_API_KEY", token)
             if raw_user:
                 connector.username = raw_user
-                _persist_env("LASTFM_USERNAME", raw_user)
-            if not token and not raw_user:
+                _persist_env("LISTENBRAINZ_USERNAME", raw_user)
+            if token:
+                connector.user_token = token
+                _persist_env("LISTENBRAINZ_TOKEN", token)
+            if not raw_user and not token:
                 raise HTTPException(
                     status_code=400,
-                    detail="Cle API Last.fm (LASTFM_API_KEY) ou nom d'utilisateur requis.",
+                    detail="Nom d'utilisateur ListenBrainz (LISTENBRAINZ_USERNAME) requis.",
                 )
-            connector.connected = bool(connector.api_key and connector.username)
+            connector.connected = bool(connector.username)
         elif isinstance(connector, TikTokIntegration):
             if client_id:
                 _persist_env("TIKTOK_CLIENT_KEY", client_id)

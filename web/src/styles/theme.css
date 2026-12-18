@@ -6652,7 +6652,7 @@
 
   .brain-stage {
     position: relative;
-    min-height: clamp(420px, 68vh, 760px);
+    min-height: clamp(460px, 75vh, 840px);
     border: 1px solid var(--line);
     border-radius: var(--r-lg);
     overflow: hidden;
@@ -6723,7 +6723,7 @@
     border-radius: var(--r-lg);
     background: var(--surface);
     padding: var(--sp-4);
-    max-height: clamp(420px, 68vh, 760px);
+    max-height: clamp(460px, 75vh, 840px);
     overflow-y: auto;
     overscroll-behavior: contain;
   }

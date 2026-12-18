@@ -56,6 +56,7 @@ export function typeColor(type: string, scheme: ResolvedScheme): string {
 
 export interface ScenePalette {
   shell: string;
+  shellSulcus: string;
   shellOpacity: number;
   edge: string;
   edgeActive: string;
@@ -63,6 +64,18 @@ export interface ScenePalette {
 
 export function scenePalette(scheme: ResolvedScheme): ScenePalette {
   return scheme === "dark"
-    ? { shell: "#8aa1bb", shellOpacity: 0.55, edge: "#8ea2b8", edgeActive: "#9fe0ff" }
-    : { shell: "#5f7590", shellOpacity: 0.6, edge: "#7d8ea3", edgeActive: "#1673b8" };
+    ? {
+        shell: "#8aa1bb",
+        shellSulcus: "#3d5066",
+        shellOpacity: 0.55,
+        edge: "#8ea2b8",
+        edgeActive: "#9fe0ff",
+      }
+    : {
+        shell: "#5f7590",
+        shellSulcus: "#93a5ba",
+        shellOpacity: 0.6,
+        edge: "#7d8ea3",
+        edgeActive: "#1673b8",
+      };
 }

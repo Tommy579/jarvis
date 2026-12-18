@@ -6,7 +6,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from jarvis_core.api.server import JarvisCoreState, create_app
-from jarvis_core.integrations.lifestyle import LastFmIntegration
+from jarvis_core.integrations.lifestyle import ListenBrainzIntegration
 from jarvis_core.memory.schema import MemoryDatabase
 from jarvis_core.tools.integrations import IntegrationToolkit, MusicTasteProfileArgs
 from jarvis_core.tools.registry import ToolRegistry
@@ -14,102 +14,99 @@ from jarvis_core.tools.registry import ToolRegistry
 ROOT_DIR = Path(__file__).resolve().parents[1]
 
 
-def _mock_lastfm_transport() -> httpx.MockTransport:
+def _mock_listenbrainz_transport() -> httpx.MockTransport:
     def _handler(request: httpx.Request) -> httpx.Response:
-        method = request.url.params.get("method", "")
-        if method == "user.gettopartists":
+        path = request.url.path
+        if path.endswith("/artists"):
             payload: dict[str, Any] = {
-                "topartists": {
-                    "artist": [
-                        {"name": "Daft Punk", "playcount": "120"},
-                        {"name": "Justice", "playcount": "85"},
+                "payload": {
+                    "artists": [
+                        {"artist_name": "Daft Punk", "listen_count": 120},
+                        {"artist_name": "Justice", "listen_count": 85},
                     ]
                 }
             }
-        elif method == "user.gettoptracks":
+        elif path.endswith("/recordings"):
             payload = {
-                "toptracks": {
-                    "track": [
-                        {"name": "Veridis Quo", "playcount": "45", "artist": {"name": "Daft Punk"}}
+                "payload": {
+                    "recordings": [
+                        {
+                            "track_name": "Veridis Quo",
+                            "artist_name": "Daft Punk",
+                            "listen_count": 45,
+                        }
                     ]
                 }
             }
-        elif method == "user.getrecenttracks":
+        elif path.endswith("/listens"):
             payload = {
-                "recenttracks": {
-                    "track": [
-                        {"name": "Genesis", "artist": {"#text": "Justice"}}
-                    ]
-                }
-            }
-        elif method == "artist.gettoptags":
-            payload = {
-                "toptags": {
-                    "tag": [
-                        {"name": "electronic", "count": 100},
-                        {"name": "french house", "count": 80},
-                        {"name": "seen live", "count": 50},
+                "payload": {
+                    "listens": [
+                        {
+                            "track_metadata": {
+                                "track_name": "Genesis",
+                                "artist_name": "Justice",
+                            }
+                        }
                     ]
                 }
             }
         else:
-            payload = {"error": 3, "message": "Invalid Method"}
+            return httpx.Response(404, text="{}")
         return httpx.Response(200, text=json.dumps(payload))
 
     return httpx.MockTransport(_handler)
 
 
 async def test_analyze_taste_and_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LASTFM_API_KEY", "lfm-key-123")
-    monkeypatch.setenv("LASTFM_USERNAME", "tom_apple")
-    integration = LastFmIntegration(enabled=True)
+    monkeypatch.setenv("LISTENBRAINZ_USERNAME", "tom_apple")
+    integration = ListenBrainzIntegration(enabled=True)
     assert integration.connected is True
 
-    async with httpx.AsyncClient(transport=_mock_lastfm_transport()) as client:
+    async with httpx.AsyncClient(transport=_mock_listenbrainz_transport()) as client:
         res = await integration.analyze_taste(period="3month", limit=5, client=client)
 
     assert res["ok"] is True
     assert res["username"] == "tom_apple"
+    assert res["period"] == "quarter"
     assert [a["name"] for a in res["top_artists"]] == ["Daft Punk", "Justice"]
     assert res["top_tracks"][0]["name"] == "Veridis Quo"
     assert res["recent_tracks"][0]["name"] == "Genesis"
-    assert "electronic" in res["top_genres"]
-    assert "seen live" not in res["top_genres"]
     assert "Daft Punk" in res["summary"]
 
     db = MemoryDatabase(tmp_path / "jarvis.db")
     monkeypatch.setattr(
         integration,
         "analyze_taste",
-        lambda period="3month", limit=10: _fake_taste_result(),
+        lambda period="quarter", limit=10: _fake_taste_result(),
     )
     sync_res = await integration.sync(db)
     assert sync_res["ok"] is True
     facts = db.list_facts(query="Daft Punk")
-    assert any(f.predicate == "gouts_musicaux" and f.source == "lastfm" for f in facts)
+    assert any(f.predicate == "gouts_musicaux" and f.source == "listenbrainz" for f in facts)
 
 
 async def _fake_taste_result() -> dict[str, Any]:
     return {
         "ok": True,
         "username": "tom_apple",
-        "period": "3month",
+        "period": "quarter",
         "top_artists": [{"name": "Daft Punk", "playcount": 120}],
-        "top_tracks": [],
+        "top_tracks": [{"name": "Veridis Quo", "artist": "Daft Punk", "playcount": 45}],
         "recent_tracks": [],
-        "top_genres": ["electronic"],
-        "summary": "Artistes favoris (3month) : Daft Punk ; Genres dominants : electronic",
+        "summary": "Artistes favoris (quarter) : Daft Punk ; Titres recents/favoris : Veridis Quo",
     }
 
 
 async def test_music_taste_profile_tool_registered(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LASTFM_API_KEY", "lfm-key-123")
-    monkeypatch.setenv("LASTFM_USERNAME", "tom_apple")
+    monkeypatch.setenv("LISTENBRAINZ_USERNAME", "tom_apple")
 
-    async def _patched_analyze(self: LastFmIntegration, period: str = "3month", limit: int = 10) -> dict[str, Any]:
+    async def _patched_analyze(
+        self: ListenBrainzIntegration, period: str = "quarter", limit: int = 10
+    ) -> dict[str, Any]:
         return await _fake_taste_result()
 
-    monkeypatch.setattr(LastFmIntegration, "analyze_taste", _patched_analyze)
+    monkeypatch.setattr(ListenBrainzIntegration, "analyze_taste", _patched_analyze)
 
     registry = ToolRegistry()
     toolkit = IntegrationToolkit()
@@ -121,8 +118,8 @@ async def test_music_taste_profile_tool_registered(monkeypatch: pytest.MonkeyPat
     assert out["top_artists"][0]["name"] == "Daft Punk"
 
 
-def test_configure_lastfm_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("JARVIS_API_TOKEN", "test-lfm-token")
+def test_configure_listenbrainz_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JARVIS_API_TOKEN", "test-lb-token")
     monkeypatch.setenv("JARVIS_ENV_PATH", str(tmp_path / ".env"))
     state = JarvisCoreState(
         data_dir=tmp_path / "data",
@@ -130,22 +127,22 @@ def test_configure_lastfm_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         legacy_profile_path=tmp_path / "none.json",
     )
     client = TestClient(create_app(state))
-    headers = {"Authorization": "Bearer test-lfm-token"}
+    headers = {"Authorization": "Bearer test-lb-token"}
 
     resp = client.post(
-        "/api/integrations/lastfm/configure",
+        "/api/integrations/listenbrainz/configure",
         headers=headers,
-        json={"token": "api-abc", "url": "https://www.last.fm/user/tom_music/"},
+        json={"url": "https://listenbrainz.org/user/tom_music/"},
     )
     assert resp.status_code == 200
     data = resp.json()
-    assert data["id"] == "lastfm"
+    assert data["id"] == "listenbrainz"
     assert data["connected"] is True
 
     resp2 = client.post(
-        "/api/integrations/lastfm/configure",
+        "/api/integrations/listenbrainz/configure",
         headers=headers,
-        json={"client_id": "@tom_autre"},
+        json={"client_id": "@tom_autre", "token": "opt-token"},
     )
     assert resp2.status_code == 200
     assert resp2.json()["connected"] is True

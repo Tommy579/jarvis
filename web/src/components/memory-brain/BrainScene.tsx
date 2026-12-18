@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, type RefObject } from "react";
 import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
 import * as THREE from "three";
 import type { ResolvedScheme } from "../../lib/colorScheme";
-import { nodeRadius, sampleBrainShell, type Vec3 } from "../../lib/brainLayout";
+import { brainGyriFactor, nodeRadius, sampleBrainShell, type Vec3 } from "../../lib/brainLayout";
 import type { MemoryGraph, MemoryGraphNode } from "../../types/generated";
 import { scenePalette, typeColor } from "./brainPalette";
 
@@ -35,9 +35,11 @@ interface Controls {
   pointerInside: boolean;
   lastX: number;
   lastY: number;
+  downX: number;
+  downY: number;
 }
 
-const SHELL_POINTS = 5200;
+const SHELL_POINTS = 9600;
 const MIN_DIST = 2.1;
 const MAX_DIST = 6;
 
@@ -50,14 +52,52 @@ function damp(current: number, target: number, rate: number, dt: number): number
   return current + (target - current) * (1 - Math.exp(-rate * dt));
 }
 
+function createDotTexture(): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = 32;
+  canvas.height = 32;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const grad = ctx.createRadialGradient(16, 16, 1, 16, 16, 16);
+  grad.addColorStop(0, "rgba(255,255,255,1)");
+  grad.addColorStop(0.65, "rgba(255,255,255,0.85)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 32, 32);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function Shell({ scheme, reducedMotion }: { scheme: ResolvedScheme; reducedMotion: boolean }) {
+  const palette = scenePalette(scheme);
+  const positions = useMemo(() => sampleBrainShell(SHELL_POINTS), []);
   const geometry = useMemo(() => {
     const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(sampleBrainShell(SHELL_POINTS), 3));
+    g.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     return g;
-  }, []);
+  }, [positions]);
+
+  useEffect(() => {
+    const cSulcus = new THREE.Color(palette.shellSulcus);
+    const cGyrus = new THREE.Color(palette.shell);
+    const tmp = new THREE.Color();
+    const colors = new Float32Array(positions.length);
+    for (let i = 0; i < positions.length; i += 3) {
+      const f = brainGyriFactor([positions[i], positions[i + 1], positions[i + 2]]);
+      tmp.copy(cSulcus).lerp(cGyrus, f);
+      colors[i] = tmp.r;
+      colors[i + 1] = tmp.g;
+      colors[i + 2] = tmp.b;
+    }
+    geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  }, [geometry, positions, palette.shell, palette.shellSulcus]);
+
+  const dotTexture = useMemo(() => createDotTexture(), []);
+  useEffect(() => () => dotTexture?.dispose(), [dotTexture]);
+
   const material = useRef<THREE.PointsMaterial>(null);
-  const palette = scenePalette(scheme);
   useEffect(() => () => geometry.dispose(), [geometry]);
   useFrame((_, dt) => {
     const m = material.current;
@@ -70,8 +110,10 @@ function Shell({ scheme, reducedMotion }: { scheme: ResolvedScheme; reducedMotio
     <points geometry={geometry} raycast={() => null}>
       <pointsMaterial
         ref={material}
-        color={palette.shell}
-        size={0.016}
+        vertexColors
+        map={dotTexture ?? undefined}
+        alphaTest={0.01}
+        size={0.024}
         sizeAttenuation
         transparent
         opacity={reducedMotion ? palette.shellOpacity : 0}
@@ -177,9 +219,8 @@ function NodeMesh({
   return (
     <group position={position}>
       <mesh
-        ref={mesh}
         geometry={SPHERE}
-        scale={reducedMotion ? targetScale : 0.0001}
+        scale={Math.max(targetScale * 1.8, 0.075)}
         onPointerOver={(e: ThreeEvent<PointerEvent>) => {
           e.stopPropagation();
           onHover(node.id);
@@ -190,6 +231,14 @@ function NodeMesh({
           if (controls.current?.moved) return;
           onSelect(node.id);
         }}
+      >
+        <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+      </mesh>
+      <mesh
+        ref={mesh}
+        geometry={SPHERE}
+        scale={reducedMotion ? targetScale : 0.0001}
+        raycast={() => null}
       >
         <meshBasicMaterial color={color} transparent opacity={targetOpacity} />
       </mesh>
@@ -308,10 +357,10 @@ export function BrainScene(props: BrainSceneProps) {
   const root = useRef<THREE.Group>(null);
   const container = useRef<HTMLDivElement>(null);
   const controls = useRef<Controls>({
-    rotY: -1.2,
-    rotX: 0.08,
-    targetY: -1.2,
-    targetX: 0.08,
+    rotY: -1.05,
+    rotX: 0.14,
+    targetY: -1.05,
+    targetX: 0.14,
     distance: 4.2,
     targetDistance: 3.6,
     dragging: false,
@@ -319,7 +368,34 @@ export function BrainScene(props: BrainSceneProps) {
     pointerInside: false,
     lastX: 0,
     lastY: 0,
+    downX: 0,
+    downY: 0,
   });
+
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const c = controls.current;
+      if (!c.dragging) return;
+      if (Math.hypot(e.clientX - c.downX, e.clientY - c.downY) > 5) c.moved = true;
+      const dx = e.clientX - c.lastX;
+      const dy = e.clientY - c.lastY;
+      c.lastX = e.clientX;
+      c.lastY = e.clientY;
+      c.targetY += dx * 0.008;
+      c.targetX = Math.max(-0.9, Math.min(0.9, c.targetX + dy * 0.006));
+    };
+    const onPointerUp = () => {
+      controls.current.dragging = false;
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+    };
+  }, []);
 
   useEffect(() => {
     const el = container.current;
@@ -355,28 +431,14 @@ export function BrainScene(props: BrainSceneProps) {
         c.moved = false;
         c.lastX = e.clientX;
         c.lastY = e.clientY;
-        (e.currentTarget as HTMLDivElement).setPointerCapture?.(e.pointerId);
-      }}
-      onPointerMove={(e) => {
-        const c = controls.current;
-        if (!c.dragging) return;
-        const dx = e.clientX - c.lastX;
-        const dy = e.clientY - c.lastY;
-        if (Math.abs(dx) + Math.abs(dy) > 3) c.moved = true;
-        c.lastX = e.clientX;
-        c.lastY = e.clientY;
-        c.targetY += dx * 0.008;
-        c.targetX = Math.max(-0.9, Math.min(0.9, c.targetX + dy * 0.006));
-      }}
-      onPointerUp={() => {
-        controls.current.dragging = false;
+        c.downX = e.clientX;
+        c.downY = e.clientY;
       }}
       onPointerEnter={() => {
         controls.current.pointerInside = true;
       }}
       onPointerLeave={() => {
         controls.current.pointerInside = false;
-        controls.current.dragging = false;
       }}
     >
       <Canvas

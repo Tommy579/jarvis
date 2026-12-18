@@ -1,7 +1,8 @@
 /**
- * Geometrie du « cerveau » de la memoire : forme (deux hemispheres + cervelet),
- * placement deterministe des fiches par zone selon leur type, et echantillonnage
- * de l'ecorce en nuage de points. Aucune dependance a Three.js : tout est testable.
+ * Geometrie anatomique du « cerveau » de la memoire : deux hemispheres avec
+ * lobes frontaux/occipitaux effiles, lobes temporaux, scissure de Sylvius,
+ * scissure interhemispherique, cervelet bilobe et tronc cerebral.
+ * Aucune dependance a Three.js : tout est testable.
  *
  * Reperes : x = gauche/droite, y = haut, z = avant (front).
  */
@@ -9,50 +10,114 @@ import type { MemoryGraph, MemoryGraphNode } from "../types/generated";
 
 export type Vec3 = [number, number, number];
 
-interface Part {
-  center: Vec3;
-  radii: Vec3;
-  /** Base aplatie : en dessous de ce y, on est hors de la partie. */
-  floorY?: number;
+function smin(a: number, b: number, k: number): number {
+  const h = Math.max(k - Math.abs(a - b), 0) / k;
+  return Math.min(a, b) - h * h * k * 0.25;
 }
 
-const HEMI_X = 0.56;
-const HEMI_RADII: Vec3 = [0.6, 0.74, 1.12];
-const HEMI_FLOOR = -0.45;
+function smax(a: number, b: number, k: number): number {
+  return -smin(-a, -b, k);
+}
 
-const PARTS: Part[] = [
-  { center: [-HEMI_X, 0.08, 0], radii: HEMI_RADII, floorY: HEMI_FLOOR },
-  { center: [HEMI_X, 0.08, 0], radii: HEMI_RADII, floorY: HEMI_FLOOR },
-  { center: [0, -0.58, -0.72], radii: [0.62, 0.3, 0.4] },
-];
+function hemisphereDistance(p: Vec3, side: 1 | -1): number {
+  const [x, y, z] = p;
+  const frontTaper = Math.max(0, z - 0.15);
+  const backTaper = Math.max(0, -0.35 - z);
+  const taperX = Math.max(0.58, 1 - 0.28 * frontTaper * frontTaper - 0.34 * backTaper * backTaper);
 
-function partValue(p: Vec3, part: Part): number {
-  const dx = (p[0] - part.center[0]) / part.radii[0];
-  const dy = (p[1] - part.center[1]) / part.radii[1];
-  const dz = (p[2] - part.center[2]) / part.radii[2];
-  const e = Math.sqrt(dx * dx + dy * dy + dz * dz);
-  if (part.floorY !== undefined && p[1] < part.floorY) {
-    return Math.max(e, 1 + (part.floorY - p[1]) * 4);
+  const cx = side * 0.37 * taperX;
+  const rx = 0.44 * taperX;
+  const ry = 0.62;
+  const rz = 1.04;
+  const cy = 0.14 - 0.06 * z * z;
+
+  let dCortex = Math.hypot((x - cx) / rx, (y - cy) / ry, z / rz);
+
+  // Base ventrale courbee : arche orbitaire a l'avant, arche tentorielle a l'arriere.
+  const orbitalFloor = -0.24 + 0.22 * Math.max(0, z - 0.20) ** 2;
+  const tentorialFloor = -0.28 + 0.32 * Math.max(0, -0.25 - z) ** 2;
+  const floor = Math.max(orbitalFloor, tentorialFloor, -0.32);
+  if (y < floor + 0.1) {
+    dCortex = smax(dCortex, 1 + (floor - y) * 2.5, 0.08);
   }
-  return e;
+
+  // Lobe temporal legerement incline vers l'avant.
+  const ly = y + 0.19 + 0.16 * (z - 0.04);
+  const dTemp = Math.hypot((x - side * 0.50) / 0.30, ly / 0.25, (z - 0.04) / 0.50);
+  let dHemi = smin(dCortex, dTemp, 0.16);
+
+  // Scissure de Sylvius sur la face laterale.
+  const absX = Math.abs(x);
+  if (absX > 0.32) {
+    const sideMask = Math.min(1, (absX - 0.32) / 0.22);
+    const zMask = Math.exp(-((z - 0.08) * (z - 0.08)) / 0.20);
+    const sylvianY = -0.03 - 0.18 * (z - 0.08);
+    dHemi += 0.065 * sideMask * zMask * Math.exp(-((y - sylvianY) * (y - sylvianY)) / 0.008);
+  }
+
+  return dHemi;
 }
 
 /** ≤ 1 a l'interieur du cerveau, 1 sur l'ecorce, > 1 dehors. */
 export function brainDistance(p: Vec3): number {
-  let best = Infinity;
-  for (const part of PARTS) best = Math.min(best, partValue(p, part));
-  return best;
+  const [x, y, z] = p;
+  const dLeft = hemisphereDistance(p, -1);
+  const dRight = hemisphereDistance(p, 1);
+  let dBrain = smin(dLeft, dRight, 0.06);
+
+  // Scissure interhemispherique sur l'ecorce externe (preserve le corps calleux au centre).
+  const radial = Math.hypot(y - 0.05, z);
+  if (radial > 0.30) {
+    const outerMask = Math.min(1, (radial - 0.30) / 0.22);
+    dBrain += 0.14 * outerMask * Math.exp(-(x * x) / 0.006);
+  }
+
+  // Cervelet bilobe niche sous le lobe occipital.
+  const dCerL = Math.hypot((x + 0.24) / 0.30, (y + 0.40) / 0.21, (z + 0.58) / 0.27);
+  const dCerR = Math.hypot((x - 0.24) / 0.30, (y + 0.40) / 0.21, (z + 0.58) / 0.27);
+  const dCer = smin(dCerL, dCerR, 0.12);
+  dBrain = smin(dBrain, dCer, 0.08);
+
+  // Tronc cerebral discret.
+  const stemZ = -0.22 - 0.25 * (y + 0.38);
+  const dStem = Math.hypot(x / 0.13, (y + 0.54) / 0.26, (z - stemZ) / 0.14);
+  dBrain = smin(dBrain, dStem, 0.10);
+
+  return dBrain;
+}
+
+/** Facteur de relief cortical dans [0, 1] : 0 dans les sillons, 1 sur les gyri. */
+export function brainGyriFactor(p: Vec3): number {
+  const [x, y, z] = p;
+  // Tronc cerebral lisse.
+  if (y < -0.35 && z > -0.40 && Math.abs(x) < 0.22) {
+    return 0.55;
+  }
+  // Cervelet : fines stries horizontales (folia).
+  if (y < -0.24 && z < -0.34) {
+    const folia = Math.sin(y * 56 + z * 10 + Math.sin(x * 8) * 0.6);
+    return 0.35 + 0.55 * (0.5 + 0.5 * folia);
+  }
+  // Cortex : circonvolutions sinueuses (sillons fins, gyri bombes).
+  const warpX = x + 0.12 * Math.sin(z * 5.2 + y * 4.1);
+  const warpY = y + 0.12 * Math.sin(x * 5.7 - z * 3.8);
+  const warpZ = z + 0.12 * Math.cos(x * 4.6 + y * 5.1);
+  const w1 = Math.sin(warpX * 14.5 + warpZ * 9.5);
+  const w2 = Math.sin(warpY * 13.0 - warpZ * 11.0 + warpX * 5.0);
+  const wave = 0.55 * w1 + 0.45 * w2;
+  const ridge = 1 - Math.abs(wave);
+  return Math.max(0, Math.min(1, ridge * ridge));
 }
 
 /** Zone de chaque type : (x relatif a l'hemisphere, y, z). Tom est au coeur. */
 const REGION_ANCHORS: Record<string, Vec3> = {
   soi: [0, 0.05, 0],
-  projet: [0.5, 0.25, 0.72], // lobe frontal
-  personne: [0.78, -0.25, 0.22], // lobes temporaux
-  outil: [0.45, 0.52, -0.28], // lobe parietal
-  organisation: [0.7, 0.18, -0.48],
-  lieu: [0.42, 0.08, -0.86], // lobe occipital
-  sujet: [0.3, -0.58, -0.72], // cervelet
+  projet: [0.38, 0.18, 0.62], // lobe frontal
+  personne: [0.56, -0.18, 0.08], // lobes temporaux
+  outil: [0.38, 0.44, -0.18], // lobe parietal
+  organisation: [0.48, 0.12, -0.42],
+  lieu: [0.32, 0.04, -0.72], // lobe occipital
+  sujet: [0.24, -0.40, -0.58], // cervelet
 };
 
 export function regionAnchor(type: string, hemisphere: 1 | -1): Vec3 {
@@ -83,26 +148,28 @@ function mulberry32(seed: number): () => number {
 /** Ramene un point dans le cerveau, legerement sous l'ecorce. */
 function constrain(p: Vec3, limit = 0.92): Vec3 {
   if (brainDistance(p) <= limit) return p;
-  let bestPart = PARTS[0];
-  let bestValue = Infinity;
-  for (const part of PARTS) {
-    const v = partValue(p, part);
-    if (v < bestValue) {
-      bestValue = v;
-      bestPart = part;
-    }
+  const center: Vec3 =
+    p[1] < -0.25 && p[2] < -0.35
+      ? [p[0] >= 0 ? 0.2 : -0.2, -0.4, -0.58]
+      : [0, 0.05, 0];
+
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 10; i++) {
+    const mid = (lo + hi) * 0.5;
+    const q: Vec3 = [
+      center[0] + (p[0] - center[0]) * mid,
+      center[1] + (p[1] - center[1]) * mid,
+      center[2] + (p[2] - center[2]) * mid,
+    ];
+    if (brainDistance(q) <= limit) lo = mid;
+    else hi = mid;
   }
-  const c = bestPart.center;
-  let q: Vec3 = [p[0], p[1], p[2]];
-  if (bestPart.floorY !== undefined && q[1] < bestPart.floorY + 0.04) {
-    q[1] = bestPart.floorY + 0.04;
-  }
-  const v = partValue(q, bestPart);
-  if (v > limit) {
-    const k = limit / v;
-    q = [c[0] + (q[0] - c[0]) * k, c[1] + (q[1] - c[1]) * k, c[2] + (q[2] - c[2]) * k];
-  }
-  return q;
+  return [
+    center[0] + (p[0] - center[0]) * lo,
+    center[1] + (p[1] - center[1]) * lo,
+    center[2] + (p[2] - center[2]) * lo,
+  ];
 }
 
 export function nodeRadius(
@@ -191,27 +258,60 @@ export function sampleBrainShell(count: number, seed = 7): Float32Array {
   const out = new Float32Array(count * 3);
   let filled = 0;
   let guard = 0;
+
   while (filled < count && guard < count * 40) {
     guard++;
     const r = rng();
-    const part = r < 0.43 ? PARTS[0] : r < 0.86 ? PARTS[1] : PARTS[2];
+    let origin: Vec3;
+    let hemiSide: -1 | 1 | 0;
+    if (r < 0.42) {
+      origin = [-0.36, 0.08, 0.02];
+      hemiSide = -1;
+    } else if (r < 0.84) {
+      origin = [0.36, 0.08, 0.02];
+      hemiSide = 1;
+    } else if (r < 0.95) {
+      origin = [rng() < 0.5 ? -0.22 : 0.22, -0.40, -0.58];
+      hemiSide = 0;
+    } else {
+      origin = [0, -0.54, -0.22];
+      hemiSide = 0;
+    }
+
     const u = rng() * 2 - 1;
     const theta = rng() * Math.PI * 2;
     const s = Math.sqrt(1 - u * u);
     const dir: Vec3 = [s * Math.cos(theta), u, s * Math.sin(theta)];
-    const gyri =
-      1 + 0.03 * Math.sin(dir[0] * 11 + dir[2] * 7) * Math.sin(dir[1] * 9 - dir[2] * 5);
-    const depth = 0.975 + rng() * 0.025;
-    const p: Vec3 = [
-      part.center[0] + dir[0] * part.radii[0] * gyri * depth,
-      part.center[1] + dir[1] * part.radii[1] * gyri * depth,
-      part.center[2] + dir[2] * part.radii[2] * gyri * depth,
+
+    let lo = 0.05;
+    let hi = 1.65;
+    for (let i = 0; i < 9; i++) {
+      const mid = (lo + hi) * 0.5;
+      const test: Vec3 = [
+        origin[0] + dir[0] * mid,
+        origin[1] + dir[1] * mid,
+        origin[2] + dir[2] * mid,
+      ];
+      if (brainDistance(test) <= 1) lo = mid;
+      else hi = mid;
+    }
+
+    const t = (lo + hi) * 0.5;
+    const q: Vec3 = [
+      origin[0] + dir[0] * t,
+      origin[1] + dir[1] * t,
+      origin[2] + dir[2] * t,
     ];
-    if (part.floorY !== undefined && p[1] < part.floorY) continue;
-    // Garder la scissure entre les hemispheres et ne pas dessiner les surfaces internes.
-    if (part !== PARTS[2] && Math.abs(p[0]) < 0.05) continue;
-    const others = PARTS.filter((q) => q !== part);
-    if (others.some((q) => partValue(p, q) < 0.97)) continue;
+
+    // Rejeter les rayons hemispheriques qui traversent le plan median.
+    if (hemiSide !== 0 && q[0] * hemiSide < -0.03) continue;
+
+    const relief = (brainGyriFactor(q) - 0.5) * 0.055;
+    const p: Vec3 = [
+      q[0] + dir[0] * relief,
+      q[1] + dir[1] * relief,
+      q[2] + dir[2] * relief,
+    ];
     out.set(p, filled * 3);
     filled++;
   }

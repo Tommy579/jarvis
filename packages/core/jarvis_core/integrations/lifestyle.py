@@ -56,164 +56,160 @@ class SpotifyIntegration(BaseIntegration):
         return {"ok": True, "connected": self.connected}
 
 
-class LastFmIntegration(BaseIntegration):
-    id = "lastfm"
-    name = "Last.fm (Apple Music)"
+class ListenBrainzIntegration(BaseIntegration):
+    id = "listenbrainz"
+    name = "ListenBrainz (Apple Music)"
     priority = 3
-    description = "Analyse des gouts musicaux et historique d'ecoute Apple Music via l'API Last.fm."
+    description = (
+        "Analyse des gouts musicaux et historique d'ecoute Apple Music via l'API gratuite ListenBrainz."
+    )
     auth_type: Literal["oauth", "api_key", "url", "csv"] = "api_key"
 
-    API_URL = "https://ws.audioscrobbler.com/2.0/"
-    _IGNORED_TAGS = frozenset({"seen live", "favorites", "favourite", "albums i own"})
+    API_URL = "https://api.listenbrainz.org"
+    _PERIOD_MAP: dict[str, str] = {
+        "overall": "all_time",
+        "all_time": "all_time",
+        "7day": "week",
+        "week": "week",
+        "1month": "month",
+        "month": "month",
+        "3month": "quarter",
+        "quarter": "quarter",
+        "6month": "half_yearly",
+        "half_yearly": "half_yearly",
+        "12month": "year",
+        "year": "year",
+    }
 
     def __init__(self, enabled: bool = False) -> None:
         super().__init__(enabled=enabled)
-        self.api_key = os.environ.get("LASTFM_API_KEY", "").strip()
-        self.username = os.environ.get("LASTFM_USERNAME", "").strip()
-        self.connected = bool(self.api_key and self.username)
+        self.username = os.environ.get("LISTENBRAINZ_USERNAME", "").strip()
+        self.user_token = os.environ.get("LISTENBRAINZ_TOKEN", "").strip()
+        self.connected = bool(self.username)
 
     def get_authorize_url(self) -> str | None:
-        return "https://www.last.fm/api/account/create"
+        return "https://listenbrainz.org/settings/"
 
     def tools(self) -> list[str]:
         return ["music_taste_profile"]
 
-    async def _request(
+    async def _get(
         self,
-        method: str,
-        extra_params: dict[str, Any] | None = None,
+        path: str,
+        params: dict[str, Any] | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> dict[str, Any]:
-        params: dict[str, Any] = {
-            "method": method,
-            "api_key": self.api_key,
-            "format": "json",
-            **(extra_params or {}),
-        }
+        headers: dict[str, str] = {"User-Agent": "JARVIS/2.0 (personal-assistant)"}
+        if self.user_token:
+            headers["Authorization"] = f"Token {self.user_token}"
+        url = f"{self.API_URL}{path}"
         try:
             if client is not None:
-                resp = await client.get(self.API_URL, params=params, timeout=10.0)
+                resp = await client.get(url, params=params, headers=headers, timeout=10.0)
             else:
                 async with httpx.AsyncClient(timeout=10.0) as local_client:
-                    resp = await local_client.get(self.API_URL, params=params)
+                    resp = await local_client.get(url, params=params, headers=headers)
+            if resp.status_code == 204:
+                return {"payload": {}}
+            if resp.status_code >= 400:
+                return {"error": resp.status_code, "message": resp.text[:200]}
             data = resp.json()
         except Exception as exc:
             return {"error": 0, "message": str(exc)}
-        if isinstance(data, dict) and data.get("error"):
-            return data
-        if resp.status_code >= 400:
-            return {"error": resp.status_code, "message": resp.text[:200]}
         return data if isinstance(data, dict) else {"error": 0, "message": "Reponse invalide"}
 
     async def analyze_taste(
         self,
-        period: str = "3month",
+        period: str = "quarter",
         limit: int = 10,
         client: httpx.AsyncClient | None = None,
     ) -> dict[str, Any]:
-        if not self.api_key or not self.username:
-            return {"ok": False, "error": "LASTFM_API_KEY et LASTFM_USERNAME requis."}
+        if not self.username:
+            return {"ok": False, "error": "LISTENBRAINZ_USERNAME requis."}
 
-        artists_data = await self._request(
-            "user.gettopartists",
-            {"user": self.username, "period": period, "limit": limit},
+        lb_range = self._PERIOD_MAP.get(period, "quarter")
+
+        artists_data = await self._get(
+            f"/1/stats/user/{self.username}/artists",
+            {"range": lb_range, "count": limit},
             client=client,
         )
         if artists_data.get("error"):
             return {
                 "ok": False,
-                "error": str(artists_data.get("message") or "Erreur API Last.fm"),
+                "error": str(artists_data.get("message") or "Erreur API ListenBrainz"),
             }
 
-        tracks_data = await self._request(
-            "user.gettoptracks",
-            {"user": self.username, "period": period, "limit": limit},
+        tracks_data = await self._get(
+            f"/1/stats/user/{self.username}/recordings",
+            {"range": lb_range, "count": limit},
             client=client,
         )
-        recent_data = await self._request(
-            "user.getrecenttracks",
-            {"user": self.username, "limit": min(limit, 10)},
+        recent_data = await self._get(
+            f"/1/user/{self.username}/listens",
+            {"count": min(limit, 15)},
             client=client,
         )
 
-        raw_artists = (artists_data.get("topartists") or {}).get("artist") or []
-        if isinstance(raw_artists, dict):
-            raw_artists = [raw_artists]
+        raw_artists = ((artists_data.get("payload") or {}).get("artists")) or []
         top_artists = [
             {
-                "name": str(a.get("name") or "").strip(),
-                "playcount": int(a.get("playcount") or 0),
+                "name": str(a.get("artist_name") or "").strip(),
+                "playcount": int(a.get("listen_count") or 0),
             }
             for a in raw_artists
-            if isinstance(a, dict) and a.get("name")
+            if isinstance(a, dict) and a.get("artist_name")
         ]
 
-        raw_tracks = (tracks_data.get("toptracks") or {}).get("track") or []
-        if isinstance(raw_tracks, dict):
-            raw_tracks = [raw_tracks]
+        raw_tracks = ((tracks_data.get("payload") or {}).get("recordings")) or []
         top_tracks = [
             {
-                "name": str(t.get("name") or "").strip(),
-                "artist": str((t.get("artist") or {}).get("name") or "").strip(),
-                "playcount": int(t.get("playcount") or 0),
+                "name": str(t.get("track_name") or "").strip(),
+                "artist": str(t.get("artist_name") or "").strip(),
+                "playcount": int(t.get("listen_count") or 0),
             }
             for t in raw_tracks
-            if isinstance(t, dict) and t.get("name")
+            if isinstance(t, dict) and t.get("track_name")
         ]
 
-        raw_recent = (recent_data.get("recenttracks") or {}).get("track") or []
-        if isinstance(raw_recent, dict):
-            raw_recent = [raw_recent]
-        recent_tracks = [
-            {
-                "name": str(t.get("name") or "").strip(),
-                "artist": str((t.get("artist") or {}).get("#text") or "").strip(),
-            }
-            for t in raw_recent
-            if isinstance(t, dict) and t.get("name")
-        ]
+        raw_recent = ((recent_data.get("payload") or {}).get("listens")) or []
+        recent_tracks: list[dict[str, str]] = []
+        for item in raw_recent:
+            if not isinstance(item, dict):
+                continue
+            meta = item.get("track_metadata") or {}
+            tname = str(meta.get("track_name") or "").strip()
+            aname = str(meta.get("artist_name") or "").strip()
+            if tname:
+                recent_tracks.append({"name": tname, "artist": aname})
 
-        genre_scores: dict[str, int] = {}
-        for artist in top_artists[:5]:
-            tags_data = await self._request(
-                "artist.gettoptags",
-                {"artist": artist["name"]},
-                client=client,
-            )
-            raw_tags = (tags_data.get("toptags") or {}).get("tag") or []
-            if isinstance(raw_tags, dict):
-                raw_tags = [raw_tags]
-            for tag in raw_tags[:5]:
-                if not isinstance(tag, dict):
-                    continue
-                tag_name = str(tag.get("name") or "").strip().lower()
-                if not tag_name or tag_name in self._IGNORED_TAGS:
-                    continue
-                genre_scores[tag_name] = genre_scores.get(tag_name, 0) + max(
-                    1, int(tag.get("count") or 1)
-                )
-
-        top_genres = [
-            g for g, _ in sorted(genre_scores.items(), key=lambda kv: kv[1], reverse=True)[:8]
-        ]
+        # Si les stats agregees sont encore vides (nouveau compte), deduire les artistes depuis les ecoutes recentes
+        if not top_artists and recent_tracks:
+            counts: dict[str, int] = {}
+            for rt in recent_tracks:
+                if rt["artist"]:
+                    counts[rt["artist"]] = counts.get(rt["artist"], 0) + 1
+            top_artists = [
+                {"name": name, "playcount": cnt}
+                for name, cnt in sorted(counts.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+            ]
 
         artist_names = ", ".join(str(a["name"]) for a in top_artists[:5])
-        genre_names = ", ".join(top_genres[:5])
+        track_names = ", ".join(str(t["name"]) for t in (top_tracks or recent_tracks)[:3])
         summary_parts = []
         if artist_names:
-            summary_parts.append(f"Artistes favoris ({period}) : {artist_names}")
-        if genre_names:
-            summary_parts.append(f"Genres dominants : {genre_names}")
+            summary_parts.append(f"Artistes favoris ({lb_range}) : {artist_names}")
+        if track_names:
+            summary_parts.append(f"Titres recents/favoris : {track_names}")
         summary = " ; ".join(summary_parts) if summary_parts else "Aucune ecoute trouvee."
 
         return {
             "ok": True,
             "username": self.username,
-            "period": period,
+            "period": lb_range,
             "top_artists": top_artists,
             "top_tracks": top_tracks,
             "recent_tracks": recent_tracks,
-            "top_genres": top_genres,
             "summary": summary,
         }
 
@@ -224,12 +220,12 @@ class LastFmIntegration(BaseIntegration):
             return {
                 "ok": False,
                 "connected": False,
-                "error": "LASTFM_API_KEY ou LASTFM_USERNAME manquant.",
+                "error": "LISTENBRAINZ_USERNAME manquant.",
             }
-        profile = await self.analyze_taste(period="3month", limit=10)
+        profile = await self.analyze_taste(period="quarter", limit=10)
         if not profile.get("ok"):
             return {"ok": False, "connected": True, "error": profile.get("error")}
-        if profile["top_artists"] or profile["top_genres"]:
+        if profile["top_artists"] or profile["recent_tracks"]:
             db.create_fact(
                 FactCreate(
                     subject="Tom",
@@ -247,7 +243,7 @@ class LastFmIntegration(BaseIntegration):
             "ok": True,
             "connected": True,
             "top_artists": len(profile["top_artists"]),
-            "top_genres": profile["top_genres"],
+            "recent_tracks": len(profile["recent_tracks"]),
         }
 
 

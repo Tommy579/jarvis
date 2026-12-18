@@ -10,7 +10,7 @@ from .home_assistant import HomeAssistantIntegration
 from .lifestyle import (
     FinanceIntegration,
     HealthIntegration,
-    LastFmIntegration,
+    ListenBrainzIntegration,
     SpotifyIntegration,
 )
 from .notion import NotionIntegration
@@ -29,7 +29,7 @@ __all__ = [
     "HealthIntegration",
     "HomeAssistantIntegration",
     "IntegrationRegistry",
-    "LastFmIntegration",
+    "ListenBrainzIntegration",
     "NotionIntegration",
     "OutlookCalendarIntegration",
     "OutlookMailIntegration",
