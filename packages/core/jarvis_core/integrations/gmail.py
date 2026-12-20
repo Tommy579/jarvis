@@ -127,9 +127,7 @@ class GmailIntegration(GoogleOAuthIntegration):
         _walk(payload)
         return "\n".join(plain_parts), "\n".join(html_parts)
 
-    async def get_message(
-        self, message_id: str, *, include_body: bool = False
-    ) -> dict[str, Any]:
+    async def get_message(self, message_id: str, *, include_body: bool = False) -> dict[str, Any]:
         if not self.access_token:
             return {}
         safe_id = quote(str(message_id).strip(), safe="")

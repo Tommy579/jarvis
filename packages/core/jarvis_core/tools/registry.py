@@ -287,7 +287,7 @@ TOOL_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ),
     "tiktok": (
         ("tiktok_",),
-        ("tiktok", "tik tok", "publie", "publier", "poster", "video", "vidéo", "reels", "short"),
+        ("tiktok", "tik tok", "video", "vidéo", "reels", "short", "blocky", "projet"),
     ),
     # Ecriture et execution : sans ces deux familles, le sous-ensemble d'outils retirait
     # write_file et run_command du schema a chaque tour, donc l'agent ne pouvait plus ni

@@ -33,7 +33,6 @@ from ..integrations.google_calendar import GoogleCalendarIntegration
 from ..integrations.lifestyle import LibreFmIntegration
 from ..integrations.outlook import OutlookCalendarIntegration, OutlookMailIntegration
 from ..integrations.tiktok import TikTokIntegration
-from ..integrations.tiktok_queue import write_sidecar
 from ..integrations.trading_bot import read_trading_status
 from ..sandbox_runner import execute_in_sandbox, get_active_sandbox_url
 from .autonomy import ACTIVE_GOAL_ID, ACTIVE_MISSION_WORKDIR, extract_domain
@@ -91,30 +90,6 @@ class MusicTasteProfileArgs(BaseModel):
         description="Periode d'analyse des ecoutes Libre.fm.",
     )
     limit: int = Field(default=10, ge=1, le=25, description="Nombre max d'artistes/titres.")
-
-
-class TikTokCreatorInfoArgs(BaseModel):
-    pass
-
-
-class TikTokPreparePostArgs(BaseModel):
-    video_name: str = Field(
-        ...,
-        min_length=1,
-        description="Nom du fichier video dans jarvis-data/tiktok/pretes/ (ex. final.mp4).",
-    )
-    caption: str = Field(
-        ..., max_length=2200, description="Legende proposee (texte + hashtags)."
-    )
-    is_aigc: bool = Field(
-        default=True, description="La video contient du contenu genere par IA."
-    )
-
-
-class TikTokPublishStatusArgs(BaseModel):
-    publish_id: str = Field(
-        ..., min_length=1, description="Identifiant publish_id retourne par TikTok."
-    )
 
 
 class WaitForVerificationCodeArgs(BaseModel):
@@ -459,9 +434,7 @@ class IntegrationToolkit:
         browser_toolkit: Any = None,
         checkout_driver: Any = None,
         http_client: httpx.AsyncClient | None = None,
-        tiktok_data_dir: Path | None = None,
     ) -> None:
-        self._tiktok_data_dir = tiktok_data_dir
         self._sleep_fn = sleep_fn or asyncio.sleep
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
         self.secret_vault = secret_vault
@@ -797,59 +770,6 @@ class IntegrationToolkit:
             history_limit=args.history_limit,
             audit_limit=args.audit_limit,
         )
-
-    def _get_tiktok_connector(self) -> TikTokIntegration | None:
-        token = self._tiktok_token()
-        if not token:
-            return None
-        return TikTokIntegration(access_token=token, enabled=True)
-
-    async def tiktok_creator_info(self, _args: TikTokCreatorInfoArgs) -> dict[str, Any]:
-        connector = self._get_tiktok_connector()
-        if connector is None:
-            return {
-                "ok": False,
-                "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations).",
-            }
-        try:
-            return await connector.get_creator_info()
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-
-    async def tiktok_prepare_post(self, args: TikTokPreparePostArgs) -> dict[str, Any]:
-        """Prepare une publication (legende, label IA) sans rien publier : l'humain publie."""
-        if self._tiktok_data_dir is None:
-            return {"ok": False, "error": "Dossier TikTok indisponible."}
-        try:
-            sidecar = write_sidecar(
-                self._tiktok_data_dir,
-                args.video_name,
-                caption=args.caption,
-                is_aigc=args.is_aigc,
-            )
-        except FileNotFoundError:
-            return {
-                "ok": False,
-                "error": "Video introuvable dans jarvis-data/tiktok/pretes/.",
-            }
-        return {
-            "ok": True,
-            "video_name": args.video_name,
-            "sidecar": str(sidecar),
-            "next_step": "La publication se fait par un clic humain dans le panneau TikTok.",
-        }
-
-    async def tiktok_publish_status(self, args: TikTokPublishStatusArgs) -> dict[str, Any]:
-        connector = self._get_tiktok_connector()
-        if connector is None:
-            return {
-                "ok": False,
-                "error": "Aucun compte TikTok connecte (configure OAuth dans Config > Integrations).",
-            }
-        try:
-            return await connector.fetch_publish_status(args.publish_id)
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
 
     @staticmethod
     def _resolve_mission_relpath(
@@ -1862,33 +1782,6 @@ class IntegrationToolkit:
                 RiskLevel.READ_ONLY,
                 False,
                 None,
-            ),
-            (
-                "tiktok_creator_info",
-                "Consulte les parametres et niveaux de visibilite autorises pour le compte TikTok connecte.",
-                TikTokCreatorInfoArgs,
-                self.tiktok_creator_info,
-                RiskLevel.READ_ONLY,
-                True,
-                "tiktok",
-            ),
-            (
-                "tiktok_prepare_post",
-                "Prepare une publication TikTok (legende, label IA) pour une video de jarvis-data/tiktok/pretes/. Ne publie rien : la publication se fait par un clic humain.",
-                TikTokPreparePostArgs,
-                self.tiktok_prepare_post,
-                RiskLevel.REVERSIBLE_WRITE,
-                True,
-                "tiktok",
-            ),
-            (
-                "tiktok_publish_status",
-                "Verifie l'etat du traitement ou de la publication d'une video TikTok via son publish_id.",
-                TikTokPublishStatusArgs,
-                self.tiktok_publish_status,
-                RiskLevel.READ_ONLY,
-                True,
-                "tiktok",
             ),
             (
                 "create_payment_offer",

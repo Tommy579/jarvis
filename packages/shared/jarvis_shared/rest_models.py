@@ -963,51 +963,6 @@ class MemoryArchiveImportJobStatus(BaseModel):
     result: MemoryArchiveImportResult | None = None
 
 
-TikTokPrivacyLevel = Literal[
-    "PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY"
-]
-
-
-class TikTokAccountStatus(BaseModel):
-    connected: bool
-    open_id: str | None = None
-    display_name: str | None = None
-    client_configured: bool
-    revoke_error: str | None = None
-
-
-class TikTokReadyVideo(BaseModel):
-    name: str
-    size_bytes: int
-    duration_sec: float | None = None
-    caption: str = ""
-    is_aigc: bool = True
-
-
-class TikTokPublishRequest(BaseModel):
-    video_name: str
-    caption: str = Field(default="", max_length=2200)
-    privacy_level: TikTokPrivacyLevel
-    allow_comment: bool
-    allow_duet: bool
-    allow_stitch: bool
-    is_aigc: bool
-    brand_content_toggle: bool = False
-    brand_organic_toggle: bool = False
-
-
-class TikTokPublishResponse(BaseModel):
-    publish_id: str
-
-
-class TikTokPublishStatus(BaseModel):
-    publish_id: str
-    status: str
-    done: bool
-    failed: bool
-    fail_reason: str | None = None
-
-
 # === Studio TikTok : un sous-agent par projet ===
 
 TikTokRunStatus = Literal[

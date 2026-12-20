@@ -65,6 +65,7 @@ from jarvis_core.tiktok_studio.manager import TikTokStudioManager
 from jarvis_core.tiktok_studio.projects import projects_root
 from jarvis_core.tiktok_studio.review import VideoReviewer
 from jarvis_core.tiktok_studio.store import TikTokStudioStore
+from jarvis_core.tiktok_studio.toolkit import TikTokStudioToolkit
 from jarvis_core.tools.approvals import ApprovalManager
 from jarvis_core.tools.autonomy import AutonomyPolicy
 from jarvis_core.tools.browser import BrowserToolkit
@@ -493,7 +494,6 @@ def build_runtime(
         secret_store=store,
         revenue_oracle=revenue_oracle,
         sandbox_manager=sandbox_manager,
-        tiktok_data_dir=data_dir,
     )
     integration_toolkit.register_all(registry)
     DesktopA11yToolkit().register_all(registry)
@@ -680,6 +680,8 @@ def build_runtime(
         is_emergency_stopped=lambda: autonomy_policy.emergency_stop,
         timezone=policy.timezone or "Europe/Paris",
     )
+
+    TikTokStudioToolkit(tiktok_studio).register_all(registry)
 
     MAIN_AGENT_EXCLUDED_TOOLS = {"write_file", "run_command"}
     fast_chat_model, fast_chat_provider = _load_latency_config(config_dir)

@@ -102,6 +102,18 @@ class TikTokStudioManager:
             raise StudioError("Création introuvable.", 404)
         return run
 
+    def get_project_state(self, project_id: str) -> TikTokProject:
+        self._project(project_id)
+        return next(p for p in self.list_projects() if p.id == project_id)
+
+    def video_path(self, run_id: str) -> Path:
+        """Fichier de la création, uniquement s'il est dans le dossier de données TikTok."""
+        run = self.get_run(run_id)
+        path = Path(run.delivered_path or run.source_path or "/").resolve()
+        if not path.is_relative_to(self.data_dir.resolve()) or not path.is_file():
+            raise StudioError("Vidéo introuvable.", 404)
+        return path
+
     def _project(self, project_id: str) -> ProjectConfig:
         project = get_project(self.root, project_id)
         if project is None:
@@ -124,6 +136,11 @@ class TikTokStudioManager:
             created_at=_now(),
         )
         self._launch(project, run)
+        # Lancer une vidéo répond aussi à la question d'une vidéo manquée.
+        schedule = self.store.get_schedule(project.id)
+        if schedule.pending_catchup:
+            schedule.pending_catchup = None
+            self.store.save_schedule(project.id, schedule)
         return run
 
     def resume(self, run_id: str) -> TikTokRun:
@@ -267,10 +284,11 @@ class TikTokStudioManager:
         schedule = self.store.get_schedule(project.id)
         if not schedule.pending_catchup:
             raise StudioError("Aucune vidéo manquée en attente de réponse.")
-        run = self.create_next(project.id, trigger="catchup") if accept else None
+        if accept:
+            return self.create_next(project.id, trigger="catchup")
         schedule.pending_catchup = None
         self.store.save_schedule(project.id, schedule)
-        return run
+        return None
 
     def answer_catchup_key(self, key: str, accept: bool) -> str:
         """Réponse d'un bouton Telegram."""

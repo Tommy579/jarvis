@@ -86,13 +86,10 @@ async def test_refuse_waits_next_slot(studio: Studio) -> None:
         studio.manager.answer_catchup("a", True)
 
 
-async def test_accept_while_busy_keeps_the_question(studio: Studio) -> None:
+async def test_manual_creation_answers_the_question(studio: Studio) -> None:
     studio.manager.tick(at(22, 9))
-    studio.runner.gate.clear()
     studio.manager.create_next("a")
-    with pytest.raises(StudioError):
-        studio.manager.answer_catchup("a", True)
-    assert pending(studio) is not None
+    assert pending(studio) is None
 
 
 async def test_enabling_after_todays_time_does_not_trigger(studio: Studio) -> None:
