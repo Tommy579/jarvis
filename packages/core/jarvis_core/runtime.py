@@ -60,6 +60,11 @@ from jarvis_core.resources import resolve_base_root
 from jarvis_core.sandbox_runner import AutoSandboxManager
 from jarvis_core.security import SecretStore
 from jarvis_core.skills import Skill, get_default_skills_dir, load_skills
+from jarvis_core.tiktok_studio.claude_runner import ClaudeRunner
+from jarvis_core.tiktok_studio.manager import TikTokStudioManager
+from jarvis_core.tiktok_studio.projects import projects_root
+from jarvis_core.tiktok_studio.review import VideoReviewer
+from jarvis_core.tiktok_studio.store import TikTokStudioStore
 from jarvis_core.tools.approvals import ApprovalManager
 from jarvis_core.tools.autonomy import AutonomyPolicy
 from jarvis_core.tools.browser import BrowserToolkit
@@ -202,6 +207,7 @@ class JarvisRuntime:
     goal_catalog: ModelSelectionCatalog | None = None
     goal_manager: GoalManager | None = None
     venture_manager: VentureStudioManager | None = None
+    tiktok_studio: TikTokStudioManager | None = None
     mcp_manager: MCPClientManager | None = None
     browser_toolkit: BrowserToolkit | None = None
     visual_artifact_toolkit: VisualArtifactToolkit | None = None
@@ -646,6 +652,35 @@ def build_runtime(
     heartbeat_orchestrator = HeartbeatOrchestrator(goal_manager=goal_manager)
     HeartbeatToolkit(orchestrator=heartbeat_orchestrator).register_all(registry)
 
+    def _notify_tiktok(message: str, *, dedup_key: str, buttons: Any = None) -> None:
+        tg = senders.get("telegram")
+        if tg is not None:
+            _schedule_send(tg, message, int(UrgencyLevel.IMPORTANT), buttons)
+        fields: dict[str, Any] = {
+            "urgency": UrgencyLevel.IMPORTANT,
+            "message": message,
+            "reason": "tiktok:studio",
+        }
+        notif = NotificationRecord(channel="web", **fields)
+        dec = AttentionDecision(channels=["web", "desktop"], dedup_key=dedup_key, **fields)
+        if alert_queue.full():
+            try:
+                alert_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        alert_queue.put_nowait((notif, dec))
+
+    tiktok_studio = TikTokStudioManager(
+        store=TikTokStudioStore(db),
+        root=projects_root(),
+        data_dir=data_dir,
+        runner=ClaudeRunner(),
+        reviewer=VideoReviewer(lambda: router.providers.get("gemini")),
+        notify=_notify_tiktok,
+        is_emergency_stopped=lambda: autonomy_policy.emergency_stop,
+        timezone=policy.timezone or "Europe/Paris",
+    )
+
     MAIN_AGENT_EXCLUDED_TOOLS = {"write_file", "run_command"}
     fast_chat_model, fast_chat_provider = _load_latency_config(config_dir)
     agent = AgentLoop(
@@ -744,6 +779,7 @@ def build_runtime(
         goal_catalog=goal_catalog,
         goal_manager=goal_manager,
         venture_manager=venture_manager,
+        tiktok_studio=tiktok_studio,
         mcp_manager=mcp_manager,
         browser_toolkit=browser_toolkit,
         visual_artifact_toolkit=visual_artifact_toolkit,

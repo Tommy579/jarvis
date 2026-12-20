@@ -2568,6 +2568,8 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
             cancelled.extend(rt.goal_manager.emergency_stop_all())
         if rt.venture_manager:
             rt.venture_manager.emergency_stop()
+        if rt.tiktok_studio:
+            await rt.tiktok_studio.emergency_stop()
         return f"🛑 Arrêt d'urgence activé ({len(cancelled)} tâche(s)/objectif(s) annulé(s))."
     return f"Commande /{cmd} reçue."
 
@@ -2813,6 +2815,13 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             core_state.scheduler.start()
             logger.info("Routines planifiees demarrees : %s", core_state.scheduler.registered_jobs)
 
+        studio = core_state.runtime.tiktok_studio if core_state.runtime else None
+        if not core_state._is_isolated_test and studio is not None:
+            try:
+                studio.recover_on_startup()
+            except Exception:
+                logger.exception("Reprise du studio TikTok impossible")
+
         # Rattrapage : si la derniere sauvegarde date de plus de 24 h (service arrete la
         # nuit, machine eteinte), on en cree une avant de servir des requetes.
         if not core_state._is_isolated_test and _backup_is_stale(core_state.backup_dir):
@@ -2829,6 +2838,11 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         finally:
             stop_event.set()
             core_state.stop_ws_fanout()
+            if core_state.runtime and core_state.runtime.tiktok_studio:
+                try:
+                    await core_state.runtime.tiktok_studio.shutdown()
+                except Exception:
+                    logger.exception("Arrêt du studio TikTok impossible")
             if core_state.scheduler is not None:
                 core_state.scheduler.shutdown()
                 core_state.scheduler = None
@@ -3335,9 +3349,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 try:
                     raw_bytes = base64.b64decode(payload.content_base64, validate=True)
                 except Exception as exc:
-                    raise HTTPException(
-                        status_code=400, detail="Contenu base64 invalide."
-                    ) from exc
+                    raise HTTPException(status_code=400, detail="Contenu base64 invalide.") from exc
                 if len(raw_bytes) > 50 * 1024 * 1024:
                     raise HTTPException(
                         status_code=413,
@@ -3419,14 +3431,11 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         else:
             target_path = Path(str(payload.local_path)).expanduser().resolve()
             if any(
-                str(target_path).startswith(prefix)
-                for prefix in ("/etc", "/proc", "/sys", "/dev")
+                str(target_path).startswith(prefix) for prefix in ("/etc", "/proc", "/sys", "/dev")
             ):
                 raise HTTPException(status_code=400, detail="Chemin systeme refuse.")
             if not target_path.exists():
-                raise HTTPException(
-                    status_code=404, detail=f"Chemin introuvable : {target_path}"
-                )
+                raise HTTPException(status_code=404, detail=f"Chemin introuvable : {target_path}")
 
         job_id = f"imp_{uuid.uuid4().hex[:12]}"
         cancel_event = asyncio.Event()
@@ -5187,7 +5196,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         return updated
 
     @application.post("/api/autonomy/emergency-stop")
-    def trigger_emergency_stop() -> dict[str, Any]:
+    async def trigger_emergency_stop() -> dict[str, Any]:
         runtime = core_state.ensure_runtime()
         assert runtime.task_manager is not None
         cancelled = runtime.task_manager.emergency_stop_all()
@@ -5195,6 +5204,8 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             cancelled.extend(runtime.goal_manager.emergency_stop_all())
         if runtime.venture_manager is not None:
             runtime.venture_manager.emergency_stop()
+        if runtime.tiktok_studio is not None:
+            await runtime.tiktok_studio.emergency_stop()
         return {"ok": True, "emergency_stop": True, "cancelled_tasks": cancelled}
 
     def _goal_to_autonomous_task_record(goal: GoalRecord) -> AutonomousTaskRecord:
