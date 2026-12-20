@@ -223,3 +223,30 @@ async def test_hung_gemini_is_unavailable(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(review, "_CALL_TIMEOUT_S", 0.01, raising=False)
     with pytest.raises(ReviewUnavailable):
         await asyncio.wait_for(verdict(Hung(), tmp_path), 2)  # type: ignore[arg-type]
+
+
+async def test_refusal_overruled_by_second_review_passes(tmp_path: Path) -> None:
+    """Un faux refus coûterait une correction complète de Claude."""
+    provider = FakeProvider(
+        {"verdict": "FAIL", "defects": [GRAVE]}, {"verdict": "PASS", "defects": []}
+    )
+    result = await verdict(provider, tmp_path)
+    assert result.passed is True
+    assert len(provider.calls) == 2
+
+
+async def test_refusal_confirmed_twice_is_refused(tmp_path: Path) -> None:
+    provider = FakeProvider(*[{"verdict": "FAIL", "defects": [GRAVE]}] * 2)
+    result = await verdict(provider, tmp_path)
+    assert (result.passed, result.defects[0].timestamp) == (False, "0:12")
+
+
+async def test_refusal_stands_if_second_review_impossible(tmp_path: Path) -> None:
+    provider = FakeProvider({"verdict": "FAIL", "defects": [GRAVE]}, *["illisible"] * 4)
+    assert (await verdict(provider, tmp_path)).passed is False
+
+
+async def test_pass_needs_a_single_review(tmp_path: Path) -> None:
+    provider = FakeProvider({"verdict": "PASS", "defects": [MINOR]})
+    assert (await verdict(provider, tmp_path)).passed is True
+    assert len(provider.calls) == 1

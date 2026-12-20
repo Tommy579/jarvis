@@ -121,13 +121,29 @@ class VideoReviewer:
             except RuntimeError as exc:
                 raise ReviewUnavailable(str(exc)) from exc
             parts = [(f"Image à {format_time(moment)}", path) for moment, path in frames]
-            for delay in (0.0, *self._retry_delays_s):
-                await asyncio.sleep(delay)
-                for model in REVIEW_MODELS:
-                    try:
-                        return await self._ask(light, prompt, parts, model)
-                    except Exception as exc:
-                        logger.warning("Contrôle HOCS avec %s impossible : %s", model, exc)
+            first = await self._review_once(light, prompt, parts)
+            if first.passed:
+                return first
+            # Un refus relance Claude pour une correction complète : un second avis le confirme.
+            try:
+                second = await self._review_once(light, prompt, parts)
+            except ReviewUnavailable:
+                return first
+            if second.passed:
+                logger.warning("Refus HOCS non confirmé par le second contrôle : vidéo validée.")
+                return second
+            return first
+
+    async def _review_once(
+        self, video: Path, prompt: str, parts: list[tuple[str, Path]]
+    ) -> ReviewVerdict:
+        for delay in (0.0, *self._retry_delays_s):
+            await asyncio.sleep(delay)
+            for model in REVIEW_MODELS:
+                try:
+                    return await self._ask(video, prompt, parts, model)
+                except Exception as exc:
+                    logger.warning("Contrôle HOCS avec %s impossible : %s", model, exc)
         raise ReviewUnavailable("Gemini n'a pas pu contrôler la vidéo.")
 
     async def _ask(
