@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .ws_protocol import HighRiskLiteral, RiskLevelLiteral, SensorName, UrgencyLiteral, UsageStats
 
@@ -1006,3 +1006,75 @@ class TikTokPublishStatus(BaseModel):
     done: bool
     failed: bool
     fail_reason: str | None = None
+
+
+# === Studio TikTok : un sous-agent par projet ===
+
+TikTokRunStatus = Literal[
+    "queued",
+    "creating",
+    "reviewing",
+    "correcting",
+    "ready",
+    "refused",
+    "failed",
+    "stopped",
+    "interrupted",
+    "review_unavailable",
+]
+
+
+class TikTokDefect(BaseModel):
+    timestamp: str
+    severity: Literal["grave", "mineur"]
+    description: str
+
+
+class TikTokRun(BaseModel):
+    id: str
+    project_id: str
+    status: TikTokRunStatus
+    trigger: Literal["manual", "agent", "schedule", "catchup"]
+    session_id: str
+    session_started: bool = False
+    corrections: int = 0
+    defects: list[TikTokDefect] = Field(default_factory=list)
+    source_path: str | None = None
+    delivered_path: str | None = None
+    caption: str = ""
+    pinned_comment: str = ""
+    error: str | None = None
+    forced: bool = False
+    created_at: str
+    started_at: str | None = None
+    finished_at: str | None = None
+
+
+class TikTokScheduleRequest(BaseModel):
+    enabled: bool = False
+    time: str = Field(default="18:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5, 6])
+
+    @field_validator("days")
+    @classmethod
+    def _valid_days(cls, days: list[int]) -> list[int]:
+        if not days or len(set(days)) != len(days) or any(d not in range(7) for d in days):
+            raise ValueError("Choisis au moins un jour, de 0 (lundi) à 6 (dimanche).")
+        return sorted(days)
+
+
+class TikTokSchedule(TikTokScheduleRequest):
+    handled_until: str | None = None
+    pending_catchup: str | None = None
+
+
+class TikTokProject(BaseModel):
+    id: str
+    name: str
+    schedule: TikTokSchedule
+    active_run: TikTokRun | None = None
+    recent_runs: list[TikTokRun] = Field(default_factory=list)
+
+
+class TikTokCatchupRequest(BaseModel):
+    accept: bool

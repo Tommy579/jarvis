@@ -481,6 +481,25 @@ MIGRATIONS: list[tuple[int, str]] = [
         ALTER TABLE people ADD COLUMN entity_id TEXT;
         """,
     ),
+    (
+        11,
+        """
+        CREATE TABLE IF NOT EXISTS tiktok_runs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            data_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tiktok_runs_project
+            ON tiktok_runs(project_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS tiktok_schedules (
+            project_id TEXT PRIMARY KEY,
+            data_json TEXT NOT NULL
+        );
+        """,
+    ),
 ]
 
 
