@@ -350,6 +350,10 @@ class TikTokStudioManager:
                 self._deliver(run)
                 self._tell(run, "est prête.")
                 return
+            logger.warning(
+                "Vidéo TikTok %s refusée (correction %s) : %s", run.id, run.corrections,
+                " ; ".join(f"{d.timestamp} {d.severity} {d.description}" for d in run.defects),
+            )  # fmt: skip
             if run.corrections >= MAX_CORRECTIONS:
                 self._finish(run, "refused")
                 self._tell(
