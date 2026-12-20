@@ -434,6 +434,7 @@ class TelegramGateway:
         on_photo: Callable[[bytes, str], Awaitable[str]] | None = None,
         on_command: Callable[[str, str], Awaitable[str]] | None = None,
         on_approval: Callable[[str, bool], Awaitable[str]] | None = None,
+        on_tiktok_catchup: Callable[[str, bool], Awaitable[str]] | None = None,
         on_alert_ack: Callable[[str, bool], Awaitable[str]] | None = None,
         pop_visual_media: Callable[[], tuple[bytes, str, str] | None] | None = None,
     ) -> None:
@@ -450,6 +451,7 @@ class TelegramGateway:
         self.on_photo = on_photo
         self.on_command = on_command
         self.on_approval = on_approval
+        self.on_tiktok_catchup = on_tiktok_catchup
         self.on_alert_ack = on_alert_ack
         self.pop_visual_media = pop_visual_media
         self.blocked_attempts: list[int] = []
@@ -608,6 +610,10 @@ class TelegramGateway:
                 authorized=True,
                 reply_text=f"Action {parts[1]} {'approuvee' if approved else 'refusee'}.",
             )
+        if len(parts) == 3 and parts[0] == "ttk" and parts[2] in ("yes", "no"):
+            if self.on_tiktok_catchup:
+                reply = await self.on_tiktok_catchup(parts[1], parts[2] == "yes")
+                return TelegramMessageResult(authorized=True, reply_text=reply)
         if len(parts) == 2 and parts[0] in ("ack", "noisy"):
             too_noisy = parts[0] == "noisy"
             if self.on_alert_ack:

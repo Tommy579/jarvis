@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -12,8 +13,9 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from jarvis_shared.rest_models import TikTokDefect, TikTokProject, TikTokRun
+from jarvis_shared.rest_models import TikTokDefect, TikTokProject, TikTokRun, TikTokSchedule
 
 from .claude_runner import (
     CREATE_PROMPT,
@@ -24,6 +26,7 @@ from .claude_runner import (
 )
 from .projects import ProjectConfig, discover_projects, get_project
 from .review import ReviewUnavailable
+from .schedule import DAY_NAMES, GRACE, latest_due
 from .store import TikTokStudioStore
 from .video_checks import check_video
 
@@ -39,6 +42,11 @@ class StudioError(Exception):
     def __init__(self, message: str, code: int = 409) -> None:
         super().__init__(message)
         self.code = code
+
+
+def _catchup_key(project_id: str) -> str:
+    """Identifiant court : un nom de dossier peut dépasser la limite des boutons Telegram."""
+    return hashlib.sha256(project_id.encode()).hexdigest()[:8]
 
 
 def _now() -> str:
@@ -65,12 +73,13 @@ class TikTokStudioManager:
         self.runner = runner
         self.reviewer = reviewer
         self.checker = checker
-        self.timezone = timezone
+        self._tz = ZoneInfo(timezone)
         self._notify = notify
         self._is_emergency_stopped = is_emergency_stopped
         self._active: dict[str, TikTokRun] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._turn = asyncio.Lock()
+        self._emergency_task: asyncio.Task[int] | None = None
 
     # --- Lecture ---
 
@@ -184,6 +193,97 @@ class TikTokStudioManager:
                 kill_run_processes(run.id)
                 self._finish(run, "interrupted")
                 self._tell(run, "a été interrompue. Tu peux la reprendre dans son panneau.")
+
+    # --- Programmation ---
+
+    def set_schedule(
+        self,
+        project_id: str,
+        *,
+        enabled: bool,
+        time: str,
+        days: list[int],
+        now: datetime | None = None,
+    ) -> TikTokSchedule:
+        project = self._project(project_id)
+        moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        schedule = TikTokSchedule(
+            enabled=enabled, time=time, days=days, handled_until=moment.isoformat()
+        )
+        self.store.save_schedule(project.id, schedule)
+        return schedule
+
+    def tick(self, now: datetime | None = None) -> None:
+        """Appelé régulièrement : lance les créations à l'heure, demande pour les manquées."""
+        if self._is_emergency_stopped():
+            if self._active and (self._emergency_task is None or self._emergency_task.done()):
+                self._emergency_task = asyncio.create_task(self.emergency_stop())
+            return
+        moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        for project in discover_projects(self.root):
+            schedule = self.store.get_schedule(project.id)
+            due = latest_due(schedule, moment, self._tz)
+            if due is None:
+                continue
+            schedule.handled_until = due.isoformat()
+            if self._is_busy(project.id):
+                self.store.save_schedule(project.id, schedule)
+                self._notify(
+                    f"Création programmée de {project.name} sautée : une vidéo est déjà en cours.",
+                    dedup_key=f"tiktok:skip:{project.id}:{due.isoformat()}",
+                )
+            elif moment - due <= GRACE:
+                schedule.pending_catchup = None
+                self.store.save_schedule(project.id, schedule)
+                self.create_next(project.id, trigger="schedule")
+            else:
+                schedule.pending_catchup = due.isoformat()
+                self.store.save_schedule(project.id, schedule)
+                self._ask_catchup(project, due)
+
+    def remind_catchups(self) -> None:
+        for project in discover_projects(self.root):
+            pending = self.store.get_schedule(project.id).pending_catchup
+            if pending:
+                self._ask_catchup(project, datetime.fromisoformat(pending))
+
+    def _ask_catchup(self, project: ProjectConfig, due: datetime) -> None:
+        local = due.astimezone(self._tz)
+        key = _catchup_key(project.id)
+        self._notify(
+            f"La vidéo de {project.name} prévue {DAY_NAMES[local.weekday()]} à {local:%H:%M} "
+            "n'a pas été créée. Je la crée maintenant ?",
+            dedup_key=f"tiktok:catchup:{project.id}:{due.isoformat()}",
+            buttons=[
+                [
+                    {"text": "Créer", "callback_data": f"ttk:{key}:yes"},
+                    {"text": "Ignorer", "callback_data": f"ttk:{key}:no"},
+                ]
+            ],
+        )
+
+    def answer_catchup(self, project_id: str, accept: bool) -> TikTokRun | None:
+        project = self._project(project_id)
+        schedule = self.store.get_schedule(project.id)
+        if not schedule.pending_catchup:
+            raise StudioError("Aucune vidéo manquée en attente de réponse.")
+        run = self.create_next(project.id, trigger="catchup") if accept else None
+        schedule.pending_catchup = None
+        self.store.save_schedule(project.id, schedule)
+        return run
+
+    def answer_catchup_key(self, key: str, accept: bool) -> str:
+        """Réponse d'un bouton Telegram."""
+        for project in discover_projects(self.root):
+            if _catchup_key(project.id) == key:
+                try:
+                    self.answer_catchup(project.id, accept)
+                except StudioError as exc:
+                    return str(exc)
+                if accept:
+                    return f"Création de la vidéo de {project.name} lancée."
+                return f"D'accord, j'attends la prochaine date prévue pour {project.name}."
+        return "Projet TikTok introuvable."
 
     # --- Enchaînement ---
 

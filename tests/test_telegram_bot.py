@@ -378,3 +378,18 @@ async def test_telegram_never_truncates_or_adds_suite_marker(tmp_path: Path) -> 
     assert "[suite]" not in full_sent
     assert "Paragraphe 1 :" in full_sent
     assert "Paragraphe 29 :" in full_sent
+
+
+async def test_telegram_tiktok_catchup_callback() -> None:
+    answers: list[tuple[str, bool]] = []
+
+    async def on_catchup(key: str, accept: bool) -> str:
+        answers.append((key, accept))
+        return "Création lancée."
+
+    gw = TelegramGateway(bot_token="t", allowed_chat_id=1, on_tiktok_catchup=on_catchup)
+    assert (await gw.handle_callback(1, "ttk:ab12cd34:yes")).reply_text == "Création lancée."
+    await gw.handle_callback(1, "ttk:ab12cd34:no")
+    assert (await gw.handle_callback(2, "ttk:ab12cd34:yes")).authorized is False
+    await gw.handle_callback(1, "ttk:ab12cd34:maybe")
+    assert answers == [("ab12cd34", True), ("ab12cd34", False)]

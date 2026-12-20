@@ -2633,7 +2633,20 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 except Exception as exc:
                     logger.debug("Attention tick: %s", exc)
 
+        async def _tiktok_tick_loop() -> None:
+            # Boucle à part : une tâche lente de l'autre ferait manquer l'heure prévue.
+            while not stop_event.is_set():
+                await asyncio.sleep(30)
+                try:
+                    if core_state.runtime and core_state.runtime.tiktok_studio:
+                        core_state.runtime.tiktok_studio.tick()
+                except Exception:
+                    logger.exception("Programmation TikTok impossible")
+
         tick_task = asyncio.create_task(_attention_tick_loop())
+        tiktok_tick_task = (
+            None if core_state._is_isolated_test else asyncio.create_task(_tiktok_tick_loop())
+        )
 
         telegram_task: asyncio.Task | None = None
         telegram_bot: Any = None
@@ -2725,6 +2738,12 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                         status = "approuvée" if approved else "refusée"
                         return f"Action {approval_id} {status}."
 
+                    async def _tg_tiktok_catchup(key: str, accept: bool) -> str:
+                        rt = core_state.runtime
+                        if rt is None or rt.tiktok_studio is None:
+                            return "Studio TikTok indisponible."
+                        return rt.tiktok_studio.answer_catchup_key(key, accept)
+
                     async def _tg_alert_ack(alert_id: str, too_noisy: bool) -> str:
                         rt = core_state.runtime
                         core_state.db.ack_alert(alert_id, too_noisy=too_noisy)
@@ -2760,6 +2779,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                         on_photo=_tg_photo,
                         on_command=_tg_cmd,
                         on_approval=_tg_approval,
+                        on_tiktok_catchup=_tg_tiktok_catchup,
                         on_alert_ack=_tg_alert_ack,
                         pop_visual_media=_tg_pop_visual_media,
                     )
@@ -2819,6 +2839,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         if not core_state._is_isolated_test and studio is not None:
             try:
                 studio.recover_on_startup()
+                studio.remind_catchups()
             except Exception:
                 logger.exception("Reprise du studio TikTok impossible")
 
@@ -2837,6 +2858,8 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             yield
         finally:
             stop_event.set()
+            if tiktok_tick_task is not None:
+                tiktok_tick_task.cancel()
             core_state.stop_ws_fanout()
             if core_state.runtime and core_state.runtime.tiktok_studio:
                 try:
