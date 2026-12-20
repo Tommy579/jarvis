@@ -13,7 +13,8 @@ import {
   type SceneNode,
 } from "./agentScene";
 import { ORCHESTRATOR_NODE_ID, getAgentRoleMeta } from "./goalTopology";
-import type { GoalRecord } from "../types/generated";
+import type { GoalRecord, TikTokProject } from "../types/generated";
+import { MISSED_LABEL, RUN_LABELS } from "./tiktokStudio";
 
 export type AgentFamily =
   | "jarvis"
@@ -157,7 +158,7 @@ const FIXED: Record<string, Identity> = {
     name: "TikTok",
     family: "video",
     level: 1,
-    role: "Prépare et publie tes vidéos, toujours avec ton accord.",
+    role: "Fait créer et contrôler les vidéos de tes projets.",
   },
   [HEARTBEAT_ORCHESTRATOR_NODE_ID]: {
     name: "Heartbeat",
@@ -196,6 +197,7 @@ const ROLE_IDENTITIES: Record<string, { name: string; role: string }> = {
 };
 
 const UNKNOWN_STEP_ROLE = "Étape de la mission.";
+const TIKTOK_PROJECT_ROLE = "Crée les vidéos de ce projet avec Claude, puis les fait contrôler.";
 const VENTURE_ROLE = "Projet suivi par l'agent business.";
 
 interface StateInfo {
@@ -225,6 +227,17 @@ const UNCONFIGURED: StateInfo = { state: "unconfigured", text: "Non configuré" 
 const READY: StateInfo = { state: "ready", text: "Prêt" };
 const UNKNOWN: StateInfo = { state: "unknown", text: "État inconnu" };
 const WORKING: StateInfo = { state: "run", text: "Au travail" };
+
+function tiktokProjectState(project: TikTokProject): StateInfo {
+  if (project.active_run) {
+    const { status } = project.active_run;
+    return { state: status === "queued" ? "wait" : "run", text: RUN_LABELS[status] };
+  }
+  if (project.schedule.pending_catchup) return { state: "ask", text: MISSED_LABEL };
+  const last = project.recent_runs[0]?.status;
+  if (!last || last === "stopped") return READY;
+  return { state: last === "ready" ? "done" : "blocked", text: RUN_LABELS[last] };
+}
 
 function stepState(node: SceneNode): StateInfo {
   switch (node.status) {
@@ -388,16 +401,16 @@ export function computeDisplay(
           break;
         case TIKTOK_AGENT_NODE_ID: {
           const pending = gate(input.sources.tiktok);
-          const tiktok = input.tiktokStatus;
+          const projects = input.tiktokProjects;
           info =
             pending ??
-            (!tiktok
+            (!projects
               ? UNKNOWN
-              : !tiktok.client_configured
-              ? UNCONFIGURED
-              : tiktok.connected
-                ? READY
-                : { state: "ask", text: "Compte à connecter" });
+              : projects.length === 0
+                ? { state: "unconfigured", text: "Aucun projet" }
+                : projects.some((p) => !p.active_run && p.schedule.pending_catchup)
+                  ? { state: "ask", text: MISSED_LABEL }
+                  : READY);
           break;
         }
         case ORCHESTRATOR_NODE_ID:
@@ -443,6 +456,10 @@ export function computeDisplay(
         role: VENTURE_ROLE,
       };
       info = node.status === "running" ? WORKING : READY;
+    } else if (node.projectId) {
+      const project = input.tiktokProjects?.find((p) => p.id === node.projectId);
+      identity = { name: node.label, family: "video", level: 2, role: TIKTOK_PROJECT_ROLE };
+      info = project ? tiktokProjectState(project) : UNKNOWN;
     } else if (goal && node.kind === "orchestrator") {
       identity = {
         name: goals.length > 1 ? goal.title : "Chef de mission",
@@ -570,7 +587,7 @@ export function summarize(
   if (finishedRecently) return "Mission terminée.";
 
   if (display[TIKTOK_AGENT_NODE_ID]?.state === "ask") {
-    return "Tout est calme. TikTok attend que tu connectes ton compte.";
+    return "Tout est calme. Une vidéo TikTok manquée attend ta réponse.";
   }
   return "Tout est calme.";
 }

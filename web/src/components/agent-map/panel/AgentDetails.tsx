@@ -5,6 +5,7 @@ import {
   CEO_PORTFOLIO_NODE_ID,
   HEARTBEAT_ORCHESTRATOR_NODE_ID,
   TIKTOK_AGENT_NODE_ID,
+  tiktokProjectNodeId,
   type AgentScene,
   type HeartbeatOrchestratorStatus,
   type SceneNode,
@@ -12,6 +13,7 @@ import {
 import { formatModelLabel } from "../../../lib/modelLabels";
 import type {
   GoalRecord,
+  TikTokProject,
   VentureStudioConfigUpdate,
   VentureStudioOverview,
 } from "../../../types/generated";
@@ -20,9 +22,10 @@ import {
   CeoSidePanelSection,
   VentureDetailSidePanelSection,
 } from "../../VentureStudioPanel";
-import { TikTokPublishPanel } from "../TikTokPublishPanel";
 import { HeartbeatLauncher, type HeartbeatDomain } from "./HeartbeatLauncher";
 import { MissionMoney, hasMissionMoney } from "./MissionMoney";
+import { TikTokProjectPanel } from "./TikTokProjectPanel";
+import { TikTokStudioPanel } from "./TikTokStudioPanel";
 
 const THINKING_MODE_LABELS: Record<string, string> = {
   auto: "Auto",
@@ -99,6 +102,7 @@ export interface AgentDetailsProps {
     env: "prod" | "local";
   }) => Promise<void>;
   actionBusy?: boolean;
+  tiktokProjects?: TikTokProject[];
   ventureOverview?: VentureStudioOverview | null;
   ceoBusy?: boolean;
   onStartCeo?: () => Promise<void> | void;
@@ -124,6 +128,7 @@ export function AgentDetails({
   heartbeatStatus,
   onLaunchHeartbeat,
   actionBusy = false,
+  tiktokProjects = [],
   ventureOverview = null,
   ceoBusy = false,
   onStartCeo,
@@ -175,6 +180,8 @@ export function AgentDetails({
     focusGoal !== null &&
     hasMissionMoney(focusGoal);
 
+  const tiktokProject = tiktokProjects.find((p) => p.id === selectedNode.projectId);
+
   const targetVenture =
     selectedNode.ventureId && ventureOverview
       ? ventureOverview.ventures.find((v) => v.id === selectedNode.ventureId) ?? null
@@ -199,7 +206,13 @@ export function AgentDetails({
       </header>
 
       {/* 3. Action principale (si applicable) */}
-      {selectedNode.id === TIKTOK_AGENT_NODE_ID && <TikTokPublishPanel />}
+      {selectedNode.id === TIKTOK_AGENT_NODE_ID && (
+        <TikTokStudioPanel
+          projects={tiktokProjects}
+          onSelect={(projectId) => onSelectAndFocus(tiktokProjectNodeId(projectId))}
+        />
+      )}
+      {tiktokProject && <TikTokProjectPanel key={tiktokProject.id} project={tiktokProject} />}
 
       {selectedNode.id === HEARTBEAT_ORCHESTRATOR_NODE_ID && onLaunchHeartbeat && (
         <HeartbeatLauncher

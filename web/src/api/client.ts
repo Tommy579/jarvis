@@ -1,11 +1,10 @@
 import { getAuthToken } from "../lib/authToken";
 import type { ThinkingMode } from "../store/useJarvisStore";
 import type {
-  TikTokAccountStatus,
-  TikTokPublishRequest,
-  TikTokPublishResponse,
-  TikTokPublishStatus,
-  TikTokReadyVideo,
+  TikTokProject,
+  TikTokRun,
+  TikTokSchedule,
+  TikTokScheduleRequest,
   AlertRecord,
   ApprovalItem,
   AttentionRules,
@@ -181,17 +180,6 @@ export interface SubagentCatalogModel {
 
 export interface SubagentModelsResponse {
   models: SubagentCatalogModel[];
-}
-
-/** Réponse brute de TikTok creator_info (champs utilisés par la carte de publication). */
-export interface TikTokCreatorInfo {
-  creator_nickname?: string;
-  creator_username?: string;
-  privacy_level_options?: TikTokPublishRequest["privacy_level"][];
-  comment_disabled?: boolean;
-  duet_disabled?: boolean;
-  stitch_disabled?: boolean;
-  max_video_post_duration_sec?: number;
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -612,20 +600,27 @@ export const apiClient = {
         returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : ""
       }`
     ),
-  getTikTokStatus: () => requestJson<TikTokAccountStatus>("/api/tiktok/status"),
-  disconnectTikTok: () =>
-    requestJson<TikTokAccountStatus>("/api/tiktok/disconnect", { method: "POST" }),
-  getTikTokVideos: () => requestJson<TikTokReadyVideo[]>("/api/tiktok/videos"),
-  getTikTokCreatorInfo: () => requestJson<TikTokCreatorInfo>("/api/tiktok/creator-info"),
-  publishTikTok: (payload: TikTokPublishRequest) =>
-    requestJson<TikTokPublishResponse>("/api/tiktok/publish", {
+  getTikTokProjects: () => requestJson<TikTokProject[]>("/api/tiktok/projects"),
+  createTikTokVideo: (projectId: string) =>
+    requestJson<TikTokRun>(`/api/tiktok/projects/${encodeURIComponent(projectId)}/runs`, {
       method: "POST",
-      body: JSON.stringify(payload),
     }),
-  getTikTokPublishStatus: (publishId: string) =>
-    requestJson<TikTokPublishStatus>(`/api/tiktok/publish/${encodeURIComponent(publishId)}`),
-  tiktokVideoUrl: (name: string) =>
-    `${API_BASE}/api/tiktok/videos/${encodeURIComponent(name)}/file`,
+  setTikTokSchedule: (projectId: string, schedule: TikTokScheduleRequest) =>
+    requestJson<TikTokSchedule>(`/api/tiktok/projects/${encodeURIComponent(projectId)}/schedule`, {
+      method: "PUT",
+      body: JSON.stringify(schedule),
+    }),
+  answerTikTokCatchup: (projectId: string, accept: boolean) =>
+    requestJson<TikTokProject>(`/api/tiktok/projects/${encodeURIComponent(projectId)}/catchup`, {
+      method: "POST",
+      body: JSON.stringify({ accept }),
+    }),
+  tiktokRunAction: (runId: string, action: "stop" | "resume" | "retry-review" | "accept") =>
+    requestJson<TikTokRun>(`/api/tiktok/runs/${encodeURIComponent(runId)}/${action}`, {
+      method: "POST",
+    }),
+  tiktokRunVideoUrl: (runId: string) =>
+    `${API_BASE}/api/tiktok/runs/${encodeURIComponent(runId)}/video`,
   getSensorsBlacklist: () => requestJson<BlacklistConfig>("/api/sensors/blacklist"),
   toggleSensor: (sensor: string, paused: boolean) =>
     requestJson<BlacklistConfig>(`/api/sensors/${sensor}/toggle`, {

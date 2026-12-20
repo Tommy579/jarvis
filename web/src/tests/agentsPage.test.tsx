@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { apiClient } from "../api/client";
-import { TIKTOK_AGENT_NODE_ID } from "../lib/agentScene";
+import { makeProject } from "./fixtures/tiktokProjects";
 import { GoalsPage } from "../pages/GoalsPage";
 import { useJarvisStore } from "../store/useJarvisStore";
 import { makeGoal } from "./fixtures/agentScene";
@@ -85,13 +85,7 @@ function mockBaselineApis(goals = [] as ReturnType<typeof makeGoal>[]) {
     ventures: [],
     recent_decisions: [],
   });
-  vi.spyOn(apiClient, "getTikTokStatus").mockResolvedValue({
-    connected: false,
-    open_id: null,
-    display_name: null,
-    client_configured: true,
-    revoke_error: null,
-  });
+  vi.spyOn(apiClient, "getTikTokProjects").mockResolvedValue([makeProject()]);
 }
 
 describe("GoalsPage — nouvelle carte Agents", () => {
@@ -116,16 +110,13 @@ describe("GoalsPage — nouvelle carte Agents", () => {
     expect(screen.queryByTestId("goal-side-panel")).toBeNull();
   });
 
-  it("ouvre le panneau TikTok si ?provider=tiktok et nettoie l'URL", async () => {
-    window.history.replaceState(null, "", "/goals?oauth=success&provider=tiktok");
-    const replaceSpy = vi.spyOn(window.history, "replaceState");
+  it("ouvre le panneau d'un projet TikTok depuis la carte", async () => {
     mockBaselineApis([]);
     renderGoalsPage();
-
+    fireEvent.click(await screen.findByTestId("dag-node-tiktok:project:blocky-studio"));
     const inspector = await screen.findByTestId("goal-node-inspector");
-    expect(inspector.textContent).toContain("TikTok");
-    expect(replaceSpy).toHaveBeenCalledWith(null, "", "/goals");
-    expect(screen.getByTestId(`dag-node-${TIKTOK_AGENT_NODE_ID}`)).toBeDefined();
+    expect(inspector.textContent).toContain("Blocky Studio");
+    expect(screen.getByRole("button", { name: "Créer la vidéo suivante" })).toBeDefined();
   });
 
   it("crée une mission sans mission active", async () => {

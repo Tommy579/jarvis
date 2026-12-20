@@ -13,7 +13,6 @@ import { computeDisplay, summarize, type AgentFamily, type QueryState } from "..
 import { layoutAgents, type AgentLayout } from "../lib/agentLayout";
 import {
   MAIN_AGENT_NODE_ID,
-  TIKTOK_AGENT_NODE_ID,
   computeAgentScene,
 } from "../lib/agentScene";
 import { ACTIVE_STATUSES, GOAL_STATUS_META, pickDefaultGoal } from "../lib/missionComposer";
@@ -78,21 +77,8 @@ export function GoalsPage({ onOpenVault }: { onOpenVault?: () => void }) {
   const [selectedActiveId, setSelectedActiveId] = useState<string | null>(null);
   const [archivedGoalId, setArchivedGoalId] = useState<string | null>(null);
 
-  // Retour de la connexion TikTok (?oauth=success&provider=tiktok) : ouvrir son panneau.
-  const [returnedFromTikTok] = useState(
-    () => new URLSearchParams(window.location.search).get("provider") === "tiktok"
-  );
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
-    returnedFromTikTok ? TIKTOK_AGENT_NODE_ID : null
-  );
-  const [panelOpen, setPanelOpen] = useState<boolean>(returnedFromTikTok);
-
-  useEffect(() => {
-    if (returnedFromTikTok) {
-      window.history.replaceState(null, "", window.location.pathname);
-    }
-  }, [returnedFromTikTok]);
-
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<AgentPanelTab>("details");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
@@ -112,11 +98,11 @@ export function GoalsPage({ onOpenVault }: { onOpenVault?: () => void }) {
     staleTime: 15_000,
   });
 
-  const tiktokStatusQuery = useQuery({
-    queryKey: ["tiktok-status"],
-    queryFn: apiClient.getTikTokStatus,
+  const tiktokProjectsQuery = useQuery({
+    queryKey: ["tiktok-projects"],
+    queryFn: apiClient.getTikTokProjects,
     retry: false,
-    staleTime: 30_000,
+    refetchInterval: 4000,
   });
 
   const mcpQuery = useQuery({
@@ -259,7 +245,7 @@ export function GoalsPage({ onOpenVault }: { onOpenVault?: () => void }) {
       heartbeatStatus: heartbeatStatusQuery.data ?? null,
       tradingStatus: tradingStatusQuery.data ?? null,
       ventureOverview: venturesQuery.data ?? null,
-      tiktokStatus: tiktokStatusQuery.data ?? null,
+      tiktokProjects: tiktokProjectsQuery.data ?? null,
     }),
     [
       roleModelsQuery.data,
@@ -275,7 +261,7 @@ export function GoalsPage({ onOpenVault }: { onOpenVault?: () => void }) {
       isArchivedReadOnly,
       liveSubagents,
       mcpQuery.data,
-      tiktokStatusQuery.data,
+      tiktokProjectsQuery.data,
       policyQuery.data,
       heartbeatStatusQuery.data,
       tradingStatusQuery.data,
@@ -294,7 +280,7 @@ export function GoalsPage({ onOpenVault }: { onOpenVault?: () => void }) {
           mcp: queryStateOf(mcpQuery),
           heartbeat: queryStateOf(heartbeatStatusQuery),
           trading: queryStateOf(tradingStatusQuery),
-          tiktok: queryStateOf(tiktokStatusQuery),
+          tiktok: queryStateOf(tiktokProjectsQuery),
           ventures: queryStateOf(venturesQuery),
         },
       }),
@@ -309,8 +295,8 @@ export function GoalsPage({ onOpenVault }: { onOpenVault?: () => void }) {
       heartbeatStatusQuery.isError,
       tradingStatusQuery.isLoading,
       tradingStatusQuery.isError,
-      tiktokStatusQuery.isLoading,
-      tiktokStatusQuery.isError,
+      tiktokProjectsQuery.isLoading,
+      tiktokProjectsQuery.isError,
       venturesQuery.isLoading,
       venturesQuery.isError,
     ]
@@ -361,7 +347,7 @@ export function GoalsPage({ onOpenVault }: { onOpenVault?: () => void }) {
             mcp: queryStateOf(mcpQuery),
             heartbeat: queryStateOf(heartbeatStatusQuery),
             trading: queryStateOf(tradingStatusQuery),
-            tiktok: queryStateOf(tiktokStatusQuery),
+            tiktok: queryStateOf(tiktokProjectsQuery),
             ventures: queryStateOf(venturesQuery),
           },
         },
@@ -759,6 +745,7 @@ export function GoalsPage({ onOpenVault }: { onOpenVault?: () => void }) {
               }
             }}
             actionBusy={actionBusy}
+            tiktokProjects={tiktokProjectsQuery.data}
             ventureOverview={venturesQuery.data ?? null}
             ceoBusy={ceoBusy}
             onStartCeo={() => runCeoAction(apiClient.startVenturesCeo, "Agent CEO démarré.")}

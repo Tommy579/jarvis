@@ -10,6 +10,7 @@ import {
 import { ORCHESTRATOR_NODE_ID } from "../lib/goalTopology";
 import { useJarvisStore } from "../store/useJarvisStore";
 import { baseInput, makeGoal } from "./fixtures/agentScene";
+import { makeProject, makeRun } from "./fixtures/tiktokProjects";
 
 describe("agentScene unifié", () => {
   it("calcule les disponibilités des capteurs, MCP et mémoire", () => {
@@ -132,39 +133,30 @@ describe("agentScene unifié", () => {
   });
 });
 
-describe("nœud TikTok", () => {
-  it("apparaît avec le compte connecté quand les clés TikTok sont configurées", () => {
+describe("nœuds TikTok", () => {
+  it("relie un sous-agent par projet à l'orchestrateur", () => {
+    const run = makeRun({ status: "creating" });
     const scene = computeAgentScene({
       ...baseInput,
-      tiktokStatus: {
-        connected: true,
-        open_id: "oid",
-        display_name: "Noopie",
-        client_configured: true,
-        revoke_error: null,
-      },
+      tiktokProjects: [makeProject({ active_run: run }), makeProject({ id: "b", name: "Autre" })],
     });
-    const node = scene.nodesById[TIKTOK_AGENT_NODE_ID];
-    expect(node.label).toBe("TikTok");
-    expect(node.availability).toBe("potential");
-    expect(node.detail?.stats).toContainEqual({ label: "Compte", value: "Noopie" });
+    const studio = scene.nodesById[TIKTOK_AGENT_NODE_ID];
+    const project = scene.nodesById["tiktok:project:blocky-studio"];
+    expect(studio.availability).toBe("active");
+    expect(project).toMatchObject({
+      label: "Blocky Studio",
+      projectId: "blocky-studio",
+      status: "running",
+      parentIds: [TIKTOK_AGENT_NODE_ID],
+    });
+    expect(scene.nodesById["tiktok:project:b"].status).toBe("pending");
+    expect(scene.edges.map((e) => e.id)).toContain(`${TIKTOK_AGENT_NODE_ID}->${project.id}`);
   });
 
-  it("est inactif sans clé client TikTok", () => {
-    const scene = computeAgentScene({
-      ...baseInput,
-      tiktokStatus: {
-        connected: false,
-        open_id: null,
-        display_name: null,
-        client_configured: false,
-        revoke_error: null,
-      },
-    });
-    expect(scene.nodesById[TIKTOK_AGENT_NODE_ID].availability).toBe("inactive");
-    expect(scene.nodesById[TIKTOK_AGENT_NODE_ID].detail?.stats).toContainEqual({
-      label: "Compte",
-      value: "Non connecté",
-    });
+  it("reste visible sans projet, et absent tant que rien n'est chargé", () => {
+    const empty = computeAgentScene({ ...baseInput, tiktokProjects: [] });
+    expect(empty.nodesById[TIKTOK_AGENT_NODE_ID].availability).toBe("potential");
+    const loading = computeAgentScene({ ...baseInput, tiktokProjects: null });
+    expect(loading.nodesById[TIKTOK_AGENT_NODE_ID]).toBeUndefined();
   });
 });

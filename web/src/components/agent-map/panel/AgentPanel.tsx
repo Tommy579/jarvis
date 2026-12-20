@@ -12,6 +12,7 @@ import type {
 } from "../../../lib/agentScene";
 import type {
   GoalRecord,
+  TikTokProject,
   SubagentStatusPayload,
   VentureStudioConfigUpdate,
   VentureStudioOverview,
@@ -41,6 +42,7 @@ export interface AgentPanelProps {
     env: "prod" | "local";
   }) => Promise<void>;
   actionBusy?: boolean;
+  tiktokProjects?: TikTokProject[];
   ventureOverview?: VentureStudioOverview | null;
   ceoBusy?: boolean;
   onStartCeo?: () => Promise<void> | void;
@@ -70,6 +72,7 @@ export function AgentPanel({
   heartbeatStatus,
   onLaunchHeartbeat,
   actionBusy = false,
+  tiktokProjects,
   ventureOverview = null,
   ceoBusy = false,
   onStartCeo,
@@ -186,6 +189,7 @@ export function AgentPanel({
             heartbeatStatus={heartbeatStatus}
             onLaunchHeartbeat={onLaunchHeartbeat}
             actionBusy={actionBusy}
+            tiktokProjects={tiktokProjects}
             ventureOverview={ventureOverview}
             ceoBusy={ceoBusy}
             onStartCeo={onStartCeo}

@@ -9,6 +9,7 @@ import type {
   VentureStudioOverview,
 } from "../types/generated";
 import { baseInput, makeGoal } from "./fixtures/agentScene";
+import { makeProject } from "./fixtures/tiktokProjects";
 
 const CHIEF = "__orchestrator__";
 const VERIFIER = "__verifier__";
@@ -85,7 +86,7 @@ function build(goals: GoalRecord[], overrides: Partial<DisplayInput> = {}) {
     ...baseInput,
     focusGoal: goals[0] ?? null,
     activeGoals: goals,
-    tiktokStatus: { client_configured: true, connected: false } as DisplayInput["tiktokStatus"],
+    tiktokProjects: [],
     ...overrides,
     sources: {
       models: "ready",
@@ -312,6 +313,16 @@ describe("layoutAgents", () => {
       const rad = (angle * Math.PI) / 180;
       expect(byId[id].x).toBeCloseTo(Math.cos(rad) * radius * 1.12, 0);
       expect(byId[id].y).toBeCloseTo(Math.sin(rad) * radius * 0.9, 0);
+    }
+  });
+
+  it.each([1, 2, 5])("place %i projets TikTok sans recouvrement", (count) => {
+    const tiktokProjects = Array.from({ length: count }, (_, i) =>
+      makeProject({ id: `p${i}`, name: `Projet vidéo ${i}` })
+    );
+    for (const goals of [[], [goalWith(5)]]) {
+      const { layout, names } = place(goals, { tiktokProjects });
+      expect(findConflicts(layout, names)).toEqual([]);
     }
   });
 

@@ -10,7 +10,7 @@ import type {
   SphereState,
   SubagentRunRecord,
   SubagentStatusPayload,
-  TikTokAccountStatus,
+  TikTokProject,
   ToolCallRecord,
   VentureStudioOverview,
 } from "../types/generated";
@@ -25,6 +25,7 @@ import {
 
 export const MAIN_AGENT_NODE_ID = "__main_agent__";
 export const TIKTOK_AGENT_NODE_ID = "agent:tiktok";
+export const tiktokProjectNodeId = (projectId: string) => `tiktok:project:${projectId}`;
 export const HEARTBEAT_ORCHESTRATOR_NODE_ID = "orchestrator:heartbeat";
 export const TRADING_ORCHESTRATOR_NODE_ID = "orchestrator:trading";
 export const GENERAL_SUBAGENT_NODE_ID = "orchestrator:general_subagent";
@@ -113,6 +114,8 @@ export interface SceneNode {
   subtaskId?: string;
   roleProfile?: string;
   ventureId?: string;
+  /** Projet TikTok suivi par ce sous-agent. */
+  projectId?: string;
   parentIds: string[];
   detail: SceneNodeDetail;
 }
@@ -143,7 +146,7 @@ export interface AgentSceneInput {
   heartbeatStatus?: HeartbeatOrchestratorStatus | null;
   tradingStatus?: TradingBotStatus | null;
   ventureOverview?: VentureStudioOverview | null;
-  tiktokStatus?: TikTokAccountStatus | null;
+  tiktokProjects?: TikTokProject[] | null;
 }
 
 export interface AgentScene {
@@ -524,28 +527,22 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
     },
   ];
 
-  if (input.tiktokStatus) {
-    const tiktok = input.tiktokStatus;
-    const tiktokAvail: EcosystemAvailability = tiktok.client_configured ? "potential" : "inactive";
+  const tiktokProjects = input.tiktokProjects;
+  if (tiktokProjects) {
     systemCandidates.push({
       id: TIKTOK_AGENT_NODE_ID,
       label: "TikTok",
-      subtitle: "Publication",
+      subtitle: "Orchestrateur vidéo",
       icon: "video",
-      availability: tiktokAvail,
+      availability: emergencyStop
+        ? "inactive"
+        : tiktokProjects.some((p) => p.active_run)
+          ? "active"
+          : "potential",
       tone: "rose",
       model: "",
-      reason: !tiktok.client_configured
-        ? "Clés de l'app TikTok absentes (Config > Intégrations)."
-        : tiktok.connected
-          ? "Prêt : publie les vidéos de jarvis-data/tiktok/pretes/ sur votre clic."
-          : "Compte TikTok non connecté.",
-      stats: [
-        {
-          label: "Compte",
-          value: tiktok.connected ? tiktok.display_name || "Connecté" : "Non connecté",
-        },
-      ],
+      reason: "",
+      stats: [],
     });
   }
 
@@ -602,6 +599,49 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
       availability: sys.availability,
       state: statusToEdgeState(sys.availability),
       tone: sys.tone,
+    });
+  }
+
+  // Un sous-agent par projet TikTok
+  for (const project of tiktokProjects ?? []) {
+    const id = tiktokProjectNodeId(project.id);
+    const running = project.active_run !== null && !emergencyStop;
+    const availability: EcosystemAvailability = emergencyStop
+      ? "inactive"
+      : running
+        ? "active"
+        : "potential";
+    const meta = availabilityMeta(availability);
+    nodes.push({
+      id,
+      kind: "worker",
+      size: "worker",
+      label: project.name,
+      subtitle: "Projet TikTok",
+      icon: "video",
+      availability,
+      status: running ? "running" : "pending",
+      tone: "rose",
+      waveIndex: 0,
+      goalId: TIKTOK_AGENT_NODE_ID,
+      projectId: project.id,
+      parentIds: [TIKTOK_AGENT_NODE_ID],
+      detail: {
+        roleLabel: "Projet TikTok",
+        statusLabel: meta.label,
+        statusBadgeClass: meta.badgeClass,
+        model: "",
+        reason: "",
+        stats: [],
+      },
+    });
+    edges.push({
+      id: `${TIKTOK_AGENT_NODE_ID}->${id}`,
+      fromId: TIKTOK_AGENT_NODE_ID,
+      toId: id,
+      availability,
+      state: statusToEdgeState(availability),
+      tone: "rose",
     });
   }
 

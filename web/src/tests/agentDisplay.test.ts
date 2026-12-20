@@ -8,6 +8,7 @@ import {
 } from "../lib/agentDisplay";
 import type { GoalRecord, SubagentRunRecord, SubtaskRecord } from "../types/generated";
 import { SAMPLE_MODELS, baseInput, makeGoal } from "./fixtures/agentScene";
+import { makeProject, makeRun as makeVideoRun } from "./fixtures/tiktokProjects";
 
 const NOW = Date.parse("2026-12-17T12:00:00.000Z");
 
@@ -75,13 +76,9 @@ function withGoal(goal: GoalRecord, extra: Overrides = {}): Overrides {
 
 const GOAL_ORCH = "__orchestrator__";
 
-const TIKTOK_CONNECTED = {
-  connected: true,
-  open_id: "oid",
-  display_name: "Noopie",
-  client_configured: true,
-  revoke_error: null,
-};
+const CATCHUP = makeProject({
+  schedule: { ...makeProject().schedule, pending_catchup: "2026-12-19T17:00:00+00:00" },
+});
 
 const HEARTBEAT_CONFIGURED = {
   ok: true,
@@ -132,7 +129,7 @@ describe("agentDisplay : noms, familles, niveaux", () => {
   });
 
   it("nomme les autres capacités, TikTok et les sous-agents fixes", () => {
-    const d = display({ tiktokStatus: TIKTOK_CONNECTED });
+    const d = display({ tiktokProjects: [makeProject()] });
     expect(d["agent:memory"]).toMatchObject({ name: "Mémoire", family: "cap" });
     expect(d["agent:vision"].name).toBe("Vision");
     expect(d["agent:voice"].name).toBe("Voix");
@@ -258,21 +255,38 @@ describe("agentDisplay : noms, familles, niveaux", () => {
 
 describe("agentDisplay : états", () => {
   const cases: Array<[string, Overrides, string, DisplayState, string]> = [
-    ["agent:tiktok", { tiktokStatus: TIKTOK_CONNECTED }, "TikTok connecté", "ready", "Prêt"],
+    ["agent:tiktok", { tiktokProjects: [makeProject()] }, "TikTok au repos", "ready", "Prêt"],
+    ["agent:tiktok", { tiktokProjects: [] }, "TikTok sans projet", "unconfigured", "Aucun projet"],
+    ["agent:tiktok", { tiktokProjects: [CATCHUP] }, "TikTok, vidéo manquée", "ask", "Vidéo manquée"],
     [
-      "agent:tiktok",
-      { tiktokStatus: { ...TIKTOK_CONNECTED, connected: false } },
-      "TikTok : clés sans compte",
-      "ask",
-      "Compte à connecter",
+      "tiktok:project:blocky-studio",
+      { tiktokProjects: [makeProject({ active_run: makeVideoRun({ status: "reviewing" }) })] },
+      "projet en contrôle",
+      "run",
+      "Contrôle",
     ],
     [
-      "agent:tiktok",
-      { tiktokStatus: { ...TIKTOK_CONNECTED, connected: false, client_configured: false } },
-      "TikTok sans clés",
-      "unconfigured",
-      "Non configuré",
+      "tiktok:project:blocky-studio",
+      { tiktokProjects: [makeProject({ active_run: makeVideoRun({ status: "queued" }) })] },
+      "projet en attente",
+      "wait",
+      "En attente",
     ],
+    [
+      "tiktok:project:blocky-studio",
+      { tiktokProjects: [makeProject({ recent_runs: [makeVideoRun({ status: "refused" })] })] },
+      "projet refusé",
+      "blocked",
+      "Refusée",
+    ],
+    [
+      "tiktok:project:blocky-studio",
+      { tiktokProjects: [makeProject({ recent_runs: [makeVideoRun()] })] },
+      "projet avec vidéo prête",
+      "done",
+      "Prête",
+    ],
+    ["tiktok:project:blocky-studio", { tiktokProjects: [CATCHUP] }, "manquée", "ask", "Vidéo manquée"],
     [
       "orchestrator:heartbeat",
       { heartbeatStatus: HEARTBEAT_EMPTY },
@@ -534,10 +548,17 @@ describe("agentDisplay : résumé", () => {
     expect(summary(withGoal(old))).toBe("Tout est calme.");
   });
 
-  it("calme, avec la remarque TikTok quand le compte est à connecter", () => {
-    expect(
-      summary({ tiktokStatus: { ...TIKTOK_CONNECTED, connected: false } })
-    ).toBe("Tout est calme. TikTok attend que tu connectes ton compte.");
+  it("calme, avec la remarque TikTok quand une vidéo a été manquée", () => {
+    expect(summary({ tiktokProjects: [CATCHUP] })).toBe(
+      "Tout est calme. Une vidéo TikTok manquée attend ta réponse."
+    );
     expect(summary()).toBe("Tout est calme.");
+  });
+
+  it("compte une création TikTok comme un agent au travail", () => {
+    const active_run = makeVideoRun({ status: "creating" });
+    expect(summary({ tiktokProjects: [makeProject({ active_run })] })).toBe(
+      "1 agent travaille pour toi."
+    );
   });
 });

@@ -12,6 +12,7 @@ import {
 } from "../lib/agentScene";
 import type { RoleModelConfig, VentureStudioOverview } from "../types/generated";
 import { SAMPLE_MODELS, baseInput, makeGoal } from "./fixtures/agentScene";
+import { makeProject } from "./fixtures/tiktokProjects";
 
 function makeInput(overrides = {}) {
   return { ...baseInput, ...overrides };
@@ -537,16 +538,7 @@ describe("AgentPanel", () => {
           },
         },
         ventureOverview,
-        tiktokStatus: {
-          client_configured: true,
-          connected: false,
-          open_id: null,
-          display_name: null,
-          avatar_url: null,
-          scope: null,
-          expires_at: null,
-          sandbox: true,
-        },
+        tiktokProjects: [makeProject()],
       })
     );
     const display = buildDisplay(scene);
@@ -612,6 +604,7 @@ describe("AgentPanel", () => {
           scene={scene}
           display={display}
           selectedNode={scene.nodesById[TIKTOK_AGENT_NODE_ID]}
+          tiktokProjects={[makeProject()]}
           focusGoal={null}
           onSelectAndFocus={() => {}}
           spending={null}
@@ -619,6 +612,6 @@ describe("AgentPanel", () => {
         />
       </QueryClientProvider>
     );
-    expect(screen.getByText("Chargement du compte TikTok…")).toBeDefined();
+    expect(screen.getByRole("button", { name: /Blocky Studio.*Prêt/ })).toBeDefined();
   });
 });
