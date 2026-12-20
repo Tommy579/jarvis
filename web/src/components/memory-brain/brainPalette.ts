@@ -71,10 +71,10 @@ export interface ScenePalette {
 export function scenePalette(scheme: ResolvedScheme): ScenePalette {
   return scheme === "dark"
     ? {
-        shell: "#9cb0c7",
-        shellSulcus: "#4a586b",
-        shellOpacity: 0.42,
-        shellPointScale: 18.0,
+        shell: "#c8dcf0",
+        shellSulcus: "#6c829e",
+        shellOpacity: 0.72,
+        shellPointScale: 21.0,
         edgeBaseOpacity: 0.28,
         edgeDimOpacity: 0.08,
         edgeActiveOpacity: 0.92,
