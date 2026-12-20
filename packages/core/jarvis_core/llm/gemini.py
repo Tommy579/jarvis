@@ -910,11 +910,17 @@ class GeminiProvider(LLMProvider):
                 return text, self._usage_from_response(response, model, started)
             return text
 
-        uploaded = await asyncio.to_thread(client.files.upload, file=str(file_path))
+        uploaded: Any = None
+        if self.vertexai:
+            # Vertex n'a pas d'envoi de fichiers : le media part dans la requete.
+            data = await asyncio.to_thread(file_path.read_bytes)
+            media: Any = types.Part.from_bytes(data=data, mime_type=resolved_mime)
+        else:
+            uploaded = await asyncio.to_thread(client.files.upload, file=str(file_path))
         try:
             deadline = time.monotonic() + processing_timeout_s
             state_name = ""
-            while True:
+            while uploaded is not None:
                 state_name = getattr(getattr(uploaded, "state", None), "name", None) or ""
                 if state_name.upper() == "PROCESSING" and time.monotonic() < deadline:
                     await asyncio.sleep(1.5)
@@ -923,14 +929,18 @@ class GeminiProvider(LLMProvider):
                     break
             if response_schema is not None and state_name.upper() in ("PROCESSING", "FAILED"):
                 raise RuntimeError(f"Gemini n'a pas pu lire le fichier (etat {state_name}).")
-            contents: list[Any] = [uploaded]
+            contents: list[Any] = [uploaded if uploaded is not None else media]
             for label, image in extra_parts or []:
                 data = await asyncio.to_thread(image.read_bytes)
                 image_mime = mimetypes.guess_type(str(image))[0] or "image/jpeg"
                 contents += [label, types.Part.from_bytes(data=data, mime_type=image_mime)]
             contents.append(prompt)
             config: dict[str, Any] = {}
-            if thinking_mode in _THINKING_BUDGETS:
+            if model.startswith("gemini-4"):
+                # Cette famille refuse thinking_budget (erreur 400).
+                if thinking_mode in ("low", "medium", "high"):
+                    config["thinking_config"] = {"thinking_level": thinking_mode}
+            elif thinking_mode in _THINKING_BUDGETS:
                 config["thinking_config"] = {"thinking_budget": _THINKING_BUDGETS[thinking_mode]}
             if response_schema is not None:
                 config["response_mime_type"] = "application/json"
@@ -946,7 +956,8 @@ class GeminiProvider(LLMProvider):
                 return text, self._usage_from_response(response, model, started)
             return text
         finally:
-            try:
-                await asyncio.to_thread(client.files.delete, name=uploaded.name)
-            except Exception:
-                pass
+            if uploaded is not None:
+                try:
+                    await asyncio.to_thread(client.files.delete, name=uploaded.name)
+                except Exception:
+                    pass

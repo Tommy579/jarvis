@@ -15,7 +15,7 @@ from jarvis_shared.rest_models import TikTokDefect
 from pydantic import BaseModel, model_validator
 
 from .projects import ProjectConfig
-from .video_checks import TechnicalReport, extract_frames, format_time
+from .video_checks import TechnicalReport, extract_frames, format_time, make_light_copy
 
 logger = logging.getLogger(__name__)
 
@@ -113,13 +113,18 @@ class VideoReviewer:
     ) -> ReviewVerdict:
         prompt = _build_prompt(project, report)
         with tempfile.TemporaryDirectory(prefix="jarvis-hocs-") as folder:
+            # Les images gardent le détail de l'original, la copie donne le mouvement et le son.
             frames = await extract_frames(video, Path(folder))
+            try:
+                light = await make_light_copy(video, Path(folder) / "copie.mp4")
+            except RuntimeError as exc:
+                raise ReviewUnavailable(str(exc)) from exc
             parts = [(f"Image à {format_time(moment)}", path) for moment, path in frames]
             for delay in (0.0, *self._retry_delays_s):
                 await asyncio.sleep(delay)
                 for model in REVIEW_MODELS:
                     try:
-                        return await self._ask(video, prompt, parts, model)
+                        return await self._ask(light, prompt, parts, model)
                     except Exception as exc:
                         logger.warning("Contrôle HOCS avec %s impossible : %s", model, exc)
         raise ReviewUnavailable("Gemini n'a pas pu contrôler la vidéo.")

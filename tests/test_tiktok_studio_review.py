@@ -38,7 +38,11 @@ def frames(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_frames(path: Path, out_dir: Path, **_: Any) -> list[tuple[float, Path]]:
         return [(12.0, out_dir / "000.jpg")]
 
+    async def fake_copy(path: Path, target: Path) -> Path:
+        return target
+
     monkeypatch.setattr(review, "extract_frames", fake_frames)
+    monkeypatch.setattr(review, "make_light_copy", fake_copy)
 
 
 async def verdict(provider: FakeProvider, tmp_path: Path, **project: Any):
@@ -55,6 +59,7 @@ async def test_clean_video_passes_with_neon(tmp_path: Path) -> None:
     call = provider.calls[0]
     assert call["thinking_mode"] == "medium"
     assert call["extra_parts"][0][0].endswith("0:12")
+    assert call["file"] != tmp_path / "v.mp4", "l'original est trop lourd à envoyer"
 
 
 async def test_minor_defects_pass_even_if_verdict_is_fail(tmp_path: Path) -> None:
@@ -160,6 +165,35 @@ async def test_analyze_media_with_images_thinking_and_schema(
     assert call["contents"][2].inline_data.mime_type == "image/jpeg"
     assert call["config"]["thinking_config"] == {"thinking_budget": 4096}
     assert call["config"]["response_mime_type"] == "application/json"
+
+
+@pytest.mark.parametrize("model", review.REVIEW_MODELS)
+async def test_analyze_media_uses_thinking_level_for_review_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    """Les modèles Gemini 4 refusent thinking_budget (erreur 400)."""
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"v")
+    client = FakeClient()
+    await _provider(monkeypatch, client).analyze_media(
+        video, "Contrôle", model=model, thinking_mode="medium"
+    )
+    assert client.generated[0]["config"]["thinking_config"] == {"thinking_level": "medium"}
+
+
+async def test_analyze_media_sends_bytes_inline_on_vertex(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Vertex refuse l'envoi de fichiers : la vidéo part dans la requête."""
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"v")
+    client = FakeClient()
+    provider = _provider(monkeypatch, client)
+    provider.vertexai = True
+    assert await provider.analyze_media(video, "Contrôle", response_schema={}) == "ok"
+    sent = client.generated[0]["contents"][0].inline_data
+    assert (sent.data, sent.mime_type) == (b"v", "video/mp4")
+    assert client.uploads == client.deleted == []
 
 
 @pytest.mark.parametrize("state", ["FAILED", "PROCESSING"])

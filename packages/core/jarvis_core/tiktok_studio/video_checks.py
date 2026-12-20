@@ -147,3 +147,15 @@ async def extract_frames(
     times = await _sample_times(path, max_frames)
     grabbed = await asyncio.gather(*(grab(i, t) for i, t in enumerate(times)))
     return [frame for frame in grabbed if frame is not None]
+
+
+async def make_light_copy(path: Path, target: Path) -> Path:
+    """Copie réduite, même durée et même son : Gemini la lit aussi bien, l'envoi est bien plus court."""
+    code, _, log = await _exec(
+        "ffmpeg", "-v", "error", "-y", "-i", str(path), "-vf", "scale=-2:min(1280\\,ih)",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p",
+        "-maxrate", "1200k", "-bufsize", "2400k", "-c:a", "aac", "-b:a", "64k", str(target),
+    )  # fmt: skip
+    if code != 0:
+        raise RuntimeError(f"Copie de contrôle impossible : {log.strip()[-200:]}")
+    return target

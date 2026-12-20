@@ -8,7 +8,12 @@ from pathlib import Path
 
 import pytest
 from jarvis_core.tiktok_studio.projects import ProjectConfig
-from jarvis_core.tiktok_studio.video_checks import check_video, extract_frames
+from jarvis_core.tiktok_studio.video_checks import (
+    _probe,
+    check_video,
+    extract_frames,
+    make_light_copy,
+)
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg absent")
 
@@ -98,3 +103,18 @@ async def test_extract_frames_one_per_shot(tmp_path: Path) -> None:
     times = [t for t, _ in await extract_frames(video, tmp_path / "f")]
     assert len(times) >= 9
     assert any(0.2 < t < 0.8 for t in times)
+
+
+async def test_light_copy_keeps_duration_and_sound_but_shrinks(tmp_path: Path) -> None:
+    video = make_video(tmp_path / "v.mp4", size="1080x1920", seconds=2)
+    copy = await make_light_copy(video, tmp_path / "copie.mp4")
+    assert copy.stat().st_size < video.stat().st_size
+    info = await _probe(copy)
+    assert float(info["format"]["duration"]) == pytest.approx(2, abs=0.2)
+    assert {s["codec_type"] for s in info["streams"]} == {"video", "audio"}
+
+
+async def test_light_copy_of_a_broken_file_is_an_error(tmp_path: Path) -> None:
+    (tmp_path / "v.mp4").write_bytes(b"pas une video")
+    with pytest.raises(RuntimeError):
+        await make_light_copy(tmp_path / "v.mp4", tmp_path / "copie.mp4")
