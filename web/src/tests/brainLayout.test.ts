@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   brainDistance,
+  buildBrainHierarchy,
+  fractalRevealFactor,
   layoutBrainGraph,
+  layoutBrainGraphWithHierarchy,
   nodeRadius,
   sampleBrainShell,
   type Vec3,
@@ -124,5 +127,97 @@ describe("brainLayout", () => {
     // Le cervelet bilobé est bien à l'intérieur sous le lobe occipital.
     expect(brainDistance([0.24, -0.4, -0.58])).toBeLessThan(1);
     expect(brainDistance([-0.24, -0.4, -0.58])).toBeLessThan(1);
+  });
+
+  it("réduit la taille des points et diminue le rayon avec la profondeur fractale", () => {
+    const sample = { type: "projet", importance: 0.9, fact_count: 6, mention_count: 40 };
+    const self = nodeRadius({ type: "soi", importance: 1, fact_count: 16, mention_count: 0 });
+    const d0 = nodeRadius(sample, 0);
+    const d1 = nodeRadius(sample, 1);
+    const d2 = nodeRadius(sample, 2);
+    expect(self).toBeLessThanOrEqual(0.05);
+    expect(d0).toBeLessThanOrEqual(0.04);
+    expect(d2).toBeLessThan(d1);
+    expect(d1).toBeLessThan(d0);
+  });
+
+  it("rattache les feuilles reliées en sous-nœuds sous leur parent principal", () => {
+    const hierarchy = buildBrainHierarchy(graph());
+    expect(hierarchy.get("tom")?.depth).toBe(0);
+    expect(hierarchy.get("jarvis")?.depth).toBe(0);
+    expect(hierarchy.get("heartbeat")?.depth).toBe(0);
+    expect(hierarchy.get("python")).toMatchObject({
+      depth: 1,
+      parentId: "jarvis",
+      linkedToParent: true,
+    });
+    expect(hierarchy.get("astro")).toMatchObject({
+      depth: 1,
+      parentId: "heartbeat",
+      linkedToParent: true,
+    });
+    expect(hierarchy.get("docker")).toMatchObject({
+      depth: 1,
+      parentId: "heartbeat",
+      linkedToParent: true,
+    });
+  });
+
+  it("regroupe une zone dense de fiches isolées en grappes fractales dans le cerveau", () => {
+    const isolatedNodes = Array.from({ length: 25 }, (_, i) => ({
+      id: `p_${String(i).padStart(2, "0")}`,
+      name: `Personne ${i}`,
+      type: "personne",
+      importance: i === 0 ? 0.8 : 0.5,
+      mention_count: 1,
+      fact_count: i === 0 ? 2 : 0,
+    }));
+    const denseGraph: MemoryGraph = {
+      generated_at: "2026-12-16T00:00:00Z",
+      nodes: isolatedNodes,
+      edges: [],
+    };
+    const result = layoutBrainGraphWithHierarchy(denseGraph);
+    const heads = [...result.hierarchy.values()].filter((m) => m.depth === 0);
+    const children = [...result.hierarchy.values()].filter((m) => m.depth === 1);
+    expect(heads.length).toBeGreaterThanOrEqual(4);
+    expect(heads.length).toBeLessThanOrEqual(12);
+    expect(children.length).toBe(25 - heads.length);
+    for (const child of children) {
+      expect(child.linkedToParent).toBe(false);
+      expect(child.parentId).toBeTruthy();
+      const cPos = result.positions.get(child.id)!;
+      const pPos = result.positions.get(child.parentId!)!;
+      expect(brainDistance(cPos)).toBeLessThanOrEqual(1.0001);
+      expect(dist(cPos, pPos)).toBeLessThan(0.28);
+    }
+  });
+
+  it("génère au plus 8 micro-spores de faits par entité, proches du parent et dans le cerveau", () => {
+    const g: MemoryGraph = {
+      generated_at: "2026-12-16T00:00:00Z",
+      nodes: [
+        { id: "hub", name: "Hub", type: "projet", importance: 0.9, mention_count: 5, fact_count: 12 },
+      ],
+      edges: [],
+    };
+    const result = layoutBrainGraphWithHierarchy(g);
+    expect(result.spores.length).toBe(8);
+    const hubPos = result.positions.get("hub")!;
+    for (const spore of result.spores) {
+      expect(spore.parentId).toBe("hub");
+      expect(brainDistance(spore.position)).toBeLessThanOrEqual(1.0001);
+      expect(dist(spore.position, hubPos)).toBeLessThan(0.12);
+    }
+  });
+
+  it("déploie progressivement les sous-nœuds selon la distance de zoom", () => {
+    expect(fractalRevealFactor(0, 5.5)).toBe(1);
+    expect(fractalRevealFactor(0, 1.2)).toBe(1);
+    expect(fractalRevealFactor(1, 3.6)).toBe(0);
+    expect(fractalRevealFactor(2, 3.6)).toBe(0);
+    expect(fractalRevealFactor(1, 1.2)).toBe(1);
+    expect(fractalRevealFactor(2, 1.2)).toBe(1);
+    expect(fractalRevealFactor(1, 2.2)).toBeGreaterThan(fractalRevealFactor(2, 2.2));
   });
 });

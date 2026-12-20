@@ -2,7 +2,7 @@ import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState, type R
 import { useQuery } from "@tanstack/react-query";
 import { apiClient } from "../../api/client";
 import { useColorScheme } from "../../lib/colorScheme";
-import { layoutBrainGraph } from "../../lib/brainLayout";
+import { layoutBrainGraphWithHierarchy } from "../../lib/brainLayout";
 import type { MemoryGraph, MemoryGraphNode } from "../../types/generated";
 import { Icon } from "../Icon";
 import { QueryErrorBanner } from "../QueryErrorBanner";
@@ -203,7 +203,10 @@ export function BrainView() {
   const labelLayer = useRef<HTMLDivElement>(null);
 
   const graph = graphQuery.data;
-  const positions = useMemo(() => (graph ? layoutBrainGraph(graph) : new Map()), [graph]);
+  const layout = useMemo(() => (graph ? layoutBrainGraphWithHierarchy(graph) : null), [graph]);
+  const positions = useMemo(() => layout?.positions ?? new Map(), [layout]);
+  const hierarchy = useMemo(() => layout?.hierarchy ?? new Map(), [layout]);
+  const spores = useMemo(() => layout?.spores ?? [], [layout]);
   const presentTypes = useMemo(
     () => ENTITY_TYPES.filter((t) => graph?.nodes.some((n) => n.type === t)),
     [graph],
@@ -231,14 +234,37 @@ export function BrainView() {
     if (selectedId) {
       ids.add(selectedId);
       for (const id of neighborIds) ids.add(id);
+      for (const [id, meta] of hierarchy) {
+        if (meta.parentId === selectedId) ids.add(id);
+      }
     } else if (matchIds) {
       for (const id of [...matchIds].slice(0, 14)) ids.add(id);
     } else {
-      for (const n of graph.nodes) if (n.type === "projet" || n.type === "personne") ids.add(n.id);
+      const topPrimary = graph.nodes
+        .filter(
+          (n) =>
+            (hierarchy.get(n.id)?.depth ?? 0) === 0 &&
+            (n.type === "projet" || n.type === "personne"),
+        )
+        .sort(
+          (a, b) =>
+            b.importance * 4 +
+            b.fact_count +
+            b.mention_count -
+            (a.importance * 4 + a.fact_count + a.mention_count) || a.id.localeCompare(b.id),
+        )
+        .slice(0, 20);
+      for (const n of topPrimary) ids.add(n.id);
+      for (const n of graph.nodes) {
+        const meta = hierarchy.get(n.id);
+        if (meta && meta.depth > 0 && meta.parentId && visibleIds.has(meta.parentId)) {
+          ids.add(n.id);
+        }
+      }
     }
     if (hoveredId) ids.add(hoveredId);
     return [...ids].filter((id) => visibleIds.has(id));
-  }, [graph, selectedId, neighborIds, matchIds, hoveredId, visibleIds]);
+  }, [graph, hierarchy, selectedId, neighborIds, matchIds, hoveredId, visibleIds]);
   const nameOf = useMemo(() => new Map((graph?.nodes ?? []).map((n) => [n.id, n])), [graph]);
 
   useEffect(() => {
@@ -314,6 +340,8 @@ export function BrainView() {
                 <BrainScene
                   graph={graph}
                   positions={positions}
+                  hierarchy={hierarchy}
+                  spores={spores}
                   scheme={resolved}
                   visibleIds={visibleIds}
                   selectedId={selectedId}
@@ -332,11 +360,12 @@ export function BrainView() {
               {labelIds.map((id) => {
                 const n = nameOf.get(id);
                 if (!n) return null;
+                const isSub = (hierarchy.get(id)?.depth ?? 0) > 0;
                 return (
                   <span
                     key={id}
                     data-label-id={id}
-                    className={`brain-label${id === selectedId ? " is-selected" : ""}${n.type === "soi" ? " is-self" : ""}`}
+                    className={`brain-label${id === selectedId ? " is-selected" : ""}${n.type === "soi" ? " is-self" : ""}${isSub ? " is-sub" : ""}`}
                   >
                     {n.name}
                   </span>
@@ -344,7 +373,8 @@ export function BrainView() {
               })}
             </div>
             <p className="brain-stage__legend">
-              {graph.nodes.length} fiches, {graph.edges.length} liens. Glisse pour tourner, molette pour zoomer.
+              {graph.nodes.length} fiches, {graph.edges.length} liens. Glisser pour tourner, clic droit ou Maj pour
+              déplacer, molette ou double-clic pour zoomer vers un endroit et déployer ses sous-nœuds.
             </p>
           </div>
         )}

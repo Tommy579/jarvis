@@ -109,6 +109,16 @@ export function brainGyriFactor(p: Vec3): number {
   return Math.max(0, Math.min(1, ridge * ridge));
 }
 
+/** Normale sortante approximée par différences finies sur `brainDistance`. */
+export function brainNormal(p: Vec3): Vec3 {
+  const e = 0.012;
+  const nx = brainDistance([p[0] + e, p[1], p[2]]) - brainDistance([p[0] - e, p[1], p[2]]);
+  const ny = brainDistance([p[0], p[1] + e, p[2]]) - brainDistance([p[0], p[1] - e, p[2]]);
+  const nz = brainDistance([p[0], p[1], p[2] + e]) - brainDistance([p[0], p[1], p[2] - e]);
+  const len = Math.hypot(nx, ny, nz) || 1;
+  return [nx / len, ny / len, nz / len];
+}
+
 /** Zone de chaque type : (x relatif a l'hemisphere, y, z). Tom est au coeur. */
 const REGION_ANCHORS: Record<string, Vec3> = {
   soi: [0, 0.05, 0],
@@ -172,46 +182,352 @@ function constrain(p: Vec3, limit = 0.92): Vec3 {
   ];
 }
 
+export interface FractalNodeMeta {
+  id: string;
+  depth: 0 | 1 | 2;
+  parentId: string | null;
+  /** true si rattache par une arete reelle du graphe, false si regroupement de densite. */
+  linkedToParent: boolean;
+  childCount: number;
+}
+
+export interface FractalSpore {
+  id: string;
+  parentId: string;
+  type: string;
+  position: Vec3;
+  radius: number;
+}
+
+export interface BrainLayoutResult {
+  positions: Map<string, Vec3>;
+  hierarchy: Map<string, FractalNodeMeta>;
+  spores: FractalSpore[];
+}
+
 export function nodeRadius(
   node: Pick<MemoryGraphNode, "type" | "importance" | "fact_count" | "mention_count">,
+  depth: 0 | 1 | 2 = 0,
 ): number {
-  if (node.type === "soi") return 0.085;
-  const r =
-    0.02 + 0.026 * node.importance + 0.006 * Math.log1p(node.fact_count + node.mention_count / 4);
-  return Math.min(r, 0.075);
+  const base =
+    node.type === "soi"
+      ? 0.042
+      : Math.min(
+          0.011 +
+            0.013 * node.importance +
+            0.0032 * Math.log1p(node.fact_count + node.mention_count / 4),
+          0.038,
+        );
+  if (depth === 1) return base * 0.65;
+  if (depth === 2) return base * 0.48;
+  return base;
+}
+
+export function fractalRevealFactor(depth: 0 | 1 | 2, worldDistance: number): number {
+  if (depth === 0) return 1;
+  const [far, near] = depth === 1 ? [2.65, 1.95] : [2.1, 1.45];
+  if (worldDistance >= far) return 0;
+  if (worldDistance <= near) return 1;
+  const t = (far - worldDistance) / (far - near);
+  return t * t * (3 - 2 * t);
+}
+
+function nodeStature(n: MemoryGraphNode, deg: number): number {
+  return (
+    (n.type === "soi" ? 1000 : 0) +
+    deg * 2.4 +
+    n.importance * 4 +
+    Math.log1p(n.fact_count * 2 + n.mention_count)
+  );
+}
+
+function validUndirectedEdges(
+  graph: MemoryGraph,
+  nodeIds: Set<string>,
+): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  for (const e of graph.edges) {
+    if (e.source === e.target) continue;
+    if (!nodeIds.has(e.source) || !nodeIds.has(e.target)) continue;
+    out.push([e.source, e.target]);
+  }
+  return out;
+}
+
+export function buildBrainHierarchy(graph: MemoryGraph): Map<string, FractalNodeMeta> {
+  const nodes = [...graph.nodes].sort((a, b) => a.id.localeCompare(b.id));
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const nodeIds = new Set(byId.keys());
+  const adj = new Map<string, Set<string>>();
+  for (const n of nodes) adj.set(n.id, new Set());
+  for (const [a, b] of validUndirectedEdges(graph, nodeIds)) {
+    adj.get(a)!.add(b);
+    adj.get(b)!.add(a);
+  }
+
+  const score = new Map<string, number>();
+  for (const n of nodes) {
+    score.set(n.id, nodeStature(n, adj.get(n.id)!.size));
+  }
+
+  const parentOf = new Map<string, { parentId: string; linked: boolean }>();
+
+  // Passe 1 : satellites relies.
+  for (const u of nodes) {
+    if (u.type === "soi") continue;
+    const neighbors = [...adj.get(u.id)!].sort((a, b) => a.localeCompare(b));
+    const uScore = score.get(u.id)!;
+
+    if (neighbors.length === 1) {
+      const p = byId.get(neighbors[0])!;
+      const pScore = score.get(p.id)!;
+      const eligible =
+        pScore > uScore &&
+        u.fact_count < 5 &&
+        u.importance < 0.85 &&
+        (p.type !== "soi" || u.type !== "projet" || u.fact_count === 0);
+      if (eligible) {
+        parentOf.set(u.id, { parentId: p.id, linked: true });
+      }
+    } else if (
+      neighbors.length === 2 &&
+      u.type !== "projet" &&
+      u.fact_count === 0 &&
+      u.importance <= 0.55
+    ) {
+      const nonSoiBest = neighbors
+        .map((id) => byId.get(id)!)
+        .filter((p) => p.type !== "soi" && score.get(p.id)! > uScore * 1.25)
+        .sort((a, b) => score.get(b.id)! - score.get(a.id)! || a.id.localeCompare(b.id))[0];
+      if (nonSoiBest) {
+        parentOf.set(u.id, { parentId: nonSoiBest.id, linked: true });
+      } else {
+        const best = neighbors
+          .map((id) => byId.get(id)!)
+          .filter((p) => score.get(p.id)! >= uScore * 1.6)
+          .sort((a, b) => score.get(b.id)! - score.get(a.id)! || a.id.localeCompare(b.id))[0];
+        if (best) {
+          parentOf.set(u.id, { parentId: best.id, linked: true });
+        }
+      }
+    }
+  }
+
+  // Passe 2 : resolution des profondeurs 0/1/2 (plafond a depth <= 2).
+  const depthOf = new Map<string, 0 | 1 | 2>();
+  for (const n of nodes) {
+    const chain: string[] = [n.id];
+    const seen = new Set<string>([n.id]);
+    let cur = parentOf.get(n.id)?.parentId;
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      chain.push(cur);
+      cur = parentOf.get(cur)?.parentId;
+    }
+    const rawDepth = chain.length - 1;
+    if (rawDepth === 0) {
+      depthOf.set(n.id, 0);
+    } else if (rawDepth === 1) {
+      depthOf.set(n.id, 1);
+    } else {
+      if (rawDepth > 2) {
+        const ancestorDepth1 = chain[chain.length - 2];
+        parentOf.set(n.id, {
+          parentId: ancestorDepth1,
+          linked: adj.get(n.id)!.has(ancestorDepth1),
+        });
+      }
+      depthOf.set(n.id, 2);
+    }
+  }
+
+  // Passe 3 : regroupement fractal des noeuds isoles en zone dense.
+  const isolatedByType = new Map<string, MemoryGraphNode[]>();
+  for (const n of nodes) {
+    if (n.type === "soi") continue;
+    if (adj.get(n.id)!.size === 0 && !parentOf.has(n.id)) {
+      const list = isolatedByType.get(n.type) ?? [];
+      list.push(n);
+      isolatedByType.set(n.type, list);
+    }
+  }
+
+  for (const [, list] of isolatedByType) {
+    if (list.length <= 6) continue;
+    const sorted = [...list].sort(
+      (a, b) => score.get(b.id)! - score.get(a.id)! || a.id.localeCompare(b.id),
+    );
+    const headCount = Math.max(4, Math.min(12, Math.ceil(sorted.length / 7)));
+    const hemi1 = sorted.filter((n) => (hashString(n.id) & 1) === 1);
+    const hemi0 = sorted.filter((n) => (hashString(n.id) & 1) === 0);
+
+    const heads: MemoryGraphNode[] = [];
+    const headIds = new Set<string>();
+    let i1 = 0;
+    let i0 = 0;
+    let turn = 1;
+    while (heads.length < headCount && (i1 < hemi1.length || i0 < hemi0.length)) {
+      if (turn === 1 && i1 < hemi1.length) {
+        heads.push(hemi1[i1]);
+        headIds.add(hemi1[i1].id);
+        i1++;
+      } else if (turn === 0 && i0 < hemi0.length) {
+        heads.push(hemi0[i0]);
+        headIds.add(hemi0[i0].id);
+        i0++;
+      } else if (i1 < hemi1.length) {
+        heads.push(hemi1[i1]);
+        headIds.add(hemi1[i1].id);
+        i1++;
+      } else if (i0 < hemi0.length) {
+        heads.push(hemi0[i0]);
+        headIds.add(hemi0[i0].id);
+        i0++;
+      }
+      turn = 1 - turn;
+    }
+
+    const headsByHemi: [MemoryGraphNode[], MemoryGraphNode[]] = [
+      heads.filter((h) => (hashString(h.id) & 1) === 0),
+      heads.filter((h) => (hashString(h.id) & 1) === 1),
+    ];
+    const rrIndex: [number, number] = [0, 0];
+    let rrAll = 0;
+
+    for (const n of sorted) {
+      if (headIds.has(n.id)) {
+        depthOf.set(n.id, 0);
+        continue;
+      }
+      const hemi = hashString(n.id) & 1;
+      const pool = headsByHemi[hemi];
+      let head: MemoryGraphNode;
+      if (pool.length > 0) {
+        head = pool[rrIndex[hemi] % pool.length];
+        rrIndex[hemi]++;
+      } else {
+        head = heads[rrAll % heads.length];
+        rrAll++;
+      }
+      parentOf.set(n.id, { parentId: head.id, linked: false });
+      depthOf.set(n.id, 1);
+    }
+  }
+
+  // Passe 4 : comptage des enfants directs.
+  const childCount = new Map<string, number>();
+  for (const [, rel] of parentOf) {
+    childCount.set(rel.parentId, (childCount.get(rel.parentId) ?? 0) + 1);
+  }
+
+  const hierarchy = new Map<string, FractalNodeMeta>();
+  for (const n of nodes) {
+    const rel = parentOf.get(n.id);
+    hierarchy.set(n.id, {
+      id: n.id,
+      depth: depthOf.get(n.id) ?? 0,
+      parentId: rel ? rel.parentId : null,
+      linkedToParent: rel ? rel.linked : false,
+      childCount: childCount.get(n.id) ?? 0,
+    });
+  }
+  return hierarchy;
+}
+
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+function fibonacciDirection(i: number, count: number, phaseOffset: number, bias?: Vec3): Vec3 {
+  const y = count <= 1 ? 0 : 1 - (2 * (i + 0.5)) / count;
+  const r = Math.sqrt(Math.max(0, 1 - y * y));
+  const theta = phaseOffset + i * GOLDEN_ANGLE;
+  let dir: Vec3 = [Math.cos(theta) * r, y, Math.sin(theta) * r];
+  if (bias) {
+    const bx = dir[0] + bias[0] * 0.65;
+    const by = dir[1] + bias[1] * 0.65;
+    const bz = dir[2] + bias[2] * 0.65;
+    const len = Math.hypot(bx, by, bz) || 1;
+    dir = [bx / len, by / len, bz / len];
+  }
+  return dir;
+}
+
+function roundVec3(v: Vec3): Vec3 {
+  const round = (x: number) => Math.round(x * 1e5) / 1e5;
+  return [round(v[0]), round(v[1]), round(v[2])];
 }
 
 /**
- * Place chaque fiche dans sa zone puis laisse les liens la rapprocher de ses voisines
- * (ressorts), tout en repoussant les fiches trop proches. Deterministe pour un graphe donne.
+ * Place chaque fiche principale dans sa zone (ressorts/repulsion), puis deploie les
+ * sous-noeuds en grappes fractales autour de leur parent ainsi que les micro-spores de faits.
+ * Deterministe pour un graphe donne.
  */
-export function layoutBrainGraph(graph: MemoryGraph, iterations = 220): Map<string, Vec3> {
+export function layoutBrainGraphWithHierarchy(
+  graph: MemoryGraph,
+  iterations = 220,
+): BrainLayoutResult {
   const nodes = [...graph.nodes].sort((a, b) => a.id.localeCompare(b.id));
-  const index = new Map(nodes.map((n, i) => [n.id, i]));
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const hierarchy = buildBrainHierarchy(graph);
+
+  const depth0Nodes = nodes.filter((n) => hierarchy.get(n.id)!.depth === 0);
+  const d0Index = new Map(depth0Nodes.map((n, i) => [n.id, i]));
   const rng = mulberry32(hashString(nodes.map((n) => n.id).join("|")));
 
-  const anchors: Vec3[] = nodes.map((n) =>
+  const anchors: Vec3[] = depth0Nodes.map((n) =>
     regionAnchor(n.type, hashString(n.id) & 1 ? 1 : -1),
   );
-  const pos: Vec3[] = anchors.map((a, i) =>
-    nodes[i].type === "soi"
+  const d0Pos: Vec3[] = anchors.map((a, i) =>
+    depth0Nodes[i].type === "soi"
       ? [a[0], a[1], a[2]]
-      : constrain([a[0] + (rng() - 0.5) * 0.3, a[1] + (rng() - 0.5) * 0.3, a[2] + (rng() - 0.5) * 0.3]),
+      : constrain(
+          [
+            a[0] + (rng() - 0.5) * 0.3,
+            a[1] + (rng() - 0.5) * 0.3,
+            a[2] + (rng() - 0.5) * 0.3,
+          ],
+          0.9,
+        ),
   );
-  const edges = graph.edges
-    .map((e) => [index.get(e.source), index.get(e.target)] as const)
-    .filter((e): e is readonly [number, number] => e[0] !== undefined && e[1] !== undefined);
 
-  const n = nodes.length;
+  const rootAncestorOf = (id: string): string => {
+    let cur = id;
+    let guard = 0;
+    while (guard < 4) {
+      const p = hierarchy.get(cur)?.parentId;
+      if (!p) break;
+      cur = p;
+      guard++;
+    }
+    return cur;
+  };
+
+  const seenProjected = new Set<string>();
+  const projectedEdges: Array<readonly [number, number]> = [];
+  for (const e of graph.edges) {
+    if (!byId.has(e.source) || !byId.has(e.target)) continue;
+    const ra = rootAncestorOf(e.source);
+    const rb = rootAncestorOf(e.target);
+    if (ra === rb) continue;
+    const key = ra < rb ? `${ra}|${rb}` : `${rb}|${ra}`;
+    if (seenProjected.has(key)) continue;
+    seenProjected.add(key);
+    const ia = d0Index.get(ra);
+    const ib = d0Index.get(rb);
+    if (ia !== undefined && ib !== undefined) {
+      projectedEdges.push([ia, ib]);
+    }
+  }
+
+  const n0 = depth0Nodes.length;
   for (let it = 0; it < iterations; it++) {
     const cooling = 1 - it / iterations;
-    const force: Vec3[] = pos.map(() => [0, 0, 0]);
+    const force: Vec3[] = d0Pos.map(() => [0, 0, 0]);
 
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        const dx = pos[i][0] - pos[j][0];
-        const dy = pos[i][1] - pos[j][1];
-        const dz = pos[i][2] - pos[j][2];
+    for (let i = 0; i < n0; i++) {
+      for (let j = i + 1; j < n0; j++) {
+        const dx = d0Pos[i][0] - d0Pos[j][0];
+        const dy = d0Pos[i][1] - d0Pos[j][1];
+        const dz = d0Pos[i][2] - d0Pos[j][2];
         const d2 = Math.max(dx * dx + dy * dy + dz * dz, 0.0025);
         const f = 0.0016 / d2;
         const d = Math.sqrt(d2);
@@ -223,10 +539,10 @@ export function layoutBrainGraph(graph: MemoryGraph, iterations = 220): Map<stri
         force[j][2] -= (dz / d) * f;
       }
     }
-    for (const [a, b] of edges) {
-      const dx = pos[b][0] - pos[a][0];
-      const dy = pos[b][1] - pos[a][1];
-      const dz = pos[b][2] - pos[a][2];
+    for (const [a, b] of projectedEdges) {
+      const dx = d0Pos[b][0] - d0Pos[a][0];
+      const dy = d0Pos[b][1] - d0Pos[a][1];
+      const dz = d0Pos[b][2] - d0Pos[a][2];
       const d = Math.max(Math.sqrt(dx * dx + dy * dy + dz * dz), 1e-4);
       const f = (d - 0.32) * 0.06;
       force[a][0] += (dx / d) * f;
@@ -236,20 +552,127 @@ export function layoutBrainGraph(graph: MemoryGraph, iterations = 220): Map<stri
       force[b][1] -= (dy / d) * f;
       force[b][2] -= (dz / d) * f;
     }
-    for (let i = 0; i < n; i++) {
-      if (nodes[i].type === "soi") continue;
+    for (let i = 0; i < n0; i++) {
+      if (depth0Nodes[i].type === "soi") continue;
       const step = 0.6 * cooling + 0.05;
       const next: Vec3 = [
-        pos[i][0] + (force[i][0] + (anchors[i][0] - pos[i][0]) * 0.03) * step,
-        pos[i][1] + (force[i][1] + (anchors[i][1] - pos[i][1]) * 0.03) * step,
-        pos[i][2] + (force[i][2] + (anchors[i][2] - pos[i][2]) * 0.03) * step,
+        d0Pos[i][0] + (force[i][0] + (anchors[i][0] - d0Pos[i][0]) * 0.03) * step,
+        d0Pos[i][1] + (force[i][1] + (anchors[i][1] - d0Pos[i][1]) * 0.03) * step,
+        d0Pos[i][2] + (force[i][2] + (anchors[i][2] - d0Pos[i][2]) * 0.03) * step,
       ];
-      pos[i] = constrain(next);
+      d0Pos[i] = constrain(next, 0.9);
     }
   }
 
-  const round = (v: number) => Math.round(v * 1e5) / 1e5;
-  return new Map(nodes.map((node, i) => [node.id, pos[i].map(round) as Vec3]));
+  const positions = new Map<string, Vec3>();
+  for (let i = 0; i < n0; i++) {
+    positions.set(depth0Nodes[i].id, roundVec3(d0Pos[i]));
+  }
+
+  const childrenByParent = new Map<string, MemoryGraphNode[]>();
+  for (const node of nodes) {
+    const meta = hierarchy.get(node.id)!;
+    if (meta.parentId) {
+      const list = childrenByParent.get(meta.parentId) ?? [];
+      list.push(node);
+      childrenByParent.set(meta.parentId, list);
+    }
+  }
+
+  // Placement depth 1 autour de chaque parent depth 0.
+  for (const parent of depth0Nodes) {
+    const siblings = (childrenByParent.get(parent.id) ?? []).filter(
+      (c) => hierarchy.get(c.id)!.depth === 1,
+    );
+    if (siblings.length === 0) continue;
+    const pPos = positions.get(parent.id)!;
+    const phase = (hashString(parent.id) % 360) * (Math.PI / 180);
+    for (let i = 0; i < siblings.length; i++) {
+      const child = siblings[i];
+      const dir = fibonacciDirection(i, siblings.length, phase);
+      const orbitR =
+        nodeRadius(parent, 0) +
+        nodeRadius(child, 1) +
+        0.055 +
+        0.011 * Math.min(siblings.length, 10);
+      const raw: Vec3 = [
+        pPos[0] + dir[0] * orbitR,
+        pPos[1] + dir[1] * orbitR,
+        pPos[2] + dir[2] * orbitR,
+      ];
+      positions.set(child.id, roundVec3(constrain(raw, 0.94)));
+    }
+  }
+
+  // Placement depth 2 autour de chaque parent depth 1, oriente vers l'exterieur.
+  const depth1Nodes = nodes.filter((n) => hierarchy.get(n.id)!.depth === 1);
+  for (const parent of depth1Nodes) {
+    const siblings = (childrenByParent.get(parent.id) ?? []).filter(
+      (c) => hierarchy.get(c.id)!.depth === 2,
+    );
+    if (siblings.length === 0) continue;
+    const pPos = positions.get(parent.id)!;
+    const gpId = hierarchy.get(parent.id)!.parentId;
+    const gpPos = gpId ? positions.get(gpId) : undefined;
+    let bias: Vec3 | undefined;
+    if (gpPos) {
+      const dx = pPos[0] - gpPos[0];
+      const dy = pPos[1] - gpPos[1];
+      const dz = pPos[2] - gpPos[2];
+      const len = Math.hypot(dx, dy, dz);
+      if (len > 1e-4) bias = [dx / len, dy / len, dz / len];
+    }
+    const phase = (hashString(parent.id) % 360) * (Math.PI / 180);
+    for (let i = 0; i < siblings.length; i++) {
+      const child = siblings[i];
+      const dir = fibonacciDirection(i, siblings.length, phase, bias);
+      const orbitR =
+        nodeRadius(parent, 1) +
+        nodeRadius(child, 2) +
+        0.036 +
+        0.007 * Math.min(siblings.length, 8);
+      const raw: Vec3 = [
+        pPos[0] + dir[0] * orbitR,
+        pPos[1] + dir[1] * orbitR,
+        pPos[2] + dir[2] * orbitR,
+      ];
+      positions.set(child.id, roundVec3(constrain(raw, 0.95)));
+    }
+  }
+
+  // Micro-spores de faits autour de chaque entite.
+  const spores: FractalSpore[] = [];
+  for (const node of nodes) {
+    if (node.fact_count <= 0) continue;
+    const pPos = positions.get(node.id);
+    if (!pPos) continue;
+    const meta = hierarchy.get(node.id)!;
+    const count = Math.min(node.fact_count, 8);
+    const phase = ((hashString(node.id) >>> 4) % 360) * (Math.PI / 180);
+    const baseR = nodeRadius(node, meta.depth);
+    for (let i = 0; i < count; i++) {
+      const dir = fibonacciDirection(i, count, phase);
+      const orbitR = baseR + 0.028 + 0.004 * (i % 3);
+      const raw: Vec3 = [
+        pPos[0] + dir[0] * orbitR,
+        pPos[1] + dir[1] * orbitR,
+        pPos[2] + dir[2] * orbitR,
+      ];
+      spores.push({
+        id: `${node.id}:s${i}`,
+        parentId: node.id,
+        type: node.type,
+        position: roundVec3(constrain(raw, 0.96)),
+        radius: 0.0042 + 0.0005 * (i % 3),
+      });
+    }
+  }
+
+  return { positions, hierarchy, spores };
+}
+
+export function layoutBrainGraph(graph: MemoryGraph, iterations = 220): Map<string, Vec3> {
+  return layoutBrainGraphWithHierarchy(graph, iterations).positions;
 }
 
 /** Points sur l'ecorce, avec des circonvolutions, pour dessiner la silhouette du cerveau. */
