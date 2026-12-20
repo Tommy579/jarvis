@@ -1223,5 +1223,57 @@ export interface TikTokPublishStatus {
   fail_reason: string | null;
 }
 
+export interface TikTokDefect {
+  timestamp: string;
+  severity: "grave" | "mineur";
+  description: string;
+}
+
+export interface TikTokRun {
+  id: string;
+  project_id: string;
+  status: "queued" | "creating" | "reviewing" | "correcting" | "ready" | "refused" | "failed" | "stopped" | "interrupted" | "review_unavailable";
+  trigger: "manual" | "agent" | "schedule" | "catchup";
+  session_id: string;
+  session_started: boolean;
+  corrections: number;
+  defects: TikTokDefect[];
+  source_path: string | null;
+  delivered_path: string | null;
+  caption: string;
+  pinned_comment: string;
+  error: string | null;
+  forced: boolean;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface TikTokScheduleRequest {
+  enabled: boolean;
+  time: string;
+  days: number[];
+}
+
+export interface TikTokSchedule {
+  enabled: boolean;
+  time: string;
+  days: number[];
+  handled_until: string | null;
+  pending_catchup: string | null;
+}
+
+export interface TikTokProject {
+  id: string;
+  name: string;
+  schedule: TikTokSchedule;
+  active_run: TikTokRun | null;
+  recent_runs: TikTokRun[];
+}
+
+export interface TikTokCatchupRequest {
+  accept: boolean;
+}
+
 export type ClientWsEvent = UserTextEvent | UserAudioEvent | ActionApproveEvent | AlertAckEvent | SettingsModelEvent | SensorsToggleEvent | UserInterruptEvent;
 export type ServerWsEvent = StateEvent | TurnQueuedEvent | TranscriptPartialEvent | TranscriptFinalEvent | AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent | TtsChunkEvent | MicLevelEvent | ApprovalRequestEvent | AlertEvent | GoalUpdatedEvent | SubagentStatusEvent | SupervisorInterventionEvent | VisualArtifactEvent | VisualArtifactCloseEvent | CeoStatusUpdatedEvent | VentureUpdatedEvent | CeoDecisionLoggedEvent;
