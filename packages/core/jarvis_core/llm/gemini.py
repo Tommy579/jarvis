@@ -132,6 +132,16 @@ DEFAULT_KNOWN_GEMINI_MODELS: dict[str, ModelCapabilities] = {
 }
 
 
+# Le mode "auto" est borne a 1024 tokens pour eviter des reflexions illimitees (30-40s).
+_THINKING_BUDGETS: dict[str, int] = {
+    "off": 0,
+    "auto": 1024,
+    "low": 1024,
+    "medium": 4096,
+    "high": 16384,
+}
+
+
 class GeminiProvider(LLMProvider):
     """Adaptateur Google Gemini direct utilisant google-genai avec controle manuel des outils."""
 
@@ -544,16 +554,8 @@ class GeminiProvider(LLMProvider):
         effective_thinking = (
             thinking_mode if thinking_mode is not None else getattr(self, "thinking_mode", "auto")
         )
-        # Borner le mode "auto" a 1024 tokens pour eviter des reflexions illimitees (30-40s).
-        thinking_budgets = {
-            "off": 0,
-            "auto": 1024,
-            "low": 1024,
-            "medium": 4096,
-            "high": 16384,
-        }
-        if effective_thinking in thinking_budgets:
-            config["thinking_config"] = {"thinking_budget": thinking_budgets[effective_thinking]}
+        if effective_thinking in _THINKING_BUDGETS:
+            config["thinking_config"] = {"thinking_budget": _THINKING_BUDGETS[effective_thinking]}
         effective_model = self._resolve_vertex_model(model) if self.vertexai else model
         return effective_model, contents, config
 
@@ -873,8 +875,16 @@ class GeminiProvider(LLMProvider):
         mime_type: str | None = None,
         model: str = "gemini-3.5-flash-lite",
         with_usage: bool = False,
+        *,
+        extra_parts: list[tuple[str, Path]] | None = None,
+        thinking_mode: str | None = None,
+        response_schema: dict[str, Any] | None = None,
+        processing_timeout_s: float = 45.0,
     ) -> Any:
         """Analyse un fichier audio ou video via Gemini (inline pour petit audio, Files API sinon).
+
+        extra_parts ajoute des images etiquetees apres le fichier. Avec response_schema, la
+        reponse est du JSON, et un fichier que Gemini n'a pas pu traiter leve une erreur.
 
         with_usage=True renvoie (texte, Usage) pour que l'appelant puisse facturer l'appel
         dans son budget.
@@ -902,17 +912,34 @@ class GeminiProvider(LLMProvider):
 
         uploaded = await asyncio.to_thread(client.files.upload, file=str(file_path))
         try:
-            for _ in range(30):
+            deadline = time.monotonic() + processing_timeout_s
+            state_name = ""
+            while True:
                 state_name = getattr(getattr(uploaded, "state", None), "name", None) or ""
-                if state_name and state_name.upper() == "PROCESSING":
+                if state_name.upper() == "PROCESSING" and time.monotonic() < deadline:
                     await asyncio.sleep(1.5)
                     uploaded = await asyncio.to_thread(client.files.get, name=uploaded.name)
                 else:
                     break
+            if response_schema is not None and state_name.upper() in ("PROCESSING", "FAILED"):
+                raise RuntimeError(f"Gemini n'a pas pu lire le fichier (etat {state_name}).")
+            contents: list[Any] = [uploaded]
+            for label, image in extra_parts or []:
+                data = await asyncio.to_thread(image.read_bytes)
+                image_mime = mimetypes.guess_type(str(image))[0] or "image/jpeg"
+                contents += [label, types.Part.from_bytes(data=data, mime_type=image_mime)]
+            contents.append(prompt)
+            config: dict[str, Any] = {}
+            if thinking_mode in _THINKING_BUDGETS:
+                config["thinking_config"] = {"thinking_budget": _THINKING_BUDGETS[thinking_mode]}
+            if response_schema is not None:
+                config["response_mime_type"] = "application/json"
+                config["response_schema"] = response_schema
             response = await asyncio.to_thread(
                 client.models.generate_content,
                 model=model,
-                contents=[uploaded, prompt],
+                contents=contents,
+                **({"config": config} if config else {}),
             )
             text = (getattr(response, "text", None) or "").strip()
             if with_usage:
