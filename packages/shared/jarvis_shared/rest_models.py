@@ -916,6 +916,53 @@ class MemoryGraph(BaseModel):
     generated_at: str
 
 
+class MemoryArchiveImportRequest(BaseModel):
+    filename: str | None = None
+    content_base64: str | None = None
+    local_path: str | None = None
+    source: Literal["auto", "instagram", "whatsapp", "imessage", "chatgpt", "claude", "notes"] = (
+        "auto"
+    )
+    owner: str = "Tom"
+    max_chunks: int = Field(default=40, ge=1, le=200)
+    use_llm: bool = True
+    dry_run: bool = False
+
+
+class MemoryArchiveImportResult(BaseModel):
+    cancelled: bool = False
+    dry_run: bool = False
+    messages_loaded: int = 0
+    owner_messages: int = 0
+    conversations: int = 0
+    chunks_planned: int = 0
+    chunks_processed: int = 0
+    style_samples: int = 0
+    facts_created: int = 0
+    entities: int = 0
+    links: int = 0
+
+
+class MemoryArchiveImportJobStatus(BaseModel):
+    job_id: str
+    status: Literal["running", "completed", "cancelled", "failed"] = "running"
+    phase: str = "extraction"
+    progress_pct: int = 0
+    chunks_processed: int = 0
+    chunks_total: int = 0
+    elapsed_seconds: float = 0.0
+    eta_seconds: float | None = None
+    messages_loaded: int = 0
+    owner_messages: int = 0
+    conversations: int = 0
+    style_samples: int = 0
+    facts_created: int = 0
+    entities: int = 0
+    links: int = 0
+    error: str | None = None
+    result: MemoryArchiveImportResult | None = None
+
+
 TikTokPrivacyLevel = Literal[
     "PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY"
 ]

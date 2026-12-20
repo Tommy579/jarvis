@@ -209,6 +209,72 @@ def _data_dir() -> Path:
     return Path(os.environ.get("JARVIS_DATA_DIR", str(ROOT_DIR / "jarvis-data"))).expanduser()
 
 
+async def _run_memory_triage_cmd(args: argparse.Namespace) -> int:
+    from jarvis_core.backup import backup_dir_for
+    from jarvis_core.memory.triage import triage_memory
+    from jarvis_core.runtime import build_runtime
+
+    data_dir = _data_dir()
+    runtime = build_runtime(
+        data_dir=data_dir,
+        config_dir=resolve_config_dir(ROOT_DIR),
+        allow_offline=False,
+    )
+    stats = await triage_memory(
+        runtime.memory_engine,
+        runtime.router,
+        backup_dir=backup_dir_for(data_dir),
+        batch_size=int(args.batch_size),
+    )
+    print(
+        f"Tri termine : {stats['facts_before']} -> {stats['facts_after']} faits actifs "
+        f"({stats['archived_bruit']} bruit, {stats['archived_errone']} errones, "
+        f"{stats['upgraded_tres_prive']} tres_prive) ; "
+        f"entites {stats['entities_before']} -> {stats['entities_after']} "
+        f"({stats['orphans_pruned']} orphelines elaguees, {stats['merged_entities']} fusionnees)."
+    )
+    return 0
+
+
+async def _run_memory_import_archive_cmd(args: argparse.Namespace) -> int:
+    from jarvis_core.backup import backup_dir_for
+    from jarvis_core.memory.archive_import import import_personal_archive
+    from jarvis_core.runtime import build_runtime
+
+    data_dir = _data_dir()
+    runtime = build_runtime(
+        data_dir=data_dir,
+        config_dir=resolve_config_dir(ROOT_DIR),
+        allow_offline=bool(args.no_llm or args.dry_run),
+    )
+    owner_names = [s.strip() for s in str(args.owner or "Tom").split(",") if s.strip()]
+    stats = await import_personal_archive(
+        runtime.memory_engine,
+        None if args.no_llm else runtime.router,
+        Path(args.path),
+        source=args.source,
+        owner_names=owner_names or ["Tom"],
+        max_chunks=int(args.max_chunks),
+        use_llm=not bool(args.no_llm),
+        dry_run=bool(args.dry_run),
+        backup_dir=None if args.dry_run else backup_dir_for(data_dir),
+    )
+    if stats.get("dry_run"):
+        print(
+            f"[dry-run] {stats['messages_loaded']} messages lus "
+            f"({stats['owner_messages']} de toi, {stats['conversations']} conversations, "
+            f"{stats['chunks_planned']} blocs prevus)."
+        )
+    else:
+        print(
+            f"Import termine : {stats['messages_loaded']} messages lus, "
+            f"{stats['style_samples']} echantillons de style, "
+            f"{stats['facts_created']} faits crees, "
+            f"{stats['entities']} entites, {stats['links']} liens."
+        )
+    return 0
+
+
 async def _run_memory_migrate_cmd(args: argparse.Namespace) -> int:
     from jarvis_core.backup import backup_dir_for
     from jarvis_core.memory.migrate import migrate_memory
@@ -450,6 +516,48 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Saute la classification et le jardinier LLM",
     )
+    mem_import_p = memory_sub.add_parser(
+        "import-archive",
+        help="Analyse une archive personnelle (Instagram, WhatsApp, iMessage, ChatGPT, Claude, notes)",
+    )
+    mem_import_p.add_argument("path", help="Chemin du fichier, dossier ou .zip exporte")
+    mem_import_p.add_argument(
+        "--source",
+        choices=["auto", "instagram", "whatsapp", "imessage", "chatgpt", "claude", "notes"],
+        default="auto",
+        help="Type d'archive (auto par defaut)",
+    )
+    mem_import_p.add_argument(
+        "--owner",
+        default="Tom",
+        help="Ton ou tes noms d'expediteur separes par virgule (ex: 'Tom,Tom Dupont')",
+    )
+    mem_import_p.add_argument(
+        "--max-chunks",
+        type=int,
+        default=40,
+        help="Nombre max de blocs analyses par le modele",
+    )
+    mem_import_p.add_argument(
+        "--no-llm",
+        action="store_true",
+        help="Analyse locale deterministe sans appel LLM (style + contacts frequents)",
+    )
+    mem_import_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Affiche seulement les stats sans rien ecrire",
+    )
+    mem_triage_p = memory_sub.add_parser(
+        "triage",
+        help="Trie les faits actifs (bruit, errones, tres_prive), elague les orphelins et regenere Obsidian",
+    )
+    mem_triage_p.add_argument(
+        "--batch-size",
+        type=int,
+        default=40,
+        help="Nombre de faits par lot LLM",
+    )
 
     # Backups
     backup_p = sub.add_parser("backup", help="Sauvegarde et restaure la base memoire")
@@ -599,6 +707,10 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_run_notify_test_cmd(args))
     if args.command == "memory" and args.memory_action == "migrate":
         return asyncio.run(_run_memory_migrate_cmd(args))
+    if args.command == "memory" and args.memory_action == "import-archive":
+        return asyncio.run(_run_memory_import_archive_cmd(args))
+    if args.command == "memory" and args.memory_action == "triage":
+        return asyncio.run(_run_memory_triage_cmd(args))
     if args.command == "backup":
         return _run_backup_cmd(args)
     if args.command == "doctor":

@@ -1630,15 +1630,30 @@ class MemoryDatabase:
         people = self.list_people()
         wiki_pages: list[WikiPage] = []
         if wiki_dir and wiki_dir.exists():
-            for md_file in sorted(wiki_dir.glob("*.md")):
+            wiki_root = wiki_dir.resolve()
+            for md_file in sorted(wiki_root.rglob("*.md")):
+                rel = md_file.resolve().relative_to(wiki_root)
+                if any(part.startswith(".") or part == "_archive" for part in rel.parts):
+                    continue
                 content = md_file.read_text(encoding="utf-8")
-                first_line = (
-                    content.splitlines()[0].lstrip("# ").strip() if content else md_file.stem
-                )
+                title = md_file.stem
+                lines = content.splitlines()
+                idx = 0
+                if lines and lines[0].strip() == "---":
+                    idx = 1
+                    while idx < len(lines) and lines[idx].strip() != "---":
+                        idx += 1
+                    idx += 1
+                for line in lines[idx:]:
+                    stripped = line.strip()
+                    if stripped.startswith("#"):
+                        title = stripped.lstrip("# ").strip() or md_file.stem
+                        break
+                slug = rel.with_suffix("").as_posix()
                 wiki_pages.append(
                     WikiPage(
-                        slug=md_file.stem,
-                        title=first_line or md_file.stem,
+                        slug=slug,
+                        title=title,
                         content=content,
                         updated_at=datetime.fromtimestamp(
                             md_file.stat().st_mtime, tz=timezone.utc

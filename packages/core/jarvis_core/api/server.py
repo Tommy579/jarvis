@@ -66,6 +66,9 @@ from jarvis_shared.rest_models import (
     GoalWakeRequest,
     IntegrationInfo,
     MCPServerStatus,
+    MemoryArchiveImportJobStatus,
+    MemoryArchiveImportRequest,
+    MemoryArchiveImportResult,
     MemoryEntityCard,
     MemoryExport,
     MemoryGraph,
@@ -600,6 +603,8 @@ class JarvisCoreState:
         self._auth_fail_limiter = SlidingWindowRateLimiter(max_requests=30, window_seconds=60.0)
         self._oauth_rate_limiter = SlidingWindowRateLimiter(max_requests=20, window_seconds=60.0)
         self._webhook_rate_limiter = SlidingWindowRateLimiter(max_requests=30, window_seconds=60.0)
+        self.archive_import_jobs: dict[str, dict[str, Any]] = {}
+        self.archive_import_cancels: dict[str, asyncio.Event] = {}
         self.integrations = IntegrationRegistry(
             [
                 GoogleCalendarIntegration(),
@@ -3305,6 +3310,221 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         runtime = core_state.ensure_runtime()
         return runtime.memory_engine.graph_snapshot()
 
+    @application.post("/api/memory/import-archive", response_model=MemoryArchiveImportResult)
+    async def post_memory_import_archive(
+        payload: MemoryArchiveImportRequest,
+    ) -> MemoryArchiveImportResult:
+        import base64
+        import tempfile
+
+        from ..memory.archive_import import import_personal_archive
+
+        if not payload.content_base64 and not (payload.local_path or "").strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Fournir un fichier (content_base64) ou un chemin local (local_path).",
+            )
+
+        runtime = core_state.ensure_runtime()
+        owner_names = [s.strip() for s in (payload.owner or "Tom").split(",") if s.strip()] or [
+            "Tom"
+        ]
+        tmp_dir_ctx: tempfile.TemporaryDirectory[str] | None = None
+        try:
+            if payload.content_base64:
+                try:
+                    raw_bytes = base64.b64decode(payload.content_base64, validate=True)
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=400, detail="Contenu base64 invalide."
+                    ) from exc
+                if len(raw_bytes) > 50 * 1024 * 1024:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Fichier trop volumineux (> 50 Mo). Utilise le chemin local pour les grosses archives.",
+                    )
+                safe_name = Path(payload.filename or "archive.txt").name
+                if not safe_name or safe_name in (".", ".."):
+                    safe_name = "archive.txt"
+                tmp_dir_ctx = tempfile.TemporaryDirectory(prefix="jarvis_upload_")
+                target_path = Path(tmp_dir_ctx.name) / safe_name
+                target_path.write_bytes(raw_bytes)
+            else:
+                target_path = Path(str(payload.local_path)).expanduser().resolve()
+                if any(
+                    str(target_path).startswith(prefix)
+                    for prefix in ("/etc", "/proc", "/sys", "/dev")
+                ):
+                    raise HTTPException(status_code=400, detail="Chemin systeme refuse.")
+                if not target_path.exists():
+                    raise HTTPException(
+                        status_code=404, detail=f"Chemin introuvable : {target_path}"
+                    )
+
+            stats = await import_personal_archive(
+                runtime.memory_engine,
+                None if not payload.use_llm else runtime.router,
+                target_path,
+                source=payload.source,
+                owner_names=owner_names,
+                max_chunks=payload.max_chunks,
+                use_llm=payload.use_llm,
+                dry_run=payload.dry_run,
+                backup_dir=None if payload.dry_run else core_state.backup_dir,
+            )
+            return MemoryArchiveImportResult(**stats)
+        finally:
+            if tmp_dir_ctx is not None:
+                tmp_dir_ctx.cleanup()
+
+    @application.post(
+        "/api/memory/import-archive/start", response_model=MemoryArchiveImportJobStatus
+    )
+    async def post_memory_import_archive_start(
+        payload: MemoryArchiveImportRequest,
+    ) -> MemoryArchiveImportJobStatus:
+        import base64
+        import tempfile
+        import uuid
+
+        from ..memory.archive_import import import_personal_archive
+
+        if not payload.content_base64 and not (payload.local_path or "").strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Fournir un fichier (content_base64) ou un chemin local (local_path).",
+            )
+
+        runtime = core_state.ensure_runtime()
+        owner_names = [s.strip() for s in (payload.owner or "Tom").split(",") if s.strip()] or [
+            "Tom"
+        ]
+        tmp_dir_ctx: tempfile.TemporaryDirectory[str] | None = None
+        if payload.content_base64:
+            try:
+                raw_bytes = base64.b64decode(payload.content_base64, validate=True)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail="Contenu base64 invalide.") from exc
+            if len(raw_bytes) > 50 * 1024 * 1024:
+                raise HTTPException(
+                    status_code=413,
+                    detail="Fichier trop volumineux (> 50 Mo). Utilise le chemin local pour les grosses archives.",
+                )
+            safe_name = Path(payload.filename or "archive.txt").name
+            if not safe_name or safe_name in (".", ".."):
+                safe_name = "archive.txt"
+            tmp_dir_ctx = tempfile.TemporaryDirectory(prefix="jarvis_upload_")
+            target_path = Path(tmp_dir_ctx.name) / safe_name
+            target_path.write_bytes(raw_bytes)
+        else:
+            target_path = Path(str(payload.local_path)).expanduser().resolve()
+            if any(
+                str(target_path).startswith(prefix)
+                for prefix in ("/etc", "/proc", "/sys", "/dev")
+            ):
+                raise HTTPException(status_code=400, detail="Chemin systeme refuse.")
+            if not target_path.exists():
+                raise HTTPException(
+                    status_code=404, detail=f"Chemin introuvable : {target_path}"
+                )
+
+        job_id = f"imp_{uuid.uuid4().hex[:12]}"
+        cancel_event = asyncio.Event()
+        core_state.archive_import_cancels[job_id] = cancel_event
+        job_state: dict[str, Any] = {
+            "job_id": job_id,
+            "status": "running",
+            "phase": "extraction",
+            "progress_pct": 2,
+            "chunks_processed": 0,
+            "chunks_total": 0,
+            "elapsed_seconds": 0.0,
+            "eta_seconds": None,
+            "messages_loaded": 0,
+            "owner_messages": 0,
+            "conversations": 0,
+            "style_samples": 0,
+            "facts_created": 0,
+            "entities": 0,
+            "links": 0,
+            "error": None,
+            "result": None,
+        }
+        core_state.archive_import_jobs[job_id] = job_state
+
+        def _on_progress(update: dict[str, Any]) -> None:
+            if job_state["status"] != "running":
+                return
+            job_state.update(update)
+
+        async def _runner() -> None:
+            try:
+                stats = await import_personal_archive(
+                    runtime.memory_engine,
+                    None if not payload.use_llm else runtime.router,
+                    target_path,
+                    source=payload.source,
+                    owner_names=owner_names,
+                    max_chunks=payload.max_chunks,
+                    use_llm=payload.use_llm,
+                    dry_run=payload.dry_run,
+                    backup_dir=None if payload.dry_run else core_state.backup_dir,
+                    on_progress=_on_progress,
+                    cancel_event=cancel_event,
+                )
+                res_obj = MemoryArchiveImportResult(**stats)
+                job_state["result"] = res_obj
+                job_state["entities"] = res_obj.entities
+                job_state["links"] = res_obj.links
+                job_state["facts_created"] = res_obj.facts_created
+                job_state["style_samples"] = res_obj.style_samples
+                if cancel_event.is_set() or stats.get("cancelled"):
+                    job_state["status"] = "cancelled"
+                    job_state["phase"] = "annule"
+                    job_state["eta_seconds"] = 0.0
+                else:
+                    job_state["status"] = "completed"
+                    job_state["phase"] = "termine"
+                    job_state["progress_pct"] = 100
+                    job_state["eta_seconds"] = 0.0
+            except Exception as exc:
+                job_state["status"] = "failed"
+                job_state["phase"] = "erreur"
+                job_state["error"] = str(exc)
+            finally:
+                if tmp_dir_ctx is not None:
+                    tmp_dir_ctx.cleanup()
+
+        asyncio.create_task(_runner())
+        return MemoryArchiveImportJobStatus(**job_state)
+
+    @application.get(
+        "/api/memory/import-archive/status/{job_id}",
+        response_model=MemoryArchiveImportJobStatus,
+    )
+    def get_memory_import_archive_status(job_id: str) -> MemoryArchiveImportJobStatus:
+        job_state = core_state.archive_import_jobs.get(job_id)
+        if not job_state:
+            raise HTTPException(status_code=404, detail="Tache d'import introuvable.")
+        return MemoryArchiveImportJobStatus(**job_state)
+
+    @application.post(
+        "/api/memory/import-archive/cancel/{job_id}",
+        response_model=MemoryArchiveImportJobStatus,
+    )
+    def post_memory_import_archive_cancel(job_id: str) -> MemoryArchiveImportJobStatus:
+        job_state = core_state.archive_import_jobs.get(job_id)
+        if not job_state:
+            raise HTTPException(status_code=404, detail="Tache d'import introuvable.")
+        ev = core_state.archive_import_cancels.get(job_id)
+        if ev is not None:
+            ev.set()
+        if job_state["status"] == "running":
+            job_state["status"] = "cancelled"
+            job_state["phase"] = "annule"
+            job_state["eta_seconds"] = 0.0
+        return MemoryArchiveImportJobStatus(**job_state)
+
     @application.get("/api/memory/entities/{entity_id}", response_model=MemoryEntityCard)
     def get_memory_entity(entity_id: str) -> MemoryEntityCard:
         runtime = core_state.ensure_runtime()
@@ -3399,35 +3619,58 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     def list_wiki() -> list[WikiPage]:
         return core_state.db.export_all(core_state.wiki_dir).wiki_pages
 
-    @application.get("/api/wiki/{slug}", response_model=WikiPage)
-    def get_wiki_page(slug: str) -> WikiPage:
-        if not SLUG_RE.match(slug):
+    def _resolve_wiki_path(raw_slug: str) -> tuple[str, Path]:
+        clean = raw_slug.strip().strip("/")
+        if clean.endswith(".md"):
+            clean = clean[:-3]
+        if not clean or ".." in clean.split("/"):
             raise HTTPException(status_code=400, detail="Identifiant de page invalide.")
-        path = core_state.wiki_dir / f"{slug}.md"
+        parts = [p for p in clean.split("/") if p]
+        if not parts or any(p.startswith(".") or p == "_archive" for p in parts):
+            raise HTTPException(status_code=400, detail="Identifiant de page invalide.")
+        wiki_root = core_state.wiki_dir.resolve()
+        target = (wiki_root / f"{'/'.join(parts)}.md").resolve()
+        if not target.is_relative_to(wiki_root):
+            raise HTTPException(status_code=400, detail="Identifiant de page invalide.")
+        return "/".join(parts), target
+
+    @application.get("/api/wiki/{slug:path}", response_model=WikiPage)
+    def get_wiki_page(slug: str) -> WikiPage:
+        norm_slug, path = _resolve_wiki_path(slug)
         if not path.exists():
             raise HTTPException(status_code=404, detail="Page wiki introuvable.")
         content = path.read_text(encoding="utf-8")
-        title = content.splitlines()[0].lstrip("# ").strip() if content else slug
+        title = path.stem
+        lines = content.splitlines()
+        idx = 0
+        if lines and lines[0].strip() == "---":
+            idx = 1
+            while idx < len(lines) and lines[idx].strip() != "---":
+                idx += 1
+            idx += 1
+        for line in lines[idx:]:
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                title = stripped.lstrip("# ").strip() or path.stem
+                break
         return WikiPage(
-            slug=slug,
-            title=title or slug,
+            slug=norm_slug,
+            title=title,
             content=content,
             updated_at=datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat(),
         )
 
-    @application.put("/api/wiki/{slug}", response_model=WikiPage)
+    @application.put("/api/wiki/{slug:path}", response_model=WikiPage)
     def put_wiki_page(slug: str, payload: WikiUpdate) -> WikiPage:
-        if not SLUG_RE.match(slug):
-            raise HTTPException(status_code=400, detail="Identifiant de page invalide.")
-        core_state.wiki_dir.mkdir(parents=True, exist_ok=True)
-        path = core_state.wiki_dir / f"{slug}.md"
+        norm_slug, path = _resolve_wiki_path(slug)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(payload.content, encoding="utf-8")
         title = payload.title or (
-            payload.content.splitlines()[0].lstrip("# ").strip() if payload.content else slug
+            payload.content.splitlines()[0].lstrip("# ").strip() if payload.content else path.stem
         )
         return WikiPage(
-            slug=slug,
-            title=title or slug,
+            slug=norm_slug,
+            title=title or path.stem,
             content=payload.content,
             updated_at=datetime.now(timezone.utc).isoformat(),
         )

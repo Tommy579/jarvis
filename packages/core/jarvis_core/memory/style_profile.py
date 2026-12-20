@@ -260,6 +260,22 @@ class StyleProfileStore:
             self._save_profile(profile)
         return absorbed
 
+    def absorb_external_messages(self, texts: list[str], limit: int = 500) -> int:
+        """Enrichit le profil de style a partir d'une archive externe (messages de l'utilisateur)."""
+        if not self.is_enabled() or not texts:
+            return 0
+        profile = self._load_profile()
+        absorbed = 0
+        for raw_text in texts[:limit]:
+            cleaned = self._clean_user_text(raw_text)
+            if not cleaned:
+                continue
+            self._apply_sample(profile, cleaned)
+            absorbed += 1
+        if absorbed > 0:
+            self._save_profile(profile)
+        return absorbed
+
     def observe_user_message(self, raw_text: str) -> bool:
         """Met a jour les statistiques de style. Retourne True si une synthese LLM est due."""
         if not self.is_enabled():

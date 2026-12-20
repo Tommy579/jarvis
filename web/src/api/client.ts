@@ -25,6 +25,9 @@ import type {
   GoalSteerRequest,
   IntegrationInfo,
   MCPServerStatus,
+  MemoryArchiveImportJobStatus,
+  MemoryArchiveImportRequest,
+  MemoryArchiveImportResult,
   MemoryEntityCard,
   MemoryExport,
   MemoryGraph,
@@ -474,6 +477,25 @@ export const apiClient = {
     requestJson<{ deleted: boolean; id: string }>(`/api/people/${id}`, { method: "DELETE" }),
   exportMemory: () => requestJson<MemoryExport>("/api/memory/export"),
   getMemoryGraph: () => requestJson<MemoryGraph>("/api/memory/graph"),
+  importMemoryArchive: (payload: MemoryArchiveImportRequest) =>
+    requestJson<MemoryArchiveImportResult>("/api/memory/import-archive", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  startMemoryArchiveImport: (payload: MemoryArchiveImportRequest) =>
+    requestJson<MemoryArchiveImportJobStatus>("/api/memory/import-archive/start", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getMemoryArchiveImportStatus: (jobId: string) =>
+    requestJson<MemoryArchiveImportJobStatus>(
+      `/api/memory/import-archive/status/${encodeURIComponent(jobId)}`
+    ),
+  cancelMemoryArchiveImport: (jobId: string) =>
+    requestJson<MemoryArchiveImportJobStatus>(
+      `/api/memory/import-archive/cancel/${encodeURIComponent(jobId)}`,
+      { method: "POST" }
+    ),
   getMemoryEntity: (id: string) =>
     requestJson<MemoryEntityCard>(`/api/memory/entities/${encodeURIComponent(id)}`),
   getOnboardingStatus: () => requestJson<OnboardingStatus>("/api/onboarding/status"),

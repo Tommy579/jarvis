@@ -1138,6 +1138,51 @@ export interface MemoryGraph {
   generated_at: string;
 }
 
+export interface MemoryArchiveImportRequest {
+  filename: string | null;
+  content_base64: string | null;
+  local_path: string | null;
+  source: "auto" | "instagram" | "whatsapp" | "imessage" | "chatgpt" | "claude" | "notes";
+  owner: string;
+  max_chunks: number;
+  use_llm: boolean;
+  dry_run: boolean;
+}
+
+export interface MemoryArchiveImportResult {
+  cancelled: boolean;
+  dry_run: boolean;
+  messages_loaded: number;
+  owner_messages: number;
+  conversations: number;
+  chunks_planned: number;
+  chunks_processed: number;
+  style_samples: number;
+  facts_created: number;
+  entities: number;
+  links: number;
+}
+
+export interface MemoryArchiveImportJobStatus {
+  job_id: string;
+  status: "running" | "completed" | "cancelled" | "failed";
+  phase: string;
+  progress_pct: number;
+  chunks_processed: number;
+  chunks_total: number;
+  elapsed_seconds: number;
+  eta_seconds: number | null;
+  messages_loaded: number;
+  owner_messages: number;
+  conversations: number;
+  style_samples: number;
+  facts_created: number;
+  entities: number;
+  links: number;
+  error: string | null;
+  result: MemoryArchiveImportResult | null;
+}
+
 export interface TikTokAccountStatus {
   connected: boolean;
   open_id: string | null;
