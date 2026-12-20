@@ -1183,46 +1183,6 @@ export interface MemoryArchiveImportJobStatus {
   result: MemoryArchiveImportResult | null;
 }
 
-export interface TikTokAccountStatus {
-  connected: boolean;
-  open_id: string | null;
-  display_name: string | null;
-  client_configured: boolean;
-  revoke_error: string | null;
-}
-
-export interface TikTokReadyVideo {
-  name: string;
-  size_bytes: number;
-  duration_sec: number | null;
-  caption: string;
-  is_aigc: boolean;
-}
-
-export interface TikTokPublishRequest {
-  video_name: string;
-  caption: string;
-  privacy_level: "PUBLIC_TO_EVERYONE" | "MUTUAL_FOLLOW_FRIENDS" | "FOLLOWER_OF_CREATOR" | "SELF_ONLY";
-  allow_comment: boolean;
-  allow_duet: boolean;
-  allow_stitch: boolean;
-  is_aigc: boolean;
-  brand_content_toggle: boolean;
-  brand_organic_toggle: boolean;
-}
-
-export interface TikTokPublishResponse {
-  publish_id: string;
-}
-
-export interface TikTokPublishStatus {
-  publish_id: string;
-  status: string;
-  done: boolean;
-  failed: boolean;
-  fail_reason: string | null;
-}
-
 export interface TikTokDefect {
   timestamp: string;
   severity: "grave" | "mineur";
