@@ -30,6 +30,8 @@ _ENV_ALLOWED = frozenset(
     }
 )  # fmt: skip
 
+_SESSION_LOST = "No conversation found with session ID"
+
 _RESULT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -105,6 +107,10 @@ def kill_run_processes(run_id: str) -> int:
     return len(killed)
 
 
+class ClaudeSessionLost(ClaudeRunError):
+    """Claude ne connaît pas la session à reprendre."""
+
+
 class ClaudeRunner:
     def __init__(self, executable: str | None = None, timeout_s: float = 10_800) -> None:
         self._executable = executable
@@ -168,6 +174,8 @@ class ClaudeRunner:
         except ValueError:
             data = None
         answer = data if isinstance(data, dict) else {}
+        if code != 0 and _SESSION_LOST in stdout + stderr:
+            raise ClaudeSessionLost("Claude ne retrouve pas la session de cette vidéo.")
         if code != 0 or answer.get("is_error"):
             detail = str(answer.get("result") or stderr or f"code {code}")
             raise ClaudeRunError(f"Claude s'est arrêté sur une erreur : {detail[-400:]}")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,8 @@ from jarvis_core.tiktok_studio.claude_runner import CREATE_PROMPT, RESUME_PROMPT
 from jarvis_core.tiktok_studio.manager import StudioError
 from jarvis_core.tiktok_studio.review import ReviewUnavailable
 from jarvis_core.tiktok_studio.video_checks import TechnicalReport
+from jarvis_core.tools.autonomy import AutonomyPolicy
+from jarvis_shared.models import RiskLevel
 
 from tests.tiktok_studio_fakes import GRAVE, Studio
 
@@ -210,3 +213,58 @@ def test_emergency_stop_route_stops_creations(tmp_path: Path, monkeypatch) -> No
         monkeypatch.setattr(state.runtime.tiktok_studio, "emergency_stop", emergency_stop)
         assert client.post("/api/autonomy/emergency-stop").status_code == 200
     assert calls == ["stop"]
+
+
+async def test_resume_never_accepts_the_video_of_a_newer_run(studio: Studio) -> None:
+    """B a écrasé output/final.mp4 depuis l'arrêt de A : ce fichier n'est pas celui de A."""
+    studio.runner.error = ClaudeRunError("limite atteinte")
+    old = studio.manager.create_next("a")
+    await studio.until(old.id, "failed")
+    studio.runner.error = None
+    newer = await studio.until(studio.manager.create_next("a").id, "ready")
+    studio.manager.resume(old.id)
+    await studio.until(old.id, "ready")
+    finished = datetime.fromisoformat(newer.finished_at).timestamp()
+    assert studio.runner.calls[-1]["not_before"] >= finished
+
+
+async def test_resume_after_stopped_correction_rejects_the_refused_version(studio: Studio) -> None:
+    studio.reviewer.answers = [[GRAVE]]
+    run = studio.manager.create_next("a")
+    await studio.until(run.id, "reviewing", "correcting")
+    studio.runner.gate.clear()
+    await studio.until(run.id, "correcting")
+    while len(studio.runner.calls) < 2:
+        await asyncio.sleep(0.005)
+    correction_start = studio.runner.calls[1]["not_before"]
+    await studio.manager.stop(run.id)
+    studio.runner.gate.set()
+    studio.manager.resume(run.id)
+    await studio.until(run.id, "ready")
+    assert studio.runner.calls[2]["not_before"] == pytest.approx(correction_start, abs=0.001)
+
+
+@pytest.mark.parametrize("corrections", [0, 1])
+async def test_lost_session_starts_a_new_one(studio: Studio, corrections: int) -> None:
+    """Claude n'avait jamais enregistré sa session : « Reprendre » doit quand même marcher."""
+    studio.runner.error = ClaudeRunError("introuvable")
+    run = studio.manager.create_next("a")
+    failed = await studio.until(run.id, "failed")
+    failed.corrections, failed.defects = corrections, [GRAVE] * corrections
+    studio.store.save_run(failed)
+    studio.runner.error = None
+    studio.runner.lost_sessions = {failed.session_id}
+    studio.manager.resume(run.id)
+    await studio.until(run.id, "ready")
+    call = studio.runner.calls[-1]
+    assert call["resume"] is False
+    assert call["session_id"] != failed.session_id
+    assert ("Texture rose" in call["prompt"]) if corrections else call["prompt"] == CREATE_PROMPT
+
+
+def test_autonomous_agent_never_creates_without_approval() -> None:
+    """Une création consomme des crédits : une mission de fond ne la lance jamais seule."""
+    policy = AutonomyPolicy(mode="autonomous")
+    assert not policy.should_auto_approve(
+        "tiktok_create_next_video", RiskLevel.SENSITIVE, autonomous_run=True
+    )

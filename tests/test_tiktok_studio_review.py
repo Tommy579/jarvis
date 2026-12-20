@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -209,3 +210,16 @@ async def test_analyze_media_refuses_unready_video_when_structured(
         )
     assert client.generated == []
     assert client.deleted == ["files/1"]
+
+
+async def test_hung_gemini_is_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Un appel bloqué retiendrait le tour de tous les projets."""
+
+    class Hung:
+        async def analyze_media(self, *_: Any, **__: Any) -> str:
+            await asyncio.sleep(60)
+            return ""
+
+    monkeypatch.setattr(review, "_CALL_TIMEOUT_S", 0.01, raising=False)
+    with pytest.raises(ReviewUnavailable):
+        await asyncio.wait_for(verdict(Hung(), tmp_path), 2)  # type: ignore[arg-type]

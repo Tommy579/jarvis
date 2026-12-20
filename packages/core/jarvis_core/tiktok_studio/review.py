@@ -19,6 +19,7 @@ from .video_checks import TechnicalReport, extract_frames, format_time, make_lig
 
 logger = logging.getLogger(__name__)
 
+_CALL_TIMEOUT_S = 900.0
 REVIEW_MODELS = ("gemini-4-neon", "gemini-4-hydrogen")
 
 _SCHEMA: dict[str, Any] = {
@@ -135,7 +136,7 @@ class VideoReviewer:
         provider = self._provider_getter()
         if provider is None:
             raise RuntimeError("Gemini n'est pas configuré")
-        text = await provider.analyze_media(
+        call = provider.analyze_media(
             video,
             prompt,
             model=model,
@@ -144,6 +145,8 @@ class VideoReviewer:
             response_schema=_SCHEMA,
             processing_timeout_s=300.0,
         )
+        # Un appel bloqué retiendrait le tour de tous les projets.
+        text = await asyncio.wait_for(call, _CALL_TIMEOUT_S)
         answer = _Answer.model_validate(json.loads(text))
         passed = not any(d.severity == "grave" for d in answer.defects)
         return ReviewVerdict(passed=passed, defects=answer.defects, model=model)

@@ -14,6 +14,7 @@ import pytest
 from jarvis_core.tiktok_studio.claude_runner import (
     ClaudeRunError,
     ClaudeRunner,
+    ClaudeSessionLost,
     claude_env,
     correction_prompt,
     kill_run_processes,
@@ -186,3 +187,10 @@ def test_correction_prompt_lists_defects() -> None:
     )
     assert "0:12" in prompt and "Texture rose" in prompt
     assert "même vidéo" in prompt and "voix" in prompt
+
+
+async def test_unknown_session_has_its_own_error(tmp_path: Path, project: ProjectConfig) -> None:
+    """Message réel de Claude Code pour une session qu'il ne connaît pas."""
+    body = "sys.exit('No conversation found with session ID: sid')\n"
+    with pytest.raises(ClaudeSessionLost):
+        await launch(fake_claude(tmp_path, body), project, resume=True)

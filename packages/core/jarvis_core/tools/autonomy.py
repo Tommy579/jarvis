@@ -100,6 +100,7 @@ NEVER_AUTO_APPROVE_TOOLS: frozenset[str] = frozenset(
         "heartbeat_retry_notifications",
         "heartbeat_set_monitor_paused",
         "heartbeat_restart_service",
+        "tiktok_create_next_video",
     }
 )
 

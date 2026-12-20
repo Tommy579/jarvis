@@ -161,3 +161,13 @@ async def test_telegram_callback_answers_the_right_project(studio: Studio) -> No
     assert runs(studio) == ["catchup"]
     assert "Aucune" in studio.manager.answer_catchup_key(key, True)
     assert "introuvable" in studio.manager.answer_catchup_key("00000000", True)
+
+
+async def test_editing_the_schedule_keeps_the_question(studio: Studio) -> None:
+    studio.manager.tick(at(22, 9))
+    question = pending(studio)
+    assert question
+    studio.manager.set_schedule("a", enabled=True, time="19:00", days=[0, 1], now=at(22, 10))
+    assert pending(studio) == question
+    studio.manager.set_schedule("a", enabled=False, time="19:00", days=[0, 1], now=at(22, 11))
+    assert pending(studio) is None

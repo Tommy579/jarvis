@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from jarvis_core.memory.schema import MemoryDatabase
-from jarvis_core.tiktok_studio.claude_runner import ClaudeResult
+from jarvis_core.tiktok_studio.claude_runner import ClaudeResult, ClaudeSessionLost
 from jarvis_core.tiktok_studio.manager import TikTokStudioManager
 from jarvis_core.tiktok_studio.review import ReviewVerdict
 from jarvis_core.tiktok_studio.store import TikTokStudioStore
@@ -26,6 +26,7 @@ class FakeRunner:
         self.gate = asyncio.Event()
         self.gate.set()
         self.error: Exception | None = None
+        self.lost_sessions: set[str] = set()
         self.running = self.max_running = 0
 
     async def run(self, **kwargs: Any) -> ClaudeResult:
@@ -36,6 +37,8 @@ class FakeRunner:
             await self.gate.wait()
             if self.error:
                 raise self.error
+            if kwargs["resume"] and kwargs["session_id"] in self.lost_sessions:
+                raise ClaudeSessionLost("session inconnue")
             video = kwargs["project"].path / "final.mp4"
             video.write_text(f"video {len(self.calls)}", encoding="utf-8")
             return ClaudeResult(video, "Légende #a", "Et toi ?")

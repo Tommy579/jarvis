@@ -8,6 +8,7 @@ export function makeRun(overrides: Partial<TikTokRun> = {}): TikTokRun {
     trigger: "manual",
     session_id: "s",
     session_started: true,
+    fresh_after: null,
     corrections: 0,
     defects: [],
     source_path: null,

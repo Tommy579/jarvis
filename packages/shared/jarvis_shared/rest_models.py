@@ -992,6 +992,8 @@ class TikTokRun(BaseModel):
     trigger: Literal["manual", "agent", "schedule", "catchup"]
     session_id: str
     session_started: bool = False
+    # Un fichier plus ancien n'est pas le résultat attendu : début de la création ou correction.
+    fresh_after: str | None = None
     corrections: int = 0
     defects: list[TikTokDefect] = Field(default_factory=list)
     source_path: str | None = None

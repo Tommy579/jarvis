@@ -20,7 +20,9 @@ from jarvis_shared.rest_models import TikTokDefect, TikTokProject, TikTokRun, Ti
 from .claude_runner import (
     CREATE_PROMPT,
     RESUME_PROMPT,
+    ClaudeResult,
     ClaudeRunError,
+    ClaudeSessionLost,
     correction_prompt,
     kill_run_processes,
 )
@@ -224,8 +226,14 @@ class TikTokStudioManager:
     ) -> TikTokSchedule:
         project = self._project(project_id)
         moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        # Une vidéo manquée attend toujours sa réponse, même si l'horaire change.
+        pending = self.store.get_schedule(project.id).pending_catchup if enabled else None
         schedule = TikTokSchedule(
-            enabled=enabled, time=time, days=days, handled_until=moment.isoformat()
+            enabled=enabled,
+            time=time,
+            days=days,
+            handled_until=moment.isoformat(),
+            pending_catchup=pending,
         )
         self.store.save_schedule(project.id, schedule)
         return schedule
@@ -331,8 +339,7 @@ class TikTokStudioManager:
             run.started_at = _now()
         if not run.source_path or not Path(run.source_path).is_file():
             prompt = RESUME_PROMPT if run.session_started else CREATE_PROMPT
-            started = datetime.fromisoformat(run.started_at).timestamp()
-            await self._ask_claude(project, run, "creating", prompt, started)
+            await self._ask_claude(project, run, "creating", prompt)
         while True:
             self._set_status(run, "reviewing")
             video = Path(run.source_path or "")
@@ -363,26 +370,36 @@ class TikTokStudioManager:
                 return
             run.corrections += 1
             prompt = correction_prompt(run.defects)
-            await self._ask_claude(
-                project, run, "correcting", prompt, datetime.now(timezone.utc).timestamp()
-            )
+            run.fresh_after = _now()
+            await self._ask_claude(project, run, "correcting", prompt)
 
     async def _ask_claude(
-        self, project: ProjectConfig, run: TikTokRun, status: str, prompt: str, not_before: float
+        self, project: ProjectConfig, run: TikTokRun, status: str, prompt: str
     ) -> None:
         resume = run.session_started
         # Une interruption doit reprendre Claude, pas recontrôler l'ancienne version.
         run.source_path = None
         run.session_started = True
         self._set_status(run, status)
-        result = await self.runner.run(
-            project=project,
-            run_id=run.id,
-            session_id=run.session_id,
-            prompt=prompt,
-            resume=resume,
-            not_before=not_before,
-        )
+        not_before = self._fresh_after(run)
+
+        async def launch(prompt: str, resume: bool) -> ClaudeResult:
+            return await self.runner.run(
+                project=project,
+                run_id=run.id,
+                session_id=run.session_id,
+                prompt=prompt,
+                resume=resume,
+                not_before=not_before,
+            )
+
+        try:
+            result = await launch(prompt, resume)
+        except ClaudeSessionLost:
+            run.session_id = str(uuid.uuid4())
+            self.store.save_run(run)
+            fresh = correction_prompt(run.defects) if run.corrections else CREATE_PROMPT
+            result = await launch(fresh, False)
         # Copie figée : le projet réutilise souvent le même nom de fichier d'une vidéo à l'autre.
         snapshot = self._folder("controle") / f"{run.id}{result.video_path.suffix.lower()}"
         await asyncio.to_thread(shutil.copyfile, result.video_path, snapshot)
@@ -408,6 +425,16 @@ class TikTokStudioManager:
         self._finish(run, "ready")
 
     # --- Aides ---
+
+    def _fresh_after(self, run: TikTokRun) -> float:
+        """Les projets réécrivent souvent le même fichier : celui d'une autre création est écarté."""
+        own = run.fresh_after or run.started_at or run.created_at
+        others = [
+            other.finished_at
+            for other in self.store.list_runs(run.project_id, limit=500)
+            if other.id != run.id and other.finished_at
+        ]
+        return max(datetime.fromisoformat(moment).timestamp() for moment in [own, *others])
 
     def _folder(self, name: str) -> Path:
         folder = self.data_dir / name

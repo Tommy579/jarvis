@@ -1196,6 +1196,7 @@ export interface TikTokRun {
   trigger: "manual" | "agent" | "schedule" | "catchup";
   session_id: string;
   session_started: boolean;
+  fresh_after: string | null;
   corrections: number;
   defects: TikTokDefect[];
   source_path: string | null;
