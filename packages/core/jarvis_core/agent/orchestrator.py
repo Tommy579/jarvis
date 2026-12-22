@@ -1325,7 +1325,7 @@ class GoalOrchestrator:
             "(codage, agentique, intelligence, recherche, rédaction) selon les scores du catalogue (`gemini-4-carbon`, `deepseek/deepseek-v4.1-flash-1017`, "
             "`minimax/minimax-m3`, `z-ai/glm-5.3`, `moonshotai/kimi-k3`, `gemini-4-argon`, en gardant `gemini-4-hydrogen` pour les déblocages difficiles "
             "et `qwen3.5:2b` uniquement en secours local ultra-léger si vraiment nécessaire).\n"
-            "3. Donne la PRIORITÉ aux sous-agents standards (`coder`, `research`, `browser`, `writer`, `verifier`, `system`) propulsés par les modèles du catalogue. N'utilise `run_cli_subagent` (`agy` ou `hermes`) qu'en dernier recours ou sur demande explicite de l'utilisateur (transmets alors uniquement un objectif global avec `workdir` sans micro-étapes).\n"
+            "3. Donne la PRIORITÉ aux sous-agents standards (`coder`, `research`, `browser`, `writer`, `verifier`, `system`) propulsés par les modèles du catalogue. N'utilise `run_cli_subagent` (`agy`, `hermes` ou `claude`) qu'en dernier recours ou sur demande explicite de l'utilisateur (transmets alors uniquement un objectif global avec `workdir` sans micro-étapes).\n"
             "4. Dès que 2 sous-tâches indépendantes ou plus deviennent prêtes (`depends_on` satisfait), lance-les TOUTES ensemble en un seul appel `spawn_subagents` (ou `spawn_subagent` s'il n'y en a qu'une), puis appelle `await_subagent_events`.\n"
             "5. Si le Watchdog signale un sous-agent lent (`stall_timeout`), en boucle (`loop_detected`) ou en erreur (`error_thrashing`), "
             "analyse la cause et agis immédiatement : `steer_subagent`, `restart_subagent` (avec bascule vers un autre modèle ou instructions clarifiées) ou `split_subtask`.\n"

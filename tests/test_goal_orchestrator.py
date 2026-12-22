@@ -967,6 +967,75 @@ async def test_cli_subagent_agy_and_hermes(tmp_path: Path, monkeypatch: pytest.M
     assert res["model"] == "deepseek/deepseek-v4.1-flash-1017"
 
 
+async def test_cli_subagent_claude_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cmd_auto, cwd_claude = build_cli_subagent_command(
+        agent="claude",
+        prompt="Analyse le repo",
+        workdir=str(tmp_path),
+        mode="auto",
+        model="sonnet",
+        executable="/usr/local/bin/claude",
+    )
+    assert cmd_auto == [
+        "/usr/local/bin/claude",
+        "-p",
+        "Analyse le repo",
+        "--output-format",
+        "text",
+        "--no-session-persistence",
+        "--permission-mode",
+        "bypassPermissions",
+        "--model",
+        "sonnet",
+        "--add-dir",
+        str(tmp_path.resolve()),
+    ]
+    assert cwd_claude == str(tmp_path.resolve())
+
+    cmd_edits, _ = build_cli_subagent_command(
+        agent="claude",
+        prompt="Modifie",
+        mode="accept-edits",
+        executable="/usr/local/bin/claude",
+    )
+    assert "--permission-mode" in cmd_edits
+    assert cmd_edits[cmd_edits.index("--permission-mode") + 1] == "acceptEdits"
+
+    cmd_plan, _ = build_cli_subagent_command(
+        agent="claude",
+        prompt="Planifie",
+        mode="plan",
+        executable="/usr/local/bin/claude",
+    )
+    assert cmd_plan[cmd_plan.index("--permission-mode") + 1] == "plan"
+
+    assert RunCliSubagentArgs(agent="claude-code", prompt="ping").agent == "claude"
+
+    class _FakeProc:
+        returncode = 0
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"OK_CLI_RESULT", b""
+
+    seen_env: dict[str, str] | None = None
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+
+    async def _fake_exec(*args: Any, **kwargs: Any) -> _FakeProc:
+        nonlocal seen_env
+        _ = args
+        seen_env = kwargs.get("env")
+        return _FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+    res = await execute_cli_subagent(RunCliSubagentArgs(agent="claude", prompt="ping"))
+    assert res["ok"] is True
+    assert res["agent"] == "claude"
+    assert res["model"] == "default"
+    assert res["output"] == "OK_CLI_RESULT"
+    assert seen_env is not None and "CLAUDECODE" not in seen_env
+
+
 async def test_orchestrator_never_ends_prompt_with_assistant_turn(tmp_path: Path) -> None:
     orch_step = 0
     seen_last_roles: list[Role] = []

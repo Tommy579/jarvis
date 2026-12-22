@@ -1,4 +1,4 @@
-"""Outils CLI pour déléguer des sous-tâches à `agy` ou `hermes` comme sous-agents."""
+"""Outils CLI pour déléguer des sous-tâches à `agy`, `hermes` ou `claude` (Claude Code) comme sous-agents."""
 
 from __future__ import annotations
 
@@ -10,25 +10,48 @@ from pathlib import Path
 from typing import Any, Literal
 
 from jarvis_shared.models import RiskLevel
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from jarvis_core.tools.registry import ToolRegistry, ToolSpec
+
+CliAgentName = Literal["agy", "hermes", "claude"]
 
 DEFAULT_HERMES_MODEL = "deepseek/deepseek-v4.1-flash-1017"
 DEFAULT_HERMES_PROVIDER = "openrouter"
 
+_CLAUDE_PERMISSION_MODES: dict[str, str] = {
+    "auto": "bypassPermissions",
+    "accept-edits": "acceptEdits",
+    "plan": "plan",
+}
+
 
 class RunCliSubagentArgs(BaseModel):
-    agent: Literal["agy", "hermes"] = Field(
-        description="Agent CLI à exécuter : 'agy' (Antigravity CLI) ou 'hermes' (Hermes Agent)."
+    agent: CliAgentName = Field(
+        description=(
+            "Agent CLI à exécuter : 'agy' (Antigravity CLI), 'hermes' (Hermes Agent) "
+            "ou 'claude' (Claude Code)."
+        )
     )
+
+    @field_validator("agent", mode="before")
+    @classmethod
+    def _normalize_agent(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            norm = v.strip().lower()
+            if norm in ("claude-code", "claude_code", "claude code", "claudecode"):
+                return "claude"
+            return norm
+        return v
+
     prompt: str = Field(
         min_length=1,
         max_length=12000,
         description=(
-            "Pour 'agy' et 'hermes' : objectif global ou général orienté résultat (le besoin, le contexte, les contraintes et "
-            "le résultat attendu avec workdir), sans dicter de suite de commandes shell (sed, cat), ni de numéros de lignes, "
-            "ni de pas-à-pas micro-managé — agy et hermes explorent, lisent, modifient et vérifient eux-mêmes en autonomie."
+            "Pour 'agy', 'hermes' et 'claude' : objectif global ou général orienté résultat (le besoin, le contexte, "
+            "les contraintes et le résultat attendu avec workdir), sans dicter de suite de commandes shell (sed, cat), "
+            "ni de numéros de lignes, ni de pas-à-pas micro-managé — ils explorent, lisent, modifient et vérifient "
+            "eux-mêmes en autonomie."
         ),
     )
     workdir: str | None = Field(
@@ -39,7 +62,8 @@ class RunCliSubagentArgs(BaseModel):
         default=None,
         description=(
             "Modèle optionnel. Pour 'hermes', défaut 'deepseek/deepseek-v4.1-flash-1017' "
-            "via OpenRouter (ou 'qwen3.5:2b' en secours local uniquement si nécessaire)."
+            "via OpenRouter (ou 'qwen3.5:2b' en secours local uniquement si nécessaire). "
+            "Pour 'claude', alias ('sonnet', 'opus', 'haiku') ou identifiant complet."
         ),
     )
     provider: str | None = Field(
@@ -48,7 +72,7 @@ class RunCliSubagentArgs(BaseModel):
     )
     mode: Literal["auto", "accept-edits", "plan"] = Field(
         default="auto",
-        description="Mode d'exécution pour agy ('auto', 'accept-edits' ou 'plan').",
+        description="Mode d'exécution pour agy et claude ('auto', 'accept-edits' ou 'plan').",
     )
     timeout_s: float = Field(
         default=180.0,
@@ -72,7 +96,7 @@ def _normalize_cli_model(raw: str | None) -> str | None:
 
 def build_cli_subagent_command(
     *,
-    agent: Literal["agy", "hermes"],
+    agent: CliAgentName,
     prompt: str,
     workdir: str | None = None,
     model: str | None = None,
@@ -80,7 +104,7 @@ def build_cli_subagent_command(
     mode: Literal["auto", "accept-edits", "plan"] = "auto",
     executable: str | None = None,
 ) -> tuple[list[str], str | None]:
-    """Construit la ligne de commande et le cwd pour `agy` ou `hermes`."""
+    """Construit la ligne de commande et le cwd pour `agy`, `hermes` ou `claude`."""
     cwd: str | None = None
     if workdir and workdir.strip():
         resolved = Path(workdir).expanduser().resolve()
@@ -99,6 +123,24 @@ def build_cli_subagent_command(
             "text",
             "--mode",
             mode,
+        ]
+        if norm_model:
+            cmd.extend(["--model", norm_model])
+        if cwd:
+            cmd.extend(["--add-dir", cwd])
+        return cmd, cwd
+
+    if agent == "claude":
+        perm_mode = _CLAUDE_PERMISSION_MODES.get(mode, "bypassPermissions")
+        cmd = [
+            bin_path,
+            "-p",
+            prompt,
+            "--output-format",
+            "text",
+            "--no-session-persistence",
+            "--permission-mode",
+            perm_mode,
         ]
         if norm_model:
             cmd.extend(["--model", norm_model])
@@ -168,7 +210,7 @@ async def _read_capped_stream(
 
 
 async def execute_cli_subagent(args: RunCliSubagentArgs) -> dict[str, Any]:
-    """Exécute `agy` ou `hermes` en sous-processus non interactif et retourne sa sortie."""
+    """Exécute `agy`, `hermes` ou `claude` en sous-processus non interactif et retourne sa sortie."""
     exe = shutil.which(args.agent)
     if not exe:
         return {
@@ -186,9 +228,15 @@ async def execute_cli_subagent(args: RunCliSubagentArgs) -> dict[str, Any]:
         mode=args.mode,
         executable=exe,
     )
+    proc_env = (
+        {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+        if args.agent == "claude"
+        else None
+    )
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=cwd,
+        env=proc_env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=(os.name != "nt"),
@@ -238,15 +286,15 @@ async def execute_cli_subagent(args: RunCliSubagentArgs) -> dict[str, Any]:
 
 
 class CLIAgentToolkit:
-    """Expose `run_cli_subagent` pour piloter `agy` et `hermes` en CLI."""
+    """Expose `run_cli_subagent` pour piloter `agy`, `hermes` et `claude` en CLI."""
 
     def register_all(self, registry: ToolRegistry) -> None:
         registry.register(
             ToolSpec(
                 name="run_cli_subagent",
                 description=(
-                    "Agent CLI externe de dernier recours ('agy' ou 'hermes'). "
-                    "À n'utiliser QUE si l'utilisateur demande explicitement 'agy' ou 'hermes', "
+                    "Agent CLI externe de dernier recours ('agy', 'hermes' ou 'claude' pour Claude Code). "
+                    "À n'utiliser QUE si l'utilisateur demande explicitement 'agy', 'hermes' ou 'claude'/'claude code', "
                     "ou si les sous-agents standards (`delegate_subagent` / `start_goal`) ont échoué. "
                     "Dans ce cas, confie un objectif global avec `workdir` sans dicter de micro-étapes."
                 ),
