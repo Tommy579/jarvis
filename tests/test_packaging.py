@@ -222,3 +222,118 @@ def test_specs_pyinstaller_embarquent_ressources_et_imports_caches() -> None:
     # Aucun import cache ne doit pointer un module absent : PyInstaller echouerait.
     for name in hidden:
         assert importlib.util.find_spec(name) is not None, name
+
+
+def test_launcher_sync_installer_env_keys_on_upgrade(tmp_path: Path) -> None:
+    """Lors d'une mise a jour, les cles ecrites par l'installateur sont fusionnees sans ecraser le reste."""
+    import os
+
+    sys.path.insert(0, str(ROOT / "packaging"))
+    try:
+        import launcher
+    finally:
+        sys.path.pop(0)
+
+    root = tmp_path / "app"
+    state = tmp_path / "state"
+    root.mkdir()
+    state.mkdir()
+
+    state_env = state / ".env"
+    state_env.write_text(
+        "JARVIS_API_TOKEN=keep-this-token\n"
+        "TELEGRAM_BOT_TOKEN=tg-secret\n"
+        "OPENROUTER_API_KEY=old-or-key\n",
+        encoding="utf-8",
+    )
+    root_env = root / ".env"
+    root_env.write_text(
+        "# genere par Inno Setup\n"
+        "OPENROUTER_API_KEY=new-or-key\n"
+        "FREELLM_API_KEY=flm-key-123\n"
+        "GEMINI_API_KEY=votre_cle_gemini_ici\n",
+        encoding="utf-8-sig",
+    )
+    base_ts = state_env.stat().st_mtime
+    os.utime(root_env, (base_ts + 10, base_ts + 10))
+
+    result = launcher.ensure_env_file(root, state)
+    assert result == state_env
+    content = state_env.read_text(encoding="utf-8")
+    assert "JARVIS_API_TOKEN=keep-this-token" in content
+    assert "TELEGRAM_BOT_TOKEN=tg-secret" in content
+    assert "OPENROUTER_API_KEY=new-or-key" in content
+    assert "FREELLM_API_KEY=flm-key-123" in content
+    assert "votre_cle_gemini_ici" not in content
+
+    # Si le .env utilisateur est plus recent, il n'est pas ecrase par l'ancien .env d'installation.
+    state_env.write_text(
+        "JARVIS_API_TOKEN=keep-this-token\nOPENROUTER_API_KEY=user-edited-key\n",
+        encoding="utf-8",
+    )
+    os.utime(state_env, (base_ts + 30, base_ts + 30))
+    launcher.ensure_env_file(root, state)
+    assert "OPENROUTER_API_KEY=user-edited-key" in state_env.read_text(encoding="utf-8")
+
+
+def test_launcher_program_files_forces_appdata(tmp_path: Path, monkeypatch) -> None:
+    """Sous Windows Program Files, resolve_state_dir choisit toujours %APPDATA%\\JARVIS."""
+    import os
+
+    sys.path.insert(0, str(ROOT / "packaging"))
+    try:
+        import launcher
+    finally:
+        sys.path.pop(0)
+
+    program_files = tmp_path / "Program Files"
+    app_dir = program_files / "JARVIS"
+    appdata = tmp_path / "AppData" / "Roaming"
+    app_dir.mkdir(parents=True)
+    appdata.mkdir(parents=True)
+
+    monkeypatch.delenv("JARVIS_DATA_DIR", raising=False)
+    monkeypatch.setenv("ProgramFiles", str(program_files))
+    monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path / "Program Files (x86)"))
+    monkeypatch.setenv("APPDATA", str(appdata))
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "name", "nt")
+        assert launcher._is_program_files_path(app_dir) is True
+        assert launcher._is_program_files_path(tmp_path / "Custom" / "JARVIS") is False
+
+    monkeypatch.setattr(launcher, "_is_program_files_path", lambda _p: True)
+    state_dir = launcher.resolve_state_dir(app_dir)
+    assert state_dir == appdata / "JARVIS"
+    assert state_dir.is_dir()
+
+
+def test_installer_iss_permanent_and_api_keys() -> None:
+    """Verifie les invariants critiques de l'installateur permanent Windows (installer.iss)."""
+    iss_path = ROOT / "installer.iss"
+    assert iss_path.is_file()
+    raw = iss_path.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf"), "installer.iss doit etre encode en UTF-8 avec BOM"
+    text = raw.decode("utf-8-sig")
+
+    for required in (
+        "DisableDirPage=no",
+        "runasoriginaluser",
+        "OPENROUTER_API_KEY",
+        "GEMINI_API_KEY",
+        "FREELLM_API_KEY",
+        "OLLAMA_BASE_URL",
+        "SaveStringsToUTF8FileWithoutBOM",
+    ):
+        assert required in text, f"Directive ou cle manquante dans installer.iss : {required}"
+
+    code_section = text.split("[Code]", 1)[1]
+    for lineno, line in enumerate(code_section.splitlines(), start=1):
+        assert not line.lstrip().startswith(";"), (
+            f"Commentaire ';' interdit en Pascal Script (ligne {lineno} de [Code]) : {line}"
+        )
+
+    cur_page_block = code_section.split("procedure CurPageChanged", 1)[1].split(
+        "function NextButtonClick", 1
+    )[0]
+    assert "ExpandConstant('{app}')" not in cur_page_block

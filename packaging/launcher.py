@@ -65,6 +65,71 @@ def free_port(preferred: int = 8765) -> int:
         return int(sock.getsockname()[1])
 
 
+INSTALLER_SYNC_KEYS: tuple[str, ...] = (
+    "OPENROUTER_API_KEY",
+    "GEMINI_API_KEY",
+    "FREELLM_API_KEY",
+    "OLLAMA_BASE_URL",
+    "FREELLM_BASE_URL",
+)
+PLACEHOLDER_API_VALUES: frozenset[str] = frozenset(
+    {"", "votre_cle_openrouter_ici", "votre_cle_gemini_ici"}
+)
+
+
+def _is_program_files_path(path: Path) -> bool:
+    """Vrai si `path` se trouve sous Program Files sous Windows."""
+    if os.name != "nt":
+        return False
+    resolved = os.path.normcase(os.path.realpath(str(path))).lower()
+    for env_key in ("ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(env_key, "").strip()
+        if not base:
+            continue
+        norm_base = os.path.normcase(os.path.realpath(base)).lower().rstrip("\\/")
+        if resolved == norm_base or resolved.startswith(norm_base + os.sep):
+            return True
+    return False
+
+
+def _parse_installer_env_keys(path: Path) -> dict[str, str]:
+    """Extrait les cles principales non vides/non placeholders d'un fichier .env."""
+    updates: dict[str, str] = {}
+    allowed = set(INSTALLER_SYNC_KEYS)
+    for raw_line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, raw_val = line.split("=", 1)
+        key = key.strip()
+        if key not in allowed:
+            continue
+        val = raw_val.strip().strip('"').strip("'")
+        if val.lower() not in PLACEHOLDER_API_VALUES:
+            updates[key] = val
+    return updates
+
+
+def _merge_env_keys(content: str, updates: dict[str, str]) -> str:
+    """Met a jour ou ajoute les cles `updates` dans le texte .env sans toucher au reste."""
+    lines = content.splitlines()
+    seen: set[str] = set()
+    merged: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key = stripped.split("=", 1)[0].strip()
+            if key in updates:
+                merged.append(f"{key}={updates[key]}")
+                seen.add(key)
+                continue
+        merged.append(line)
+    for key, val in updates.items():
+        if key not in seen:
+            merged.append(f"{key}={val}")
+    return "\n".join(merged) + "\n"
+
+
 def resolve_state_dir(root: Path) -> Path:
     """Retourne un dossier inscriptible pour .env, journaux et jarvis-data (AppData si Program Files)."""
     data_override = os.environ.get("JARVIS_DATA_DIR", "").strip()
@@ -78,6 +143,12 @@ def resolve_state_dir(root: Path) -> Path:
             return cand
         except OSError:
             pass
+
+    if _is_program_files_path(root):
+        base = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+        state_dir = base / "JARVIS"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        return state_dir
 
     try:
         root.mkdir(parents=True, exist_ok=True)
@@ -105,15 +176,24 @@ def ensure_env_file(root: Path, state_dir: Path | None = None) -> Path:
     example = root / ".env.example"
     if not env_path.exists():
         if env_dir != root and root_env.is_file():
-            env_path.write_text(root_env.read_text(encoding="utf-8"), encoding="utf-8")
+            env_path.write_text(root_env.read_text(encoding="utf-8-sig"), encoding="utf-8")
         elif example.is_file():
-            env_path.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
+            env_path.write_text(example.read_text(encoding="utf-8-sig"), encoding="utf-8")
         else:
             env_path.write_text(
                 "OPENROUTER_API_KEY=\nGEMINI_API_KEY=\nJARVIS_ALLOW_INSECURE=0\n", encoding="utf-8"
             )
+    elif (
+        env_dir != root
+        and root_env.is_file()
+        and root_env.stat().st_mtime > env_path.stat().st_mtime
+    ):
+        updates = _parse_installer_env_keys(root_env)
+        if updates:
+            existing = env_path.read_text(encoding="utf-8-sig")
+            env_path.write_text(_merge_env_keys(existing, updates), encoding="utf-8")
 
-    content = env_path.read_text(encoding="utf-8")
+    content = env_path.read_text(encoding="utf-8-sig")
     current = ""
     for line in content.splitlines():
         if line.startswith("JARVIS_API_TOKEN="):
@@ -134,7 +214,7 @@ def ensure_env_file(root: Path, state_dir: Path | None = None) -> Path:
 
 
 def read_token(env_path: Path) -> str:
-    for line in env_path.read_text(encoding="utf-8").splitlines():
+    for line in env_path.read_text(encoding="utf-8-sig").splitlines():
         if line.startswith("JARVIS_API_TOKEN="):
             return line.split("=", 1)[1].strip().strip('"').strip("'")
     return ""
@@ -238,7 +318,8 @@ def main() -> int:
         return 1
 
     print(f"JARVIS 2.0 pret : {base_url}")
-    open_window(f"{base_url}/?token={token}", state_dir)
+    if os.environ.get("JARVIS_NO_BROWSER", "").strip() != "1":
+        open_window(f"{base_url}/?token={token}", state_dir)
 
     try:
         while thread.is_alive():

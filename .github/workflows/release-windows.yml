@@ -2,7 +2,7 @@ name: Release Windows (exe)
 
 # PyInstaller ne produit pas d'executable Windows depuis Linux : ce workflow tourne sur un
 # runner windows-latest. Il se declenche manuellement (onglet Actions > Run workflow) ou
-# sur un tag v* (l'archive est alors attachee a la release GitHub).
+# sur un tag v* (l'installateur est alors attache a la release GitHub).
 
 on:
   workflow_dispatch:
@@ -18,6 +18,15 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Detecter la version applicative
+        shell: powershell
+        run: |
+          $line = Select-String -Path "packages\core\pyproject.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $line) { throw "Version introuvable dans packages\core\pyproject.toml" }
+          $ver = $line.Matches[0].Groups[1].Value
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Version detectee : $ver"
 
       - uses: actions/setup-python@v5
         with:
@@ -42,13 +51,14 @@ jobs:
 
       - name: Construire l'executable
         shell: powershell
-        run: ./scripts/build_windows.ps1 -SkipInstall -SkipFrontend
+        run: ./scripts/build_windows.ps1 -SkipInstall -SkipFrontend -NoZip
 
       - name: Verifier que le binaire repond
         shell: powershell
         run: |
           $env:JARVIS_ALLOW_INSECURE = "1"
-          $env:JARVIS_DATA_DIR = "$env:RUNNER_TEMP\jarvis-check"
+          $env:JARVIS_DATA_DIR = "$env:RUNNER_TEMP\jarvis-check\jarvis-data"
+          $env:JARVIS_NO_BROWSER = "1"
           $proc = Start-Process -FilePath "dist\JARVIS\jarvis.exe" -PassThru
           $ok = $false
           for ($i = 0; $i -lt 90; $i++) {
@@ -59,8 +69,10 @@ jobs:
             } catch { }
           }
           if (-not $ok) {
-            Write-Host "--- jarvis.log ---"
+            Write-Host "--- dist/JARVIS/jarvis.log ---"
             if (Test-Path "dist\JARVIS\jarvis.log") { Get-Content "dist\JARVIS\jarvis.log" -Tail 80 }
+            Write-Host "--- runner temp jarvis.log ---"
+            if (Test-Path "$env:RUNNER_TEMP\jarvis-check\jarvis.log") { Get-Content "$env:RUNNER_TEMP\jarvis-check\jarvis.log" -Tail 80 }
             Write-Host "--- jarvis-startup.log ---"
             if (Test-Path "dist\JARVIS\jarvis-startup.log") { Get-Content "dist\JARVIS\jarvis-startup.log" -Tail 80 }
           }
@@ -80,13 +92,17 @@ jobs:
           if (-not (Test-Path $iscc)) {
             $iscc = "iscc"
           }
-          & $iscc installer.iss
+          & $iscc "/DMyAppVersion=$env:APP_VERSION" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "La compilation Inno Setup a echoue." }
+          $setupExe = "dist\installer\JARVIS-Setup-$env:APP_VERSION.exe"
+          if (-not (Test-Path $setupExe)) { throw "Installateur attendu introuvable : $setupExe" }
+          $info = Get-Item $setupExe
+          Write-Host ("Installateur cree : {0} ({1:N2} Mo)" -f $info.FullName, ($info.Length / 1MB))
 
       - name: Empreinte SHA-256 de l'installateur Windows
         shell: powershell
         run: |
-          $exe = Get-Item "dist\installer\JARVIS-Setup-2.0.2.exe"
+          $exe = Get-Item "dist\installer\JARVIS-Setup-$env:APP_VERSION.exe"
           $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
           "$hash  $($exe.Name)" | Set-Content -Encoding ascii "dist\SHA256SUMS.txt"
           Get-Content "dist\SHA256SUMS.txt"
@@ -96,18 +112,15 @@ jobs:
         with:
           name: JARVIS-Setup-Windows
           path: |
-            dist/installer/JARVIS-Setup-2.0.2.exe
+            dist/installer/JARVIS-Setup-*.exe
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Joindre a la release existante (v2.0.2)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: powershell
-        run: |
-          $tag = "${{ github.ref_name }}"
-          if (-not $tag -or -not $tag.StartsWith("v")) {
-            $tag = "v2.0.2"
-          }
-          gh release upload $tag "dist/installer/JARVIS-Setup-2.0.2.exe" "dist/SHA256SUMS.txt" --clobber
-        continue-on-error: true
+      - name: Attacher l'installateur et l'empreinte a la release (tags uniquement)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/installer/JARVIS-Setup-*.exe
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true

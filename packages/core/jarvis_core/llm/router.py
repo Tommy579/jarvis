@@ -546,6 +546,14 @@ class LLMRouter:
             ):
                 if (or_prov, "deepseek/deepseek-v4.1-flash-1017") not in chain:
                     chain.append((or_prov, "deepseek/deepseek-v4.1-flash-1017"))
+            free_prov = self.providers.get("freellm")
+            if (
+                self._is_provider_configured(free_prov)
+                and free_prov is not None
+                and not self._is_provider_exhausted("freellm")
+            ):
+                if (free_prov, "auto") not in chain:
+                    chain.append((free_prov, "auto"))
         if require_trusted:
             chain = [(prov, mid) for prov, mid in chain if self._is_candidate_trusted(prov, mid)]
         # Chaine bornee : chaque candidat supplementaire repaie le prompt complet (TTFT).

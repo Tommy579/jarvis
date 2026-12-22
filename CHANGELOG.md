@@ -2,10 +2,19 @@
 
 Format inspire de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
 
-## [Non publie]
+## [2.1.0] - 2026-12-22
 
 ### Ajoute
 
+- **Installateur permanent Windows (Inno Setup)** : demande systématique du dossier
+  d'installation (`DisableDirPage=no`), saisie des clés API principales (au moins une parmi
+  OpenRouter, Console Cloud/Gemini, FreeLLM API ou URL Ollama locale), fusion des clés lors des
+  mises à jour dans `%APPDATA%\JARVIS\.env`, lancement `runasoriginaluser`, option de démarrage
+  automatique Windows et publication automatique de `JARVIS-Setup-2.1.0.exe` + `SHA256SUMS.txt`.
+- **Support de Claude Code CLI** : ajout de `claude` (`claude-code`) dans `run_cli_subagent`
+  avec retrait de `CLAUDECODE` de l'environnement du sous-processus et tests dédiés.
+- **Repli global FreeLLM API** : une installation configurée uniquement avec `FREELLM_API_KEY`
+  route automatiquement les requêtes sans échec de configuration initiale.
 - **Carte vivante des agents (`/goals`)** : refonte complète de la page Agents en carte explorable
   avec liens droits sur canvas, boutons HTML accessibles, placement automatique sans chevauchement,
   inertie de déplacement et ressorts au survol, barre de mission contextuelle (avec protection des

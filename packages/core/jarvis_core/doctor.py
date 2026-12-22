@@ -16,7 +16,7 @@ from .backup import BackupError, backup_dir_for, check_database_integrity, lates
 from .resources import resolve_web_dist
 
 STATUS_ORDER = {"ok": 0, "warn": 1, "fail": 2}
-LLM_KEY_ENV = ("OPENROUTER_API_KEY", "GEMINI_API_KEY", "OLLAMA_BASE_URL")
+LLM_KEY_ENV = ("OPENROUTER_API_KEY", "GEMINI_API_KEY", "FREELLM_API_KEY", "OLLAMA_BASE_URL")
 DEFAULT_PORT = 8765
 
 

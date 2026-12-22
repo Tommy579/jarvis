@@ -156,3 +156,19 @@ def test_freellm_models_route_to_freellm_provider() -> None:
     route = router.set_role_model("agent", "gpt-oss-120b")
     assert route.provider == "freellm"
     assert route.model == "gpt-oss-120b"
+
+
+def test_freellm_only_global_fallback() -> None:
+    class _KeyedProvider(_StubProvider):
+        def __init__(self, name: str, api_key: str = "") -> None:
+            super().__init__(name)
+            self.api_key = api_key
+
+    freellm_prov = _KeyedProvider("freellm", "flm-only-key")
+    router = LLMRouter(
+        providers={"freellm": freellm_prov},
+        roles={"agent": RoleRoute("agent", "gemini-4-hydrogen", "gemini")},
+    )
+
+    chain = router._candidate_chain(router.get_role_route("agent"))
+    assert (freellm_prov, "auto") in chain
