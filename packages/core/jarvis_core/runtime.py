@@ -443,6 +443,11 @@ def build_runtime(
             risk=int(req.risk),
             expires_at=req.expires_at,
             approval_id=req.id,
+            task_id=req.task_id,
+            target=req.target,
+            artifact_ref=req.artifact_ref,
+            review_score=req.review_score,
+            reversible=req.reversible,
         )
         approval_queue.put_nowait(req)
         try:
@@ -452,6 +457,7 @@ def build_runtime(
             pass
 
     autonomy_policy = AutonomyPolicy.load_from_db(db)
+    autonomy_policy.stop_flag_path = data_dir / "STOP.flag"
 
     def _record_db_audit(entry: dict[str, Any]) -> None:
         args = entry.get("arguments") or {}
@@ -596,6 +602,7 @@ def build_runtime(
         on_ws_event=on_ws_event,
         secret_vault=secret_vault,
         revenue_oracle=revenue_oracle,
+        strict_handoff=True,
     )
     integration_toolkit.bind_goal_manager(goal_manager)
     GoalToolkit(goal_manager).register_all(registry)
@@ -684,7 +691,7 @@ def build_runtime(
 
     TikTokStudioToolkit(tiktok_studio).register_all(registry)
 
-    MAIN_AGENT_EXCLUDED_TOOLS = {"write_file", "run_command"}
+    MAIN_AGENT_EXCLUDED_TOOLS = {"write_file", "edit_file", "run_command"}
     fast_chat_model, fast_chat_provider = _load_latency_config(config_dir)
     agent = AgentLoop(
         router=router,

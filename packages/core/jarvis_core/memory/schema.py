@@ -18,17 +18,21 @@ from typing import Any
 from jarvis_shared.rest_models import (
     AlertRecord,
     ApprovalItem,
+    AuditProposalRecord,
     AutonomousTaskRecord,
     AutonomyAuditEntry,
     CeoDecisionRecord,
     ChatMessage,
     DailyUsageItem,
+    EvalRunRecord,
+    EvalScenarioResult,
     FactCreate,
     FactRecord,
     FactUpdate,
     GoalAutonomyScope,
     GoalEventRecord,
     GoalRecord,
+    HumanEditRecord,
     MemoryExport,
     MissionConfig,
     PendingSecretRequest,
@@ -36,6 +40,7 @@ from jarvis_shared.rest_models import (
     RevenueOracleConfig,
     SensitivityLevel,
     SubagentRunRecord,
+    SubtaskHandoff,
     SubtaskRecord,
     ToolCallRecord,
     VentureRecord,
@@ -498,6 +503,60 @@ MIGRATIONS: list[tuple[int, str]] = [
             project_id TEXT PRIMARY KEY,
             data_json TEXT NOT NULL
         );
+        """,
+    ),
+    (
+        12,
+        """
+        ALTER TABLE approvals ADD COLUMN task_id TEXT;
+        ALTER TABLE approvals ADD COLUMN decided_at TEXT;
+        ALTER TABLE approvals ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}';
+
+        ALTER TABLE goal_subtasks ADD COLUMN done_when TEXT NOT NULL DEFAULT '';
+        ALTER TABLE goal_subtasks ADD COLUMN handoff_json TEXT;
+
+        CREATE TABLE IF NOT EXISTS eval_runs (
+            id TEXT PRIMARY KEY,
+            run_at TEXT NOT NULL,
+            total INTEGER NOT NULL,
+            passed INTEGER NOT NULL,
+            failed INTEGER NOT NULL,
+            duration_ms REAL NOT NULL DEFAULT 0.0,
+            git_commit TEXT NOT NULL DEFAULT '',
+            report_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_eval_runs_at ON eval_runs(run_at DESC);
+
+        CREATE TABLE IF NOT EXISTS human_edits (
+            id TEXT PRIMARY KEY,
+            ts TEXT NOT NULL,
+            goal_id TEXT,
+            subtask_id TEXT,
+            role_profile TEXT NOT NULL DEFAULT '',
+            artifact_path TEXT NOT NULL DEFAULT '',
+            before_text TEXT NOT NULL DEFAULT '',
+            after_text TEXT NOT NULL DEFAULT '',
+            diff_summary TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_human_edits_ts ON human_edits(ts DESC);
+
+        CREATE TABLE IF NOT EXISTS audit_proposals (
+            id TEXT PRIMARY KEY,
+            cycle_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            title TEXT NOT NULL,
+            evidence TEXT NOT NULL,
+            target_files_json TEXT NOT NULL DEFAULT '[]',
+            risk TEXT NOT NULL DEFAULT 'low',
+            diff_hint TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            decided_at TEXT,
+            backup_ref TEXT,
+            eval_run_id TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_proposals_cycle
+            ON audit_proposals(cycle_id, created_at DESC);
         """,
     ),
 ]
@@ -1533,6 +1592,35 @@ class MemoryDatabase:
             return []
         return [ToolCallRecord(**t) for t in json.loads(row["tools_json"] or "[]")]
 
+    @staticmethod
+    def _row_to_approval_item(r: sqlite3.Row) -> ApprovalItem:
+        keys = set(r.keys())
+        raw_meta = r["metadata_json"] if "metadata_json" in keys else "{}"
+        try:
+            meta = json.loads(raw_meta or "{}")
+            if not isinstance(meta, dict):
+                meta = {}
+        except Exception:
+            meta = {}
+        return ApprovalItem(
+            id=str(r["id"]),
+            tool_name=str(r["tool_name"]),
+            description=str(r["description"]),
+            args=json.loads(r["args_json"] or "{}"),
+            risk=int(r["risk"]),  # type: ignore[arg-type]
+            created_at=str(r["created_at"]),
+            expires_at=str(r["expires_at"]),
+            status=r["status"],
+            task_id=r["task_id"] if "task_id" in keys else None,
+            target=str(meta.get("target") or ""),
+            artifact_ref=str(meta.get("artifact_ref") or ""),
+            review_score=(
+                int(meta["review_score"]) if meta.get("review_score") is not None else None
+            ),
+            reversible=bool(meta.get("reversible", True)),
+            decided_at=r["decided_at"] if "decided_at" in keys else None,
+        )
+
     def create_approval(
         self,
         tool_name: str,
@@ -1541,16 +1629,41 @@ class MemoryDatabase:
         risk: int,
         expires_at: str,
         approval_id: str | None = None,
+        *,
+        task_id: str | None = None,
+        target: str = "",
+        artifact_ref: str = "",
+        review_score: int | None = None,
+        reversible: bool = True,
     ) -> ApprovalItem:
         aid = approval_id or f"appr_{uuid.uuid4().hex[:12]}"
         now = utc_now_iso()
+        meta = {
+            "target": target,
+            "artifact_ref": artifact_ref,
+            "review_score": review_score,
+            "reversible": bool(reversible),
+        }
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO approvals (id, tool_name, description, args_json, risk, created_at, expires_at, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')
+                INSERT INTO approvals (
+                    id, tool_name, description, args_json, risk, created_at, expires_at,
+                    status, task_id, metadata_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
                 """,
-                (aid, tool_name, description, json.dumps(args), risk, now, expires_at),
+                (
+                    aid,
+                    tool_name,
+                    description,
+                    json.dumps(args),
+                    risk,
+                    now,
+                    expires_at,
+                    task_id,
+                    json.dumps(meta, ensure_ascii=False),
+                ),
             )
             conn.commit()
         return ApprovalItem(
@@ -1562,6 +1675,12 @@ class MemoryDatabase:
             created_at=now,
             expires_at=expires_at,
             status="pending",
+            task_id=task_id,
+            target=target,
+            artifact_ref=artifact_ref,
+            review_score=review_score,
+            reversible=bool(reversible),
+            decided_at=None,
         )
 
     def list_approvals(self, limit: int = 100) -> list[ApprovalItem]:
@@ -1569,19 +1688,7 @@ class MemoryDatabase:
             rows = conn.execute(
                 "SELECT * FROM approvals ORDER BY created_at DESC LIMIT ?", (limit,)
             ).fetchall()
-        return [
-            ApprovalItem(
-                id=str(r["id"]),
-                tool_name=str(r["tool_name"]),
-                description=str(r["description"]),
-                args=json.loads(r["args_json"] or "{}"),
-                risk=int(r["risk"]),  # type: ignore[arg-type]
-                created_at=str(r["created_at"]),
-                expires_at=str(r["expires_at"]),
-                status=r["status"],
-            )
-            for r in rows
-        ]
+        return [self._row_to_approval_item(r) for r in rows]
 
     def decide_approval(self, approval_id: str, approved: bool) -> ApprovalItem | None:
         with self._connect() as conn:
@@ -1598,9 +1705,10 @@ class MemoryDatabase:
                     expired = True
                 # Une demande expiree ne peut plus devenir 'approved' en base.
                 status = "expired" if expired else ("approved" if approved else "denied")
+                decided_at = utc_now_iso()
                 conn.execute(
-                    "UPDATE approvals SET status = ? WHERE id = ? AND status = 'pending'",
-                    (status, approval_id),
+                    "UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'",
+                    (status, decided_at, approval_id),
                 )
                 conn.commit()
                 row = conn.execute(
@@ -1608,16 +1716,7 @@ class MemoryDatabase:
                 ).fetchone()
         if not row:
             return None
-        return ApprovalItem(
-            id=str(row["id"]),
-            tool_name=str(row["tool_name"]),
-            description=str(row["description"]),
-            args=json.loads(row["args_json"] or "{}"),
-            risk=int(row["risk"]),  # type: ignore[arg-type]
-            created_at=str(row["created_at"]),
-            expires_at=str(row["expires_at"]),
-            status=row["status"],
-        )
+        return self._row_to_approval_item(row)
 
     # === Onboarding Answers ===
 
@@ -2083,18 +2182,20 @@ class MemoryDatabase:
         now = utc_now_iso()
         created = sub.created_at or now
         updated = sub.updated_at or now
+        handoff_json = sub.handoff.model_dump_json() if sub.handoff is not None else None
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO goal_subtasks (
-                    id, goal_id, title, description, instructions, role_profile,
+                    id, goal_id, title, description, instructions, done_when, role_profile,
                     assigned_model, depends_on_json, status, attempt, max_attempts,
-                    result, error, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    result, handoff_json, error, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     description = excluded.description,
                     instructions = excluded.instructions,
+                    done_when = excluded.done_when,
                     role_profile = excluded.role_profile,
                     assigned_model = excluded.assigned_model,
                     depends_on_json = excluded.depends_on_json,
@@ -2102,6 +2203,7 @@ class MemoryDatabase:
                     attempt = excluded.attempt,
                     max_attempts = excluded.max_attempts,
                     result = excluded.result,
+                    handoff_json = excluded.handoff_json,
                     error = excluded.error,
                     updated_at = excluded.updated_at
                 """,
@@ -2111,6 +2213,7 @@ class MemoryDatabase:
                     sub.title,
                     sub.description,
                     sub.instructions,
+                    sub.done_when,
                     sub.role_profile,
                     sub.assigned_model,
                     json.dumps(sub.depends_on, ensure_ascii=False),
@@ -2118,6 +2221,7 @@ class MemoryDatabase:
                     int(sub.attempt),
                     int(sub.max_attempts),
                     sub.result,
+                    handoff_json,
                     sub.error,
                     created,
                     updated,
@@ -2227,27 +2331,38 @@ class MemoryDatabase:
             )
             runs_by_sub.setdefault(rec.subtask_id, []).append(rec)
 
-        subtasks = [
-            SubtaskRecord(
-                id=str(sr["id"]),
-                goal_id=str(sr["goal_id"]),
-                title=str(sr["title"]),
-                description=str(sr["description"] or ""),
-                instructions=str(sr["instructions"] or ""),
-                role_profile=str(sr["role_profile"] or "general"),
-                assigned_model=str(sr["assigned_model"]),
-                depends_on=json.loads(sr["depends_on_json"] or "[]"),
-                status=str(sr["status"]),  # type: ignore[arg-type]
-                attempt=int(sr["attempt"] or 0),
-                max_attempts=int(sr["max_attempts"] or 3),
-                result=str(sr["result"] or ""),
-                error=sr["error"],
-                runs=runs_by_sub.get(str(sr["id"]), []),
-                created_at=str(sr["created_at"] or ""),
-                updated_at=str(sr["updated_at"] or ""),
+        subtasks = []
+        for sr in sub_rows:
+            sr_keys = set(sr.keys())
+            raw_handoff = sr["handoff_json"] if "handoff_json" in sr_keys else None
+            handoff_obj: SubtaskHandoff | None = None
+            if raw_handoff:
+                try:
+                    handoff_obj = SubtaskHandoff.model_validate_json(str(raw_handoff))
+                except Exception:
+                    handoff_obj = None
+            subtasks.append(
+                SubtaskRecord(
+                    id=str(sr["id"]),
+                    goal_id=str(sr["goal_id"]),
+                    title=str(sr["title"]),
+                    description=str(sr["description"] or ""),
+                    instructions=str(sr["instructions"] or ""),
+                    done_when=str(sr["done_when"] or "") if "done_when" in sr_keys else "",
+                    role_profile=str(sr["role_profile"] or "general"),
+                    assigned_model=str(sr["assigned_model"]),
+                    depends_on=json.loads(sr["depends_on_json"] or "[]"),
+                    status=str(sr["status"]),  # type: ignore[arg-type]
+                    attempt=int(sr["attempt"] or 0),
+                    max_attempts=int(sr["max_attempts"] or 2),
+                    result=str(sr["result"] or ""),
+                    handoff=handoff_obj,
+                    error=sr["error"],
+                    runs=runs_by_sub.get(str(sr["id"]), []),
+                    created_at=str(sr["created_at"] or ""),
+                    updated_at=str(sr["updated_at"] or ""),
+                )
             )
-            for sr in sub_rows
-        ]
         events = [
             GoalEventRecord(
                 id=str(er["id"]),
@@ -2520,3 +2635,230 @@ class MemoryDatabase:
                     (limit,),
                 ).fetchall()
         return [self._row_to_ceo_decision(r) for r in rows]
+
+    # === Historique des evals ===
+
+    def record_eval_run(
+        self,
+        *,
+        run_at: str,
+        total: int,
+        passed: int,
+        scenarios: list[EvalScenarioResult],
+        duration_ms: float = 0.0,
+        git_commit: str = "",
+        run_id: str | None = None,
+    ) -> EvalRunRecord:
+        rid = run_id or f"eval_{uuid.uuid4().hex[:12]}"
+        failed = max(0, int(total) - int(passed))
+        report_payload = [s.model_dump() for s in scenarios]
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO eval_runs (
+                    id, run_at, total, passed, failed, duration_ms, git_commit, report_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rid,
+                    run_at,
+                    int(total),
+                    int(passed),
+                    failed,
+                    float(duration_ms),
+                    git_commit,
+                    json.dumps(report_payload, ensure_ascii=False),
+                ),
+            )
+            conn.commit()
+        return EvalRunRecord(
+            id=rid,
+            run_at=run_at,
+            total=int(total),
+            passed=int(passed),
+            failed=failed,
+            duration_ms=float(duration_ms),
+            git_commit=git_commit,
+            scenarios=list(scenarios),
+        )
+
+    def list_eval_runs(self, limit: int = 30) -> list[EvalRunRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM eval_runs ORDER BY run_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        out: list[EvalRunRecord] = []
+        for r in rows:
+            try:
+                raw_scenarios = json.loads(r["report_json"] or "[]")
+                scenarios = [EvalScenarioResult.model_validate(s) for s in raw_scenarios]
+            except Exception:
+                scenarios = []
+            out.append(
+                EvalRunRecord(
+                    id=str(r["id"]),
+                    run_at=str(r["run_at"]),
+                    total=int(r["total"]),
+                    passed=int(r["passed"]),
+                    failed=int(r["failed"]),
+                    duration_ms=float(r["duration_ms"] or 0.0),
+                    git_commit=str(r["git_commit"] or ""),
+                    scenarios=scenarios,
+                )
+            )
+        return out
+
+    # === Retouches humaines & propositions d'audit periodique ===
+
+    def record_human_edit(self, record: HumanEditRecord) -> HumanEditRecord:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO human_edits (
+                    id, ts, goal_id, subtask_id, role_profile, artifact_path,
+                    before_text, after_text, diff_summary, note
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.id,
+                    record.ts,
+                    record.goal_id,
+                    record.subtask_id,
+                    record.role_profile,
+                    record.artifact_path,
+                    record.before_text,
+                    record.after_text,
+                    record.diff_summary,
+                    record.note,
+                ),
+            )
+            conn.commit()
+        return record
+
+    def list_human_edits(
+        self, *, since: str | None = None, limit: int = 100
+    ) -> list[HumanEditRecord]:
+        with self._connect() as conn:
+            if since:
+                rows = conn.execute(
+                    "SELECT * FROM human_edits WHERE ts >= ? ORDER BY ts DESC LIMIT ?",
+                    (since, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM human_edits ORDER BY ts DESC LIMIT ?", (limit,)
+                ).fetchall()
+        return [
+            HumanEditRecord(
+                id=str(r["id"]),
+                ts=str(r["ts"]),
+                goal_id=r["goal_id"],
+                subtask_id=r["subtask_id"],
+                role_profile=str(r["role_profile"] or ""),
+                artifact_path=str(r["artifact_path"] or ""),
+                before_text=str(r["before_text"] or ""),
+                after_text=str(r["after_text"] or ""),
+                diff_summary=str(r["diff_summary"] or ""),
+                note=str(r["note"] or ""),
+            )
+            for r in rows
+        ]
+
+    @staticmethod
+    def _row_to_audit_proposal(r: sqlite3.Row) -> AuditProposalRecord:
+        try:
+            targets = json.loads(r["target_files_json"] or "[]")
+            if not isinstance(targets, list):
+                targets = []
+        except Exception:
+            targets = []
+        return AuditProposalRecord(
+            id=str(r["id"]),
+            cycle_id=str(r["cycle_id"]),
+            created_at=str(r["created_at"]),
+            title=str(r["title"]),
+            evidence=str(r["evidence"]),
+            target_files=[str(t) for t in targets],
+            risk=str(r["risk"] or "low"),  # type: ignore[arg-type]
+            diff_hint=str(r["diff_hint"] or ""),
+            status=str(r["status"] or "pending"),  # type: ignore[arg-type]
+            decided_at=r["decided_at"],
+            backup_ref=r["backup_ref"],
+            eval_run_id=r["eval_run_id"],
+        )
+
+    def save_audit_proposal(self, proposal: AuditProposalRecord) -> AuditProposalRecord:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO audit_proposals (
+                    id, cycle_id, created_at, title, evidence, target_files_json,
+                    risk, diff_hint, status, decided_at, backup_ref, eval_run_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    proposal.id,
+                    proposal.cycle_id,
+                    proposal.created_at,
+                    proposal.title,
+                    proposal.evidence,
+                    json.dumps(proposal.target_files, ensure_ascii=False),
+                    proposal.risk,
+                    proposal.diff_hint,
+                    proposal.status,
+                    proposal.decided_at,
+                    proposal.backup_ref,
+                    proposal.eval_run_id,
+                ),
+            )
+            conn.commit()
+        return proposal
+
+    def list_audit_proposals(
+        self, *, status: str | None = None, limit: int = 50
+    ) -> list[AuditProposalRecord]:
+        with self._connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM audit_proposals WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM audit_proposals ORDER BY created_at DESC LIMIT ?", (limit,)
+                ).fetchall()
+        return [self._row_to_audit_proposal(r) for r in rows]
+
+    def get_audit_proposal(self, proposal_id: str) -> AuditProposalRecord | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM audit_proposals WHERE id = ?", (proposal_id,)
+            ).fetchone()
+        return self._row_to_audit_proposal(row) if row else None
+
+    def update_audit_proposal(
+        self,
+        proposal_id: str,
+        *,
+        status: str,
+        decided_at: str | None = None,
+        backup_ref: str | None = None,
+        eval_run_id: str | None = None,
+    ) -> AuditProposalRecord | None:
+        cur = self.get_audit_proposal(proposal_id)
+        if cur is None:
+            return None
+        eff_decided = decided_at if decided_at is not None else utc_now_iso()
+        eff_backup = backup_ref if backup_ref is not None else cur.backup_ref
+        eff_eval = eval_run_id if eval_run_id is not None else cur.eval_run_id
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE audit_proposals
+                SET status = ?, decided_at = ?, backup_ref = ?, eval_run_id = ?
+                WHERE id = ?
+                """,
+                (status, eff_decided, eff_backup, eff_eval, proposal_id),
+            )
+            conn.commit()
+        return self.get_audit_proposal(proposal_id)

@@ -10,13 +10,20 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from jarvis_shared.models import ApprovalRequest, RiskLevel
+from jarvis_shared.models import ApprovalRequest, RiskLevel, utc_now_iso
 
 
-def compute_approval_digest(tool_name: str, arguments: dict[str, Any]) -> str:
-    """Calcule l'empreinte SHA-256 canonique liant l'outil et ses arguments exacts."""
+def compute_approval_digest(
+    tool_name: str,
+    arguments: dict[str, Any],
+    task_id: str | None = None,
+) -> str:
+    """Calcule l'empreinte SHA-256 canonique liant l'outil, ses arguments exacts et optionnellement task_id."""
+    payload: dict[str, Any] = {"tool": tool_name, "args": arguments}
+    if task_id is not None:
+        payload["task_id"] = task_id
     canonical = json.dumps(
-        {"tool": tool_name, "args": arguments},
+        payload,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
@@ -82,6 +89,11 @@ class ApprovalManager:
         *,
         raw_arguments: dict[str, Any] | None = None,
         ttl_seconds: float | None = None,
+        task_id: str | None = None,
+        target: str = "",
+        artifact_ref: str = "",
+        review_score: int | None = None,
+        reversible: bool = True,
     ) -> ApprovalRequest:
         self._prune_old_requests()
         effective_ttl = float(ttl_seconds) if ttl_seconds is not None else float(self.ttl_seconds)
@@ -93,10 +105,15 @@ class ApprovalManager:
             exact_command=exact_command,
             risk=risk,
             expires_at=expires,
+            task_id=task_id,
+            target=target,
+            artifact_ref=artifact_ref,
+            review_score=review_score,
+            reversible=bool(reversible),
         )
         bound_args = raw_arguments if raw_arguments is not None else arguments
         self._requests[req.id] = req
-        self._digests[req.id] = compute_approval_digest(tool_name, bound_args)
+        self._digests[req.id] = compute_approval_digest(tool_name, bound_args, task_id=task_id)
         self._events[req.id] = asyncio.Event()
         try:
             self._loops[req.id] = asyncio.get_running_loop()
@@ -125,6 +142,7 @@ class ApprovalManager:
         expires_dt = datetime.fromisoformat(req.expires_at)
         if now >= expires_dt:
             req.status = "expired"
+            req.decided_at = utc_now_iso()
             self._wake(request_id)
             return req
 
@@ -136,10 +154,12 @@ class ApprovalManager:
                 or not hmac.compare_digest(str(self.voice_pin), str(provided_pin).strip())
             ):
                 req.status = "denied"
+                req.decided_at = utc_now_iso()
                 self._wake(request_id)
                 return req
 
         req.status = "approved" if approved else "denied"
+        req.decided_at = utc_now_iso()
         self._wake(request_id)
         return req
 
@@ -168,8 +188,10 @@ class ApprovalManager:
         request_id: str,
         tool_name: str,
         arguments: dict[str, Any],
+        *,
+        task_id: str | None = None,
     ) -> bool:
-        """Consomme atomiquement une approbation validee en verifiant l'absence de TOCTOU et d'expiration."""
+        """Consomme atomiquement une approbation validee en verifiant l'absence de TOCTOU, task_id et expiration."""
         if request_id in self._consumed:
             return False
         req = self._requests.get(request_id)
@@ -178,11 +200,14 @@ class ApprovalManager:
             return False
         if req.tool_name != tool_name:
             return False
+        if req.task_id is not None and req.task_id != task_id:
+            return False
         now = datetime.now(timezone.utc)
         if now >= datetime.fromisoformat(req.expires_at):
             req.status = "expired"
+            req.decided_at = utc_now_iso()
             return False
-        actual_digest = compute_approval_digest(tool_name, arguments)
+        actual_digest = compute_approval_digest(tool_name, arguments, task_id=req.task_id)
         if not hmac.compare_digest(expected_digest, actual_digest):
             return False
         self._consumed.add(request_id)

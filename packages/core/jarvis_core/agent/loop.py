@@ -34,6 +34,7 @@ from jarvis_core.tools.registry import (
     TOOL_USAGE_KEY,
     ToolRegistry,
     ToolSpec,
+    contains_external_untrusted_tags,
     contains_untrusted_tags,
     extract_ask_flag,
     has_family_match,
@@ -323,6 +324,16 @@ class AgentLoop:
         self._background_subagent_results.clear()
         self._last_tokens_in = 0
         return count
+
+    def cancel_background_subagents(self) -> list[str]:
+        """Annule proprement tous les sous-agents lances en arriere-plan (delegate_subagent)."""
+        cancelled: list[str] = []
+        for sub_id, task in list(self._background_subagent_tasks.items()):
+            if not task.done():
+                task.cancel()
+                cancelled.append(sub_id)
+            self._background_subagent_tasks.pop(sub_id, None)
+        return cancelled
 
     def inspect_context(self, channel: str = "web") -> dict[str, Any]:
         """Calcule la repartition actuelle du contexte envoye au modele principal."""
@@ -1117,6 +1128,9 @@ class AgentLoop:
             )
 
         has_untrusted = user_msg.contains_untrusted
+        has_external_untrusted = contains_external_untrusted_tags(user_msg.content) or (
+            is_untrusted_input and contains_external_untrusted_tags(user_input)
+        )
         depth_token = _CURRENT_SUBAGENT_DEPTH.set(
             max(self.subagent_depth, _CURRENT_SUBAGENT_DEPTH.get())
         )
@@ -1148,9 +1162,9 @@ class AgentLoop:
 
         try:
             while effective_max_iters is None or iteration < effective_max_iters:
-                if (cancel_event and cancel_event.is_set()) or (
-                    autonomous_run and self.tool_registry.autonomy_policy.emergency_stop
-                ):
+                if (
+                    cancel_event and cancel_event.is_set()
+                ) or self.tool_registry.autonomy_policy.is_stopped():
                     final_text = final_text or "Tâche interrompue par arrêt d'urgence."
                     break
 
@@ -1350,6 +1364,7 @@ class AgentLoop:
                                                         allowed_tools=self.allowed_tools,
                                                         excluded_tools=self.excluded_tools,
                                                         ask_terminal_approval=ask_terminal_approval,
+                                                        has_external_untrusted=has_external_untrusted,
                                                     )
                                                 )
                                 if delta.usage:
@@ -1517,6 +1532,7 @@ class AgentLoop:
                         allowed_tools=self.allowed_tools,
                         excluded_tools=self.excluded_tools,
                         ask_terminal_approval=ask_terminal_approval,
+                        has_external_untrusted=has_external_untrusted,
                     )
 
                 try:
@@ -1539,6 +1555,10 @@ class AgentLoop:
                     if res.is_untrusted or contains_untrusted_tags(str(res.output)):
                         has_untrusted = True
                         _CURRENT_HAS_UNTRUSTED.set(True)
+                    if (
+                        res.is_untrusted and (res.source or "").lower() != "read_file"
+                    ) or contains_external_untrusted_tags(str(res.output)):
+                        has_external_untrusted = True
                     all_tool_results.append(res)
                     out_ok = res.output.get("ok", True) if isinstance(res.output, dict) else True
                     if not res.is_error and out_ok is not False:

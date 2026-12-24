@@ -513,6 +513,9 @@ export interface EvalScenarioResult {
   score: number;
   notes: string;
   metrics: Record<string, unknown> | null;
+  retries: number;
+  expected: string;
+  actual: string;
 }
 
 export interface EvalSuiteResult {
@@ -520,6 +523,45 @@ export interface EvalSuiteResult {
   total: number;
   passed: number;
   scenarios: EvalScenarioResult[];
+}
+
+export interface EvalRunRecord {
+  id: string;
+  run_at: string;
+  total: number;
+  passed: number;
+  failed: number;
+  duration_ms: number;
+  git_commit: string;
+  scenarios: EvalScenarioResult[];
+}
+
+export interface HumanEditRecord {
+  id: string;
+  ts: string;
+  goal_id: string | null;
+  subtask_id: string | null;
+  role_profile: string;
+  artifact_path: string;
+  before_text: string;
+  after_text: string;
+  diff_summary: string;
+  note: string;
+}
+
+export interface AuditProposalRecord {
+  id: string;
+  cycle_id: string;
+  created_at: string;
+  title: string;
+  evidence: string;
+  target_files: string[];
+  risk: "low" | "medium" | "high";
+  diff_hint: string;
+  status: "pending" | "adopted" | "skipped" | "later" | "reverted";
+  decided_at: string | null;
+  backup_ref: string | null;
+  eval_run_id: string | null;
 }
 
 export interface AlertRecord {
@@ -557,6 +599,12 @@ export interface ApprovalItem {
   created_at: string;
   expires_at: string;
   status: "pending" | "approved" | "denied" | "expired";
+  task_id: string | null;
+  target: string;
+  artifact_ref: string;
+  review_score: number | null;
+  reversible: boolean;
+  decided_at: string | null;
 }
 
 export interface ApprovalDecisionRequest {
@@ -880,7 +928,7 @@ export interface SubagentRunRecord {
   model: string;
   provider: string;
   role_profile: string;
-  status: "pending" | "running" | "stalled" | "retrying" | "completed" | "failed" | "skipped";
+  status: "pending" | "running" | "stalled" | "retrying" | "completed" | "failed" | "blocked" | "skipped";
   iterations: number;
   max_iterations: number;
   tokens_in: number;
@@ -894,19 +942,37 @@ export interface SubagentRunRecord {
   finished_at: string | null;
 }
 
+export interface HandoffDoneCheck {
+  status: "pass" | "fail";
+  reason: string;
+}
+
+export interface SubtaskHandoff {
+  task_id: string;
+  from_role: string;
+  to_role: string;
+  status: "ready" | "blocked" | "needs_decision";
+  output: string;
+  evidence: string[];
+  done_check: HandoffDoneCheck;
+  open_questions: string[];
+}
+
 export interface SubtaskRecord {
   id: string;
   goal_id: string;
   title: string;
   description: string;
   instructions: string;
+  done_when: string;
   role_profile: string;
   assigned_model: string;
   depends_on: string[];
-  status: "pending" | "running" | "stalled" | "retrying" | "completed" | "failed" | "skipped";
+  status: "pending" | "running" | "stalled" | "retrying" | "completed" | "failed" | "blocked" | "skipped";
   attempt: number;
   max_attempts: number;
   result: string;
+  handoff: SubtaskHandoff | null;
   error: string | null;
   runs: SubagentRunRecord[];
   created_at: string;

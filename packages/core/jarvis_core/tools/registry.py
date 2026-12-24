@@ -18,9 +18,17 @@ from pydantic import BaseModel
 
 from ..security import wrap_untrusted_content
 from .approvals import ApprovalManager
-from .autonomy import AutonomyPolicy
+from .autonomy import (
+    ACTIVE_GOAL_SCOPE,
+    EXTERNAL_SIDE_EFFECT_TOOLS,
+    AutonomyPolicy,
+)
 
 _UNTRUSTED_PATTERN = re.compile(r"<\s*untrusted\b[^>]*>?", re.IGNORECASE)
+_UNTRUSTED_SOURCE_PATTERN = re.compile(r"<\s*untrusted\b([^>]*)>?", re.IGNORECASE)
+_SOURCE_ATTR_PATTERN = re.compile(
+    r"""\bsource\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.IGNORECASE
+)
 
 _SENSITIVE_ARG_FRAGMENTS: tuple[str, ...] = (
     "password",
@@ -56,6 +64,20 @@ TOOL_USAGE_KEY = "__tool_usage__"
 
 def contains_untrusted_tags(text: str) -> bool:
     return bool(_UNTRUSTED_PATTERN.search(text or ""))
+
+
+def contains_external_untrusted_tags(text: str) -> bool:
+    """Detecte tout contenu <untrusted> provenant d'une source externe (hors read_file local)."""
+    raw = text or ""
+    for match in _UNTRUSTED_SOURCE_PATTERN.finditer(raw):
+        attrs = match.group(1) or ""
+        src_match = _SOURCE_ATTR_PATTERN.search(attrs)
+        if not src_match:
+            return True
+        source = (src_match.group(1) or src_match.group(2) or src_match.group(3) or "").strip()
+        if source.lower() != "read_file":
+            return True
+    return False
 
 
 _WORKSPACE_PREFIX_RE = re.compile(r"^(\[Workspace actif\s*:[^\]]*\]\s*\n)(.*)$", re.DOTALL)
@@ -536,6 +558,8 @@ class ToolRegistry:
         allowed_tools: set[str] | None = None,
         excluded_tools: set[str] | None = None,
         ask_terminal_approval: bool = False,
+        has_external_untrusted: bool = False,
+        review_score: int | None = None,
     ) -> ToolResult:
         if excluded_tools and tool_call.name in excluded_tools:
             return ToolResult(
@@ -571,10 +595,8 @@ class ToolRegistry:
                 is_error=True,
             )
 
-        # Arret d'urgence (kill switch)
-        if self.autonomy_policy.emergency_stop and (
-            autonomous_run or spec.risk >= RiskLevel.REVERSIBLE_WRITE
-        ):
+        # Arret d'urgence (kill switch global : memoire ou STOP.flag disque)
+        if self.autonomy_policy.is_stopped():
             self._record_audit(
                 tool_call=tool_call,
                 risk=spec.risk,
@@ -625,8 +647,8 @@ class ToolRegistry:
                 )
 
         # Verification de la matrice de permissions pour les niveaux 2 et 3.
-        # Pour run_command : sans /ask, toutes les commandes sont autorisees quel que soit leur risque ;
-        # avec /ask, une approbation est demandee uniquement a partir du niveau 3 (DANGEROUS).
+        # Pour run_command : sans /ask, les commandes hors contexte externe sont autorisees ;
+        # des qu'une source externe <untrusted> a ete lue, le garde-fou shell est reactive.
         effective_risk = spec.risk
         if spec.name == "run_command" and ask_terminal_approval:
             from .standard import is_dangerous_command
@@ -635,12 +657,57 @@ class ToolRegistry:
             if is_dangerous_command(str(args_dict.get("command") or ""), cwd=cmd_cwd):
                 effective_risk = RiskLevel.DANGEROUS
 
-        skip_run_command_approval = spec.name in ("run_command", "run_cli_subagent") and (
-            not ask_terminal_approval or effective_risk < RiskLevel.DANGEROUS
+        is_shell_tool = spec.name in ("run_command", "run_cli_subagent")
+        block_shell_guard = (
+            has_external_untrusted
+            and self.autonomy_policy.block_shell_in_untrusted
+            and is_shell_tool
+        )
+        if block_shell_guard and autonomous_run:
+            if not self.autonomy_policy.can_bypass_untrusted_guard(
+                spec.name,
+                effective_risk,
+                is_interactive_ui=spec.is_interactive_ui,
+                autonomous_run=autonomous_run,
+            ):
+                self._record_audit(
+                    tool_call=tool_call,
+                    risk=effective_risk,
+                    status="blocked_untrusted_shell",
+                    has_untrusted_context=True,
+                    task_id=task_id,
+                    error="Execution shell bloquee apres lecture d'une source externe (<untrusted>).",
+                )
+                return ToolResult(
+                    tool_call_id=tool_call.id,
+                    name=tool_call.name,
+                    output={
+                        "error": (
+                            f"Outil '{spec.name}' bloque apres lecture d'une source externe "
+                            "(<untrusted>) pour prevenir une prompt injection."
+                        ),
+                        "blocked_by": "untrusted_shell_guard",
+                    },
+                    is_error=True,
+                )
+
+        skip_run_command_approval = (
+            is_shell_tool
+            and not block_shell_guard
+            and (not ask_terminal_approval or effective_risk < RiskLevel.DANGEROUS)
         )
 
         # Snapshot immuable des arguments valides avant toute attente d'approbation (anti-TOCTOU)
         frozen_args = copy.deepcopy(args_dict)
+
+        is_external_side_effect = (
+            spec.name in EXTERNAL_SIDE_EFFECT_TOOLS
+            or spec.name in self.autonomy_policy.never_auto_approve
+        )
+        eff_scope = ACTIVE_GOAL_SCOPE.get()
+        scope_allows_external = (
+            eff_scope is not None and spec.name in eff_scope.extra_auto_approve_tools
+        )
 
         auto_approved = False
         if (
@@ -648,16 +715,40 @@ class ToolRegistry:
             and not pre_approved
             and not skip_run_command_approval
         ):
-            if self.autonomy_policy.should_auto_approve(
-                spec.name,
-                effective_risk,
-                autonomous_run=autonomous_run,
-                is_interactive_ui=spec.is_interactive_ui,
-            ):
+            can_auto = (
+                not (
+                    has_external_untrusted and is_external_side_effect and not scope_allows_external
+                )
+                and not block_shell_guard
+                and self.autonomy_policy.should_auto_approve(
+                    spec.name,
+                    effective_risk,
+                    autonomous_run=autonomous_run,
+                    is_interactive_ui=spec.is_interactive_ui,
+                )
+            )
+            if can_auto:
                 auto_approved = True
             else:
                 safe_args = _redact_sensitive_args(frozen_args)
                 exact_cmd = safe_args.get("command") or str(safe_args)
+                target_val = str(
+                    safe_args.get("url")
+                    or safe_args.get("target_url")
+                    or safe_args.get("to")
+                    or safe_args.get("file_path")
+                    or safe_args.get("command")
+                    or ""
+                )[:240]
+                artifact_val = str(
+                    safe_args.get("artifact_ref")
+                    or safe_args.get("file_path")
+                    or safe_args.get("project_name")
+                    or ""
+                )[:240]
+                reversible_val = (
+                    effective_risk < RiskLevel.DANGEROUS and not is_external_side_effect
+                )
                 req = self.approval_manager.create_request(
                     tool_name=spec.name,
                     arguments=safe_args,
@@ -665,6 +756,11 @@ class ToolRegistry:
                     risk=effective_risk,
                     exact_command=exact_cmd if effective_risk == RiskLevel.DANGEROUS else None,
                     raw_arguments=frozen_args,
+                    task_id=task_id,
+                    target=target_val,
+                    artifact_ref=artifact_val,
+                    review_score=review_score,
+                    reversible=reversible_val,
                 )
                 decision = await self.approval_manager.wait_for_decision(
                     req.id, timeout=approval_timeout
@@ -687,7 +783,9 @@ class ToolRegistry:
                         },
                         is_error=True,
                     )
-                if not self.approval_manager.consume_approved(req.id, spec.name, frozen_args):
+                if not self.approval_manager.consume_approved(
+                    req.id, spec.name, frozen_args, task_id=task_id
+                ):
                     self._record_audit(
                         tool_call=tool_call,
                         risk=effective_risk,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
@@ -23,20 +24,105 @@ for p in (
         sys.path.insert(0, str(p))
 
 
-async def _run_eval_cmd(save: bool = False, scenario_id: str | None = None) -> int:
-    from evals.harness import EvalHarness
+async def _run_eval_cmd(
+    save: bool = False,
+    scenario_id: str | None = None,
+    compare: bool = False,
+) -> int:
+    from jarvis_shared.rest_models import EvalScenarioResult as ApiEvalResult
+    from jarvis_shared.rest_models import EvalSuiteResult
+
+    from evals.harness import EvalHarness, compare_eval_runs
 
     harness = EvalHarness()
+    latest_path = ROOT_DIR / "evals" / "latest.json"
+    previous: EvalSuiteResult | None = None
+    if compare and latest_path.is_file():
+        try:
+            previous = EvalSuiteResult.model_validate_json(latest_path.read_text(encoding="utf-8"))
+        except Exception:
+            previous = None
+
     results = await harness.run_all(scenario_id=scenario_id)
     passed = sum(1 for r in results if r.passed)
     for r in results:
         status = "OK" if r.passed else "ECHEC"
-        print(f"[{status}] {r.scenario_id} ({r.category}) : {r.details}")
+        print(f"[{status}] {r.scenario_id} ({r.category}, {r.latency_ms:.1f}ms) : {r.details}")
     print(f"\nTotal : {passed}/{len(results)} scenarios valides.")
+
+    if compare and previous is not None:
+        current = EvalSuiteResult(
+            run_at="",
+            total=len(results),
+            passed=passed,
+            scenarios=[
+                ApiEvalResult(
+                    id=r.scenario_id,
+                    title=r.scenario_id,
+                    model="eval-harness",
+                    passed=r.passed,
+                    latency_ms=r.latency_ms,
+                    score=1.0 if r.passed else 0.0,
+                    retries=r.retries,
+                )
+                for r in results
+            ],
+        )
+        diff = compare_eval_runs(current, previous)
+        print(
+            f"Comparaison : delta_passed={diff['passed_delta']:+d}, "
+            f"regressions={diff['regressions']}, fixes={diff['fixed']}, "
+            f"delta_latency={diff['latency_delta_ms']:+.1f}ms, "
+            f"delta_retries={diff['retries_delta']:+d}"
+        )
+
     if save:
-        out = harness.save_report(results, ROOT_DIR / "evals" / "latest.json")
+        out = harness.save_report(results, latest_path)
         print(f"Rapport enregistré : {out}")
     return 0 if passed == len(results) else 1
+
+
+async def _run_audit_cmd(args: argparse.Namespace) -> int:
+    from jarvis_core.agent.periodic_audit import PeriodicAuditService, capture_human_edit
+    from jarvis_core.memory.schema import MemoryDatabase
+
+    data_dir = Path(os.environ.get("JARVIS_DATA_DIR", str(ROOT_DIR / "jarvis-data"))).expanduser()
+    db = MemoryDatabase(data_dir / "jarvis.db")
+    service = PeriodicAuditService(db=db, data_dir=data_dir)
+
+    if args.audit_action == "run":
+        props = service.run_cycle(window_days=int(args.days))
+        if not props:
+            print("Aucune proposition générée sur la période.")
+            return 0
+        for p in props:
+            print(f"[{p.id}] ({p.risk}) {p.title}\n  Preuve : {p.evidence}")
+        return 0
+    if args.audit_action == "list":
+        props = db.list_audit_proposals(status=args.status, limit=50)
+        for p in props:
+            print(f"[{p.id}] {p.status} ({p.risk}) {p.title}")
+        return 0
+    if args.audit_action == "decide":
+        res = await service.decide_proposal(args.proposal_id, args.decision)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+    if args.audit_action == "record-edit":
+        before = Path(args.before).read_text(encoding="utf-8") if args.before else ""
+        after = Path(args.after).read_text(encoding="utf-8") if args.after else ""
+        rec = capture_human_edit(
+            db,
+            before_text=before,
+            after_text=after,
+            artifact_path=args.artifact or "",
+            goal_id=args.goal_id,
+            subtask_id=args.subtask_id,
+            role_profile=args.role or "",
+            note=args.note or "",
+        )
+        print(f"Retouche enregistrée : {rec.id}")
+        return 0
+    return 1
 
 
 async def _run_chat_cmd(model: str) -> int:
@@ -460,6 +546,29 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Identifiant d'un scénario unique à exécuter (ex: earn_one_euro_dry_run)",
     )
+    eval_p.add_argument(
+        "--compare",
+        action="store_true",
+        help="Compare les résultats au dernier evals/latest.json",
+    )
+
+    audit_p = sub.add_parser("audit", help="Audit périodique piloté par les retouches humaines")
+    audit_sub = audit_p.add_subparsers(dest="audit_action", required=True)
+    audit_run_p = audit_sub.add_parser("run", help="Lance un cycle d'audit (max 3 propositions)")
+    audit_run_p.add_argument("--days", type=int, default=14, help="Fenêtre d'analyse en jours")
+    audit_list_p = audit_sub.add_parser("list", help="Liste les propositions d'audit")
+    audit_list_p.add_argument("--status", default=None, help="Filtrer par statut")
+    audit_dec_p = audit_sub.add_parser("decide", help="Valide ou écarte une proposition")
+    audit_dec_p.add_argument("proposal_id", help="Identifiant de la proposition")
+    audit_dec_p.add_argument("decision", choices=("adopt", "skip", "later"))
+    audit_edit_p = audit_sub.add_parser("record-edit", help="Enregistre une retouche humaine")
+    audit_edit_p.add_argument("--before", required=True, help="Fichier avant retouche")
+    audit_edit_p.add_argument("--after", required=True, help="Fichier après retouche")
+    audit_edit_p.add_argument("--artifact", default="", help="Chemin du livrable")
+    audit_edit_p.add_argument("--goal-id", default=None)
+    audit_edit_p.add_argument("--subtask-id", default=None)
+    audit_edit_p.add_argument("--role", default="")
+    audit_edit_p.add_argument("--note", default="")
 
     chat_p = sub.add_parser("chat", help="Lance une session interactive ou un changement de modèle")
     chat_p.add_argument(
@@ -696,7 +805,15 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.command == "eval":
-        return asyncio.run(_run_eval_cmd(save=bool(args.save), scenario_id=args.scenario))
+        return asyncio.run(
+            _run_eval_cmd(
+                save=bool(args.save),
+                scenario_id=args.scenario,
+                compare=bool(args.compare),
+            )
+        )
+    if args.command == "audit":
+        return asyncio.run(_run_audit_cmd(args))
     if args.command == "chat":
         return asyncio.run(_run_chat_cmd(model=str(args.model)))
     if args.command == "orders":

@@ -179,6 +179,9 @@ class EvalScenarioResult(BaseModel):
     score: float
     notes: str = ""
     metrics: dict[str, Any] | None = None
+    retries: int = 0
+    expected: str = ""
+    actual: str = ""
 
 
 class EvalSuiteResult(BaseModel):
@@ -186,6 +189,45 @@ class EvalSuiteResult(BaseModel):
     total: int
     passed: int
     scenarios: list[EvalScenarioResult]
+
+
+class EvalRunRecord(BaseModel):
+    id: str
+    run_at: str
+    total: int
+    passed: int
+    failed: int
+    duration_ms: float = 0.0
+    git_commit: str = ""
+    scenarios: list[EvalScenarioResult] = Field(default_factory=list)
+
+
+class HumanEditRecord(BaseModel):
+    id: str
+    ts: str
+    goal_id: str | None = None
+    subtask_id: str | None = None
+    role_profile: str = ""
+    artifact_path: str = ""
+    before_text: str = ""
+    after_text: str = ""
+    diff_summary: str = ""
+    note: str = ""
+
+
+class AuditProposalRecord(BaseModel):
+    id: str
+    cycle_id: str
+    created_at: str
+    title: str
+    evidence: str
+    target_files: list[str] = Field(default_factory=list)
+    risk: Literal["low", "medium", "high"] = "low"
+    diff_hint: str = ""
+    status: Literal["pending", "adopted", "skipped", "later", "reverted"] = "pending"
+    decided_at: str | None = None
+    backup_ref: str | None = None
+    eval_run_id: str | None = None
 
 
 # === Attention & Alertes ===
@@ -229,6 +271,12 @@ class ApprovalItem(BaseModel):
     created_at: str
     expires_at: str
     status: Literal["pending", "approved", "denied", "expired"] = "pending"
+    task_id: str | None = None
+    target: str = ""
+    artifact_ref: str = ""
+    review_score: int | None = None
+    reversible: bool = True
+    decided_at: str | None = None
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -384,6 +432,7 @@ SubtaskStatus = Literal[
     "retrying",
     "completed",
     "failed",
+    "blocked",
     "skipped",
 ]
 GoalEventKind = Literal[
@@ -644,19 +693,37 @@ class SubagentRunRecord(BaseModel):
     finished_at: str | None = None
 
 
+class HandoffDoneCheck(BaseModel):
+    status: Literal["pass", "fail"]
+    reason: str = ""
+
+
+class SubtaskHandoff(BaseModel):
+    task_id: str
+    from_role: str
+    to_role: str = "orchestrator"
+    status: Literal["ready", "blocked", "needs_decision"]
+    output: str
+    evidence: list[str] = Field(default_factory=list)
+    done_check: HandoffDoneCheck
+    open_questions: list[str] = Field(default_factory=list)
+
+
 class SubtaskRecord(BaseModel):
     id: str
     goal_id: str
     title: str
     description: str = ""
     instructions: str = ""
+    done_when: str = ""
     role_profile: str = "general"
     assigned_model: str = "deepseek/deepseek-v4.1-flash-1017"
     depends_on: list[str] = Field(default_factory=list)
     status: SubtaskStatus = "pending"
     attempt: int = 0
-    max_attempts: int = 3
+    max_attempts: int = 2
     result: str = ""
+    handoff: SubtaskHandoff | None = None
     error: str | None = None
     runs: list[SubagentRunRecord] = Field(default_factory=list)
     created_at: str = ""

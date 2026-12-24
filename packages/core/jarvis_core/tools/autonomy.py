@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Literal
 from urllib.parse import urlparse
@@ -23,8 +25,10 @@ __all__ = [
     "AUTONOMY_SETTING_KEY",
     "AutonomyPolicy",
     "DEFAULT_BLOCKED_DOMAINS",
+    "EXTERNAL_SIDE_EFFECT_TOOLS",
     "NEVER_AUTO_APPROVE_TOOLS",
     "check_and_record_spend",
+    "classify_tool_action",
     "extract_domain",
     "is_forbidden_ip_address",
     "scoped_goal_autonomy",
@@ -85,6 +89,36 @@ DEFAULT_BLOCKED_DOMAINS: tuple[str, ...] = (
     "stripe.com",
     "impots.gouv.fr",
 )
+
+EXTERNAL_SIDE_EFFECT_TOOLS: frozenset[str] = frozenset(
+    {
+        "mail_send",
+        "spend_money",
+        "create_payment_offer",
+        "deploy_project",
+        "register_domain",
+        "pay_checkout_with_virtual_card",
+        "browser_upload_file",
+        "heartbeat_retry_notifications",
+        "heartbeat_set_monitor_paused",
+        "heartbeat_restart_service",
+        "tiktok_create_next_video",
+        "send_notification",
+    }
+)
+
+
+def classify_tool_action(tool_name: str, risk: RiskLevel) -> Literal["internal", "needs_approval"]:
+    """Classe explicitement une action entre interne autorisee et externe a valider."""
+    if (
+        tool_name in EXTERNAL_SIDE_EFFECT_TOOLS
+        or tool_name in NEVER_AUTO_APPROVE_TOOLS
+        or _is_dangerous_mcp_tool_name(tool_name)
+        or risk >= RiskLevel.SENSITIVE
+    ):
+        return "needs_approval"
+    return "internal"
+
 
 NEVER_AUTO_APPROVE_TOOLS: frozenset[str] = frozenset(
     {
@@ -172,7 +206,49 @@ class AutonomyPolicy:
     max_steps: int = 0
     max_cost_usd: float = 10.0
     emergency_stop: bool = False
+    stop_flag_path: Path | None = None
     never_auto_approve: set[str] = field(default_factory=lambda: set(NEVER_AUTO_APPROVE_TOOLS))
+
+    def _effective_stop_flag_path(self) -> Path | None:
+        if self.stop_flag_path is not None:
+            return self.stop_flag_path
+        env_path = os.environ.get("JARVIS_STOP_FLAG_PATH", "").strip()
+        return Path(env_path) if env_path else None
+
+    def is_stopped(self) -> bool:
+        """Retourne True si emergency_stop est actif en memoire ou via le fichier STOP.flag."""
+        if self.emergency_stop:
+            return True
+        flag = self._effective_stop_flag_path()
+        if flag is not None:
+            try:
+                return flag.exists()
+            except OSError:
+                return True
+        return False
+
+    def activate_emergency_stop(self, db: Any = None) -> None:
+        self.emergency_stop = True
+        flag = self._effective_stop_flag_path()
+        if flag is not None:
+            try:
+                flag.parent.mkdir(parents=True, exist_ok=True)
+                flag.write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
+            except OSError:
+                pass
+        if db is not None:
+            self.save_to_db(db)
+
+    def clear_emergency_stop(self, db: Any = None) -> None:
+        self.emergency_stop = False
+        flag = self._effective_stop_flag_path()
+        if flag is not None:
+            try:
+                flag.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if db is not None:
+            self.save_to_db(db)
 
     @classmethod
     def from_config(cls, cfg: AutonomyPolicyConfig) -> AutonomyPolicy:
@@ -222,7 +298,10 @@ class AutonomyPolicy:
         if "max_cost_usd" in data:
             self.max_cost_usd = float(data["max_cost_usd"])
         if "emergency_stop" in data:
-            self.emergency_stop = bool(data["emergency_stop"])
+            if bool(data["emergency_stop"]):
+                self.activate_emergency_stop()
+            else:
+                self.clear_emergency_stop()
         return self.to_config()
 
     def save_to_db(self, db: Any) -> None:
@@ -302,7 +381,7 @@ class AutonomyPolicy:
         scope: GoalAutonomyScope | None = None,
     ) -> bool:
         """Autorise les interactions UI (niveaux <= 2) sur contexte <untrusted> uniquement en mode autonome."""
-        if self.emergency_stop or risk >= RiskLevel.DANGEROUS:
+        if self.is_stopped() or risk >= RiskLevel.DANGEROUS:
             return False
         eff_scope = scope if scope is not None else ACTIVE_GOAL_SCOPE.get()
         if eff_scope is not None and tool_name in eff_scope.extra_auto_approve_tools:
@@ -345,7 +424,7 @@ class AutonomyPolicy:
     ) -> bool:
         """Determine si un outil niveau 2 peut s'executer sans validation humaine."""
         _ = is_interactive_ui
-        if self.emergency_stop:
+        if self.is_stopped():
             return False
         if risk >= RiskLevel.DANGEROUS:
             return False

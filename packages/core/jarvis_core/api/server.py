@@ -42,6 +42,7 @@ from jarvis_shared.rest_models import (
     ApprovalDecisionRequest,
     ApprovalItem,
     AttentionRules,
+    AuditProposalRecord,
     AutonomousTaskCreate,
     AutonomousTaskRecord,
     AutonomousTaskStatus,
@@ -54,6 +55,7 @@ from jarvis_shared.rest_models import (
     ChatMessage,
     DailyUsageItem,
     EarnMissionCreate,
+    EvalRunRecord,
     EvalScenarioResult,
     EvalSuiteResult,
     FactCreate,
@@ -64,6 +66,7 @@ from jarvis_shared.rest_models import (
     GoalSecretSubmitRequest,
     GoalSteerRequest,
     GoalWakeRequest,
+    HumanEditRecord,
     IntegrationInfo,
     MCPServerStatus,
     MemoryArchiveImportJobStatus,
@@ -2568,11 +2571,15 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
         return "\n".join(lines[:8])
     if cmd == "stop":
         rt = core_state.ensure_runtime()
-        if not rt.task_manager:
-            return "Gestionnaire autonome indisponible."
-        cancelled = rt.task_manager.emergency_stop_all()
+        if rt.autonomy_policy:
+            rt.autonomy_policy.activate_emergency_stop(core_state.db)
+        cancelled: list[str] = []
+        if rt.task_manager:
+            cancelled.extend(rt.task_manager.emergency_stop_all())
         if rt.goal_manager:
             cancelled.extend(rt.goal_manager.emergency_stop_all())
+        if rt.agent and hasattr(rt.agent, "cancel_background_subagents"):
+            cancelled.extend(rt.agent.cancel_background_subagents())
         if rt.venture_manager:
             rt.venture_manager.emergency_stop()
         if rt.tiktok_studio:
@@ -4134,18 +4141,30 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 title=f"{r.category}: {r.scenario_id}",
                 model=active_model,
                 passed=r.passed,
-                latency_ms=round(elapsed_ms / max(len(raw_results), 1), 1),
+                latency_ms=round(float(getattr(r, "latency_ms", 0.0)), 2)
+                or round(elapsed_ms / max(len(raw_results), 1), 1),
                 score=1.0 if r.passed else 0.0,
                 notes=r.details or ("Reussi" if r.passed else "Echec"),
                 metrics=r.metrics,
+                retries=int(getattr(r, "retries", 0)),
+                expected=str(getattr(r, "expected", "")),
+                actual=str(getattr(r, "actual", "")),
             )
             for r in raw_results
         ]
+        run_at = datetime.now(timezone.utc).isoformat()
         suite = EvalSuiteResult(
-            run_at=datetime.now(timezone.utc).isoformat(),
+            run_at=run_at,
             total=len(scenarios),
             passed=sum(1 for s in scenarios if s.passed),
             scenarios=scenarios,
+        )
+        core_state.db.record_eval_run(
+            run_at=run_at,
+            total=suite.total,
+            passed=suite.passed,
+            scenarios=scenarios,
+            duration_ms=elapsed_ms,
         )
         if not core_state._is_isolated_test:
             evals_dir = core_state.base_root / "evals"
@@ -4155,6 +4174,78 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 encoding="utf-8",
             )
         return suite
+
+    @application.get("/api/evals/history", response_model=list[EvalRunRecord])
+    def get_eval_history(limit: int = Query(default=20, ge=1, le=100)) -> list[EvalRunRecord]:
+        return core_state.db.list_eval_runs(limit=limit)
+
+    # === Audit periodique & retouches humaines ===
+
+    class _HumanEditCreate(BaseModel):
+        before_text: str = ""
+        after_text: str = ""
+        artifact_path: str = ""
+        goal_id: str | None = None
+        subtask_id: str | None = None
+        role_profile: str = ""
+        note: str = ""
+
+    class _AuditProposalDecision(BaseModel):
+        decision: str
+
+    @application.post("/api/audit/human-edits", response_model=HumanEditRecord)
+    def create_human_edit(payload: _HumanEditCreate) -> HumanEditRecord:
+        from jarvis_core.agent.periodic_audit import capture_human_edit
+
+        return capture_human_edit(
+            core_state.db,
+            before_text=payload.before_text,
+            after_text=payload.after_text,
+            artifact_path=payload.artifact_path,
+            goal_id=payload.goal_id,
+            subtask_id=payload.subtask_id,
+            role_profile=payload.role_profile,
+            note=payload.note,
+        )
+
+    @application.get("/api/audit/human-edits", response_model=list[HumanEditRecord])
+    def list_human_edits(limit: int = Query(default=50, ge=1, le=200)) -> list[HumanEditRecord]:
+        return core_state.db.list_human_edits(limit=limit)
+
+    @application.post("/api/audit/run", response_model=list[AuditProposalRecord])
+    def run_periodic_audit(
+        days: int = Query(default=14, ge=1, le=365),
+    ) -> list[AuditProposalRecord]:
+        from jarvis_core.agent.periodic_audit import PeriodicAuditService
+
+        service = PeriodicAuditService(db=core_state.db, data_dir=core_state.data_dir)
+        return service.run_cycle(window_days=days)
+
+    @application.get("/api/audit/proposals", response_model=list[AuditProposalRecord])
+    def get_audit_proposals(
+        status: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> list[AuditProposalRecord]:
+        return core_state.db.list_audit_proposals(status=status, limit=limit)
+
+    @application.post("/api/audit/proposals/{proposal_id}/decide")
+    async def decide_audit_proposal(
+        proposal_id: str, payload: _AuditProposalDecision
+    ) -> dict[str, Any]:
+        from jarvis_core.agent.periodic_audit import PeriodicAuditService
+
+        if payload.decision not in ("adopt", "skip", "later"):
+            raise HTTPException(
+                status_code=422, detail="decision doit valoir 'adopt', 'skip' ou 'later'."
+            )
+        service = PeriodicAuditService(db=core_state.db, data_dir=core_state.data_dir)
+        try:
+            return await service.decide_proposal(
+                proposal_id,
+                payload.decision,  # type: ignore[arg-type]
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     # === Attention & Alertes ===
 
@@ -5245,9 +5336,13 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     async def trigger_emergency_stop() -> dict[str, Any]:
         runtime = core_state.ensure_runtime()
         assert runtime.task_manager is not None
+        if runtime.autonomy_policy is not None:
+            runtime.autonomy_policy.activate_emergency_stop(core_state.db)
         cancelled = runtime.task_manager.emergency_stop_all()
         if runtime.goal_manager is not None:
             cancelled.extend(runtime.goal_manager.emergency_stop_all())
+        if runtime.agent is not None and hasattr(runtime.agent, "cancel_background_subagents"):
+            cancelled.extend(runtime.agent.cancel_background_subagents())
         if runtime.venture_manager is not None:
             runtime.venture_manager.emergency_stop()
         if runtime.tiktok_studio is not None:

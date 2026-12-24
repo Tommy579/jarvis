@@ -162,6 +162,9 @@ function normalizeSubtaskStatus(raw: string | undefined): AgentVisualStatus {
   ) {
     return raw;
   }
+  if (raw === "blocked") {
+    return "failed";
+  }
   return "pending";
 }
 

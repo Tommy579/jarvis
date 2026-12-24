@@ -37,6 +37,9 @@ from pydantic import BaseModel, Field
 
 from jarvis_core.agent.hocs import (
     HOCS_MAX_REJECTIONS,
+    NON_CODE_RUBRIC_PROMPT,
+    RUBRIC_PASS_THRESHOLD,
+    RUBRIC_REVIEW_MAX_RETRIES,
     build_hocs_dossier,
     parse_hocs_verdict,
     sanitize_pushed_message,
@@ -59,6 +62,11 @@ class _SubtaskSpec(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     description: str = ""
     instructions: str = Field(min_length=1)
+    done_when: str = Field(
+        default="",
+        max_length=1000,
+        description="Critère de complétion vérifiable avant de considérer la sous-tâche terminée.",
+    )
     role_profile: str = Field(
         default="general",
         description="Profil d'outils : research | coder | browser | writer | verifier | system | general",
@@ -68,7 +76,7 @@ class _SubtaskSpec(BaseModel):
         description="Modele low-cost choisi dans la pool (ex: deepseek/deepseek-v4.1-flash-1017, gemini-4-carbon, gemini-4-argon, z-ai/glm-5.3, minimax/minimax-m3, moonshotai/kimi-k3).",
     )
     depends_on: list[str] = Field(default_factory=list)
-    max_attempts: int = Field(default=3, ge=1, le=5)
+    max_attempts: int = Field(default=2, ge=1, le=5)
 
 
 class PlanGoalArgs(BaseModel):
@@ -123,6 +131,11 @@ class MarkSubtaskArgs(BaseModel):
     subtask_id: str = Field(min_length=1)
     status: str = Field(pattern="^(completed|skipped)$")
     summary: str = ""
+
+
+class ReviewSubtaskArgs(BaseModel):
+    subtask_id: str = Field(min_length=1)
+    focus: str = Field(default="", max_length=500)
 
 
 class CompleteGoalArgs(BaseModel):
@@ -239,6 +252,7 @@ class GoalOrchestrator:
         max_orchestrator_steps: int | None = None,
         secret_vault: Any = None,
         revenue_oracle: Any = None,
+        strict_handoff: bool = False,
     ) -> None:
         self.goal = goal
         self.router = router
@@ -251,6 +265,7 @@ class GoalOrchestrator:
         self.max_orchestrator_steps: int | None = max_orchestrator_steps
         self.secret_vault = secret_vault
         self.revenue_oracle = revenue_oracle
+        self.strict_handoff = bool(strict_handoff)
 
         self.cancel_event = asyncio.Event()
         self.pause_event = asyncio.Event()
@@ -258,6 +273,8 @@ class GoalOrchestrator:
 
         self._verification_passed = False
         self._hocs_rejections = 0
+        self._subtask_review_rejections: dict[str, int] = {}
+        self._subtask_review_scores: dict[str, int] = {}
         self._last_worker_finish_seq = 0
         self._last_verification_seq = 0
         self._seq_counter = 0
@@ -359,9 +376,12 @@ class GoalOrchestrator:
                     "assigned_model": s.assigned_model,
                     "depends_on": s.depends_on,
                     "status": s.status,
+                    "done_when": s.done_when,
                     "attempt": s.attempt,
                     "max_attempts": s.max_attempts,
                     "error": s.error,
+                    "handoff_status": s.handoff.status if s.handoff is not None else None,
+                    "review_score": self._subtask_review_scores.get(s.id),
                     "result": s.result[:600],
                 }
                 for s in self.goal.subtasks
@@ -397,31 +417,85 @@ class GoalOrchestrator:
         self._seq_counter += 1
         if sub is not None:
             sub.updated_at = utc_now_iso()
+            if ev.handoff is not None:
+                sub.handoff = ev.handoff
             if ev.kind == "completed":
-                sub.status = "completed"
-                sub.result = ev.result_summary
-                sub.error = None
-                self._last_worker_finish_seq = self._seq_counter
+                if ev.handoff is not None and ev.handoff.status in ("blocked", "needs_decision"):
+                    questions = "; ".join(ev.handoff.open_questions)
+                    reason_txt = (
+                        ev.handoff.done_check.reason.strip()
+                        or questions
+                        or f"Décision humaine requise sur '{sub.title}'."
+                    )
+                    sub.status = "blocked"
+                    sub.result = ev.handoff.output
+                    sub.error = reason_txt
+                    self.goal.status = "waiting_user"
+                    self.goal.current_phase = f"Décision requise : {sub.title[:45]}"
+                    self.goal.pause_reason = reason_txt
+                    self._record_event(
+                        "pause",
+                        f"Escalade handoff ({ev.handoff.status}) sur '{sub.title}' : {reason_txt}",
+                        subtask_id=sub.id,
+                        run_id=ev.run_id,
+                        metadata={
+                            "handoff_status": ev.handoff.status,
+                            "open_questions": ev.handoff.open_questions,
+                        },
+                    )
+                else:
+                    sub.status = "completed"
+                    sub.result = ev.handoff.output if ev.handoff is not None else ev.result_summary
+                    sub.error = None
+                    self._last_worker_finish_seq = self._seq_counter
                 # Seul _run_verification() peut valider _verification_passed (pas un simple spawn_subagent)
             elif ev.kind in ("stuck", "stalled"):
-                sub.status = "stalled"
-                sub.error = ev.detail
-                self._record_event(
-                    "watchdog",
-                    f"Watchdog ({ev.reason}) sur '{sub.title}' [{ev.model}] : {ev.detail}",
-                    subtask_id=sub.id,
-                    run_id=ev.run_id,
-                    metadata={"reason": ev.reason, "model": ev.model},
-                )
+                if sub.attempt >= sub.max_attempts:
+                    sub.status = "blocked"
+                    sub.error = ev.detail
+                    self.goal.status = "waiting_user"
+                    self.goal.current_phase = f"Bloqué : {sub.title[:50]}"
+                    self.goal.pause_reason = f"Sous-tâche '{sub.title}' bloquée après {sub.attempt}/{sub.max_attempts} tentatives : {ev.detail}"
+                    self._record_event(
+                        "pause",
+                        self.goal.pause_reason,
+                        subtask_id=sub.id,
+                        run_id=ev.run_id,
+                        metadata={"reason": ev.reason, "model": ev.model, "blocked": True},
+                    )
+                else:
+                    sub.status = "stalled"
+                    sub.error = ev.detail
+                    self._record_event(
+                        "watchdog",
+                        f"Watchdog ({ev.reason}) sur '{sub.title}' [{ev.model}] : {ev.detail}",
+                        subtask_id=sub.id,
+                        run_id=ev.run_id,
+                        metadata={"reason": ev.reason, "model": ev.model},
+                    )
             elif ev.kind == "failed":
-                sub.status = "failed"
-                sub.error = ev.detail
-                self._record_event(
-                    "error",
-                    f"Échec sous-agent '{sub.title}' [{ev.model}] : {ev.detail}",
-                    subtask_id=sub.id,
-                    run_id=ev.run_id,
-                )
+                if sub.attempt >= sub.max_attempts:
+                    sub.status = "blocked"
+                    sub.error = ev.detail
+                    self.goal.status = "waiting_user"
+                    self.goal.current_phase = f"Bloqué : {sub.title[:50]}"
+                    self.goal.pause_reason = f"Sous-tâche '{sub.title}' bloquée après {sub.attempt}/{sub.max_attempts} tentatives : {ev.detail}"
+                    self._record_event(
+                        "pause",
+                        self.goal.pause_reason,
+                        subtask_id=sub.id,
+                        run_id=ev.run_id,
+                        metadata={"reason": ev.reason, "model": ev.model, "blocked": True},
+                    )
+                else:
+                    sub.status = "failed"
+                    sub.error = ev.detail
+                    self._record_event(
+                        "error",
+                        f"Échec sous-agent '{sub.title}' [{ev.model}] : {ev.detail}",
+                        subtask_id=sub.id,
+                        run_id=ev.run_id,
+                    )
         self.goal.progress_pct = _compute_progress(self.goal.subtasks)
         self._refresh_active_phase()
         self._emit_goal()
@@ -485,6 +559,7 @@ class GoalOrchestrator:
                         title=spec.title,
                         description=spec.description,
                         instructions=spec.instructions,
+                        done_when=spec.done_when,
                         role_profile=worker_profile,
                         assigned_model=resolved_model,
                         depends_on=spec.depends_on,
@@ -580,16 +655,24 @@ class GoalOrchestrator:
                 if self.goal.max_cost_usd > 0
                 else None
             )
-            run = self.supervisor.spawn_subagent(
-                subtask_id=sub.id,
-                title=sub.title,
-                instructions=eff_instructions,
-                role_profile=eff_profile,
-                requested_model=eff_model,
-                max_iterations=max_iterations,
-                max_cost_usd=remaining_budget,
-                stall_timeout_s=stall_timeout_s,
-            )
+            try:
+                run = self.supervisor.spawn_subagent(
+                    subtask_id=sub.id,
+                    title=sub.title,
+                    instructions=eff_instructions,
+                    role_profile=eff_profile,
+                    requested_model=eff_model,
+                    max_iterations=max_iterations,
+                    max_cost_usd=remaining_budget,
+                    stall_timeout_s=stall_timeout_s,
+                    done_when=sub.done_when,
+                    enforce_handoff=self.strict_handoff,
+                )
+            except RuntimeError as exc:
+                sub.status = "blocked"
+                sub.error = str(exc)
+                self._emit_goal()
+                return {"ok": False, "error": str(exc)}
             sub.assigned_model = run.model
             self.goal.status = "running"
             self._refresh_active_phase()
@@ -680,12 +763,34 @@ class GoalOrchestrator:
                 return {"ok": False, "error": f"Sous-tâche '{subtask_id}' introuvable."}
 
             if sub.attempt >= sub.max_attempts:
+                sub.status = "blocked"
+                sub.error = (
+                    sub.error
+                    or f"Plafond de tentatives atteint ({sub.attempt}/{sub.max_attempts})."
+                )
+                sub.updated_at = utc_now_iso()
+                self.goal.status = "waiting_user"
+                self.goal.current_phase = f"Bloqué : {sub.title[:50]}"
+                self.goal.pause_reason = (
+                    f"Sous-tâche '{sub.title}' bloquée après {sub.attempt}/{sub.max_attempts} tentatives. "
+                    "Escalade humaine requise."
+                )
+                self._record_event(
+                    "pause",
+                    self.goal.pause_reason,
+                    subtask_id=sub.id,
+                    metadata={
+                        "blocked": True,
+                        "attempt": sub.attempt,
+                        "max_attempts": sub.max_attempts,
+                    },
+                )
+                self._emit_goal()
                 return {
                     "ok": False,
-                    "error": (
-                        f"Nombre maximal de tentatives atteint ({sub.attempt}/{sub.max_attempts}) pour '{subtask_id}'. "
-                        "Découpe cette sous-tâche avec `split_subtask` ou demande à l'utilisateur via `request_user_input`."
-                    ),
+                    "blocked": True,
+                    "status": "blocked",
+                    "error": self.goal.pause_reason,
                 }
 
             prev_run = self.supervisor.latest_run_for_subtask(subtask_id)
@@ -736,6 +841,8 @@ class GoalOrchestrator:
                 requested_model=chosen_model,
                 max_iterations=None,
                 max_cost_usd=remaining_budget,
+                done_when=sub.done_when,
+                enforce_handoff=self.strict_handoff,
             )
             sub.status = "running"
             self._refresh_active_phase()
@@ -763,6 +870,15 @@ class GoalOrchestrator:
             sub = self._find_subtask(subtask_id)
             if sub is None:
                 return {"ok": False, "error": f"Sous-tâche '{subtask_id}' introuvable."}
+            if sub.status == "blocked":
+                return {
+                    "ok": False,
+                    "blocked": True,
+                    "error": (
+                        f"Sous-tâche '{subtask_id}' déjà bloquée après plafond de tentatives : "
+                        "impossible de contourner via split_subtask, intervention humaine requise."
+                    ),
+                }
             prev_run = self.supervisor.latest_run_for_subtask(subtask_id)
             if prev_run and prev_run.status == "running":
                 await self.supervisor.cancel_subagent(prev_run.id)
@@ -788,6 +904,7 @@ class GoalOrchestrator:
                         title=spec.title,
                         description=spec.description,
                         instructions=spec.instructions,
+                        done_when=spec.done_when or sub.done_when,
                         role_profile=spec.role_profile,
                         assigned_model=resolved_model,
                         depends_on=spec.depends_on,
@@ -817,6 +934,14 @@ class GoalOrchestrator:
             sub = self._find_subtask(subtask_id)
             if sub is None:
                 return {"ok": False, "error": f"Sous-tâche '{subtask_id}' introuvable."}
+            if status == "completed" and sub.status in ("failed", "stalled", "blocked"):
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Impossible de marquer '{subtask_id}' comme completed depuis le statut "
+                        f"'{sub.status}' : relance la tâche ou escalade à l'utilisateur."
+                    ),
+                }
             sub.status = status  # type: ignore[assignment]
             if summary:
                 sub.result = summary
@@ -824,6 +949,136 @@ class GoalOrchestrator:
             self.goal.progress_pct = _compute_progress(self.goal.subtasks)
             self._emit_goal()
             return {"ok": True, "subtask_id": subtask_id, "status": status}
+
+        async def _review_subtask_deliverable(subtask_id: str, focus: str = "") -> dict[str, Any]:
+            sub = self._find_subtask(subtask_id)
+            if sub is None:
+                return {"ok": False, "error": f"Sous-tâche '{subtask_id}' introuvable."}
+            if sub.status == "blocked":
+                return {
+                    "ok": False,
+                    "blocked": True,
+                    "error": f"Sous-tâche '{subtask_id}' déjà bloquée.",
+                }
+            if not sub.result.strip():
+                return {
+                    "ok": False,
+                    "error": f"Aucun livrable à évaluer pour '{subtask_id}'.",
+                }
+            review_prompt = (
+                "=== REVUE ISOLÉE DE LIVRABLE (LECTURE SEULE) ===\n"
+                f"Sous-tâche : [{sub.id}] {sub.title} (profil: {sub.role_profile})\n"
+                f"Critère done_when : {sub.done_when or 'non précisé'}\n"
+                f"Focus demandé : {focus or 'qualité générale, exactitude, conformité'}\n\n"
+                f"LIVRABLE À ÉVALUER :\n{sub.result[:4000]}\n"
+                f"{NON_CODE_RUBRIC_PROMPT}"
+            )
+            remaining_budget = (
+                max(0.05, self.goal.max_cost_usd - self.goal.cost_usd)
+                if self.goal.max_cost_usd > 0
+                else None
+            )
+            run = self.supervisor.spawn_subagent(
+                subtask_id="__hocs__",
+                title=f"Revue {sub.id}",
+                instructions=review_prompt,
+                role_profile="hocs",
+                max_iterations=8,
+                max_cost_usd=remaining_budget,
+            )
+            rev_ev: SupervisorEvent | None = None
+            while True:
+                if (
+                    self.cancel_event.is_set()
+                    or self.pause_event.is_set()
+                    or self.tool_registry.autonomy_policy.is_stopped()
+                ):
+                    await self.supervisor.cancel_subagent(run.id)
+                    break
+                try:
+                    ev = await asyncio.wait_for(self.supervisor.events.get(), timeout=1.0)
+                except (TimeoutError, asyncio.TimeoutError):
+                    if not any(r.id == run.id for r in self.supervisor.active_runs()):
+                        break
+                    continue
+                self._format_event(ev)
+                if ev.run_id == run.id:
+                    rev_ev = ev
+                    break
+
+            if rev_ev is None or rev_ev.kind != "completed":
+                return {
+                    "ok": False,
+                    "passed": False,
+                    "error": "Revue isolée interrompue ou indisponible.",
+                }
+            verdict = parse_hocs_verdict(rev_ev.result_summary, fallback_summary="")
+            if verdict.score is not None:
+                self._subtask_review_scores[sub.id] = verdict.score
+            if verdict.passed:
+                self._subtask_review_rejections[sub.id] = 0
+                self._record_event(
+                    "verify",
+                    f"Revue livrable '{sub.title}' validée ({verdict.score or RUBRIC_PASS_THRESHOLD}/100).",
+                    subtask_id=sub.id,
+                    run_id=run.id,
+                    metadata={"verdict": "PASS", "score": verdict.score},
+                )
+                self._emit_goal()
+                return {
+                    "ok": True,
+                    "passed": True,
+                    "score": verdict.score,
+                    "threshold": verdict.threshold,
+                    "citations": verdict.citations,
+                }
+            count = self._subtask_review_rejections.get(sub.id, 0) + 1
+            self._subtask_review_rejections[sub.id] = count
+            reasons = "; ".join(verdict.missing_or_broken) or "Revue en échec."
+            self._record_event(
+                "verify",
+                f"Rejet revue '{sub.title}' ({count}/{RUBRIC_REVIEW_MAX_RETRIES}) : {reasons[:220]}",
+                subtask_id=sub.id,
+                run_id=run.id,
+                metadata={
+                    "verdict": "FAIL",
+                    "score": verdict.score,
+                    "hard_fail_reasons": verdict.hard_fail_reasons,
+                    "citations": verdict.citations,
+                    "rejection": count,
+                },
+            )
+            if count >= RUBRIC_REVIEW_MAX_RETRIES:
+                sub.status = "blocked"
+                sub.error = reasons
+                self.goal.status = "waiting_user"
+                self.goal.current_phase = f"Bloqué (revue) : {sub.title[:40]}"
+                self.goal.pause_reason = f"Livrable '{sub.title}' bloqué après {count}/{RUBRIC_REVIEW_MAX_RETRIES} rejets de revue : {reasons}"
+                self._record_event(
+                    "pause", self.goal.pause_reason, subtask_id=sub.id, run_id=run.id
+                )
+                self._emit_goal()
+                return {
+                    "ok": False,
+                    "passed": False,
+                    "blocked": True,
+                    "score": verdict.score,
+                    "hard_fail_reasons": verdict.hard_fail_reasons,
+                    "citations": verdict.citations,
+                    "missing_or_broken": verdict.missing_or_broken,
+                    "error": self.goal.pause_reason,
+                }
+            self._emit_goal()
+            return {
+                "ok": False,
+                "passed": False,
+                "blocked": False,
+                "score": verdict.score,
+                "hard_fail_reasons": verdict.hard_fail_reasons,
+                "citations": verdict.citations,
+                "missing_or_broken": verdict.missing_or_broken,
+                "error": f"Revue refusée ({count}/{RUBRIC_REVIEW_MAX_RETRIES}) : {reasons}",
+            }
 
         async def _complete_goal(
             final_summary: str,
@@ -914,7 +1169,7 @@ class GoalOrchestrator:
                 if (
                     self.cancel_event.is_set()
                     or self.pause_event.is_set()
-                    or self.tool_registry.autonomy_policy.emergency_stop
+                    or self.tool_registry.autonomy_policy.is_stopped()
                 ):
                     await self.supervisor.cancel_subagent(run.id)
                     break
@@ -941,7 +1196,7 @@ class GoalOrchestrator:
             if (
                 self.cancel_event.is_set()
                 or self.pause_event.is_set()
-                or self.tool_registry.autonomy_policy.emergency_stop
+                or self.tool_registry.autonomy_policy.is_stopped()
             ):
                 return {
                     "ok": False,
@@ -1248,6 +1503,12 @@ class GoalOrchestrator:
                 _mark_subtask,
             ),
             (
+                "review_subtask_deliverable",
+                "Soumet le livrable d'une sous-tache a un reviewer HOCS isole avec grille ponderee (/100), hard-fails et citations exactes.",
+                ReviewSubtaskArgs,
+                _review_subtask_deliverable,
+            ),
+            (
                 "complete_goal",
                 "Soumet l'objectif terminé au contrôle indépendant HOCS (Head of Common Sense) puis clôture s'il est validé.",
                 CompleteGoalArgs,
@@ -1383,7 +1644,7 @@ class GoalOrchestrator:
                 ):
                     if (
                         self.cancel_event.is_set()
-                        or self.tool_registry.autonomy_policy.emergency_stop
+                        or self.tool_registry.autonomy_policy.is_stopped()
                     ):
                         await self.supervisor.stop_all()
                         self.goal.status = "cancelled"
@@ -1493,7 +1754,7 @@ class GoalOrchestrator:
                                 if (
                                     self.cancel_event.is_set()
                                     or self.pause_event.is_set()
-                                    or self.tool_registry.autonomy_policy.emergency_stop
+                                    or self.tool_registry.autonomy_policy.is_stopped()
                                     or not self.guidance_queue.empty()
                                 ):
                                     break
@@ -1520,7 +1781,7 @@ class GoalOrchestrator:
                             if got_event or (
                                 self.cancel_event.is_set()
                                 or self.pause_event.is_set()
-                                or self.tool_registry.autonomy_policy.emergency_stop
+                                or self.tool_registry.autonomy_policy.is_stopped()
                                 or not self.guidance_queue.empty()
                             ):
                                 continue
@@ -1656,6 +1917,7 @@ class GoalManager:
         on_goal_failure_recovery: Callable[[GoalRecord, str], Awaitable[bool]] | None = None,
         secret_vault: Any = None,
         revenue_oracle: Any = None,
+        strict_handoff: bool = False,
     ) -> None:
         self.router = router
         self.tool_registry = tool_registry
@@ -1675,6 +1937,7 @@ class GoalManager:
         self.on_goal_persisted: Callable[[GoalRecord, str | None, float], Any] | None = None
         self.secret_vault = secret_vault
         self.revenue_oracle = revenue_oracle
+        self.strict_handoff = bool(strict_handoff)
         self._wakeup_task: asyncio.Task[Any] | None = None
 
         self._goals: dict[str, GoalRecord] = {}
@@ -1850,7 +2113,7 @@ class GoalManager:
         revenue_oracle: RevenueOracleConfig | None = None,
         mission_config: MissionConfig | None = None,
     ) -> GoalRecord:
-        if self.policy is not None and self.policy.emergency_stop:
+        if self.policy is not None and self.policy.is_stopped():
             raise RuntimeError(
                 "Arrêt d'urgence actif : désactivez emergency_stop avant de lancer un objectif."
             )
@@ -1915,6 +2178,7 @@ class GoalManager:
             default_step_timeout_s=self.default_step_timeout_s,
             secret_vault=self.secret_vault,
             revenue_oracle=self.revenue_oracle,
+            strict_handoff=self.strict_handoff,
         )
         self._orchestrators[record.id] = orch
 
@@ -1961,7 +2225,7 @@ class GoalManager:
                     and not oracle_done
                     and final_goal.status in ("paused_budget", "paused")
                 ):
-                    if self.policy.emergency_stop:
+                    if self.policy.is_stopped():
                         await self._notify_goal_status(final_goal)
                         return
 
@@ -2018,7 +2282,7 @@ class GoalManager:
                     )
                     return
 
-                if final_goal.status == "failed" and not self.policy.emergency_stop:
+                if final_goal.status == "failed" and not self.policy.is_stopped():
                     err_msg = final_goal.pause_reason or "Erreur inconnue de l'orchestrateur."
                     if auto_restart_attempt < self.max_auto_restarts:
                         next_attempt = auto_restart_attempt + 1
@@ -2037,7 +2301,7 @@ class GoalManager:
                         self._persist_goal(final_goal)
                         if self.auto_restart_delay_s > 0:
                             await asyncio.sleep(self.auto_restart_delay_s)
-                        if not self.policy.emergency_stop:
+                        if not self.policy.is_stopped():
                             self._launch_orchestrator(
                                 final_goal,
                                 catalog=cat,

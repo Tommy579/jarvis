@@ -812,6 +812,12 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
           created_at: new Date().toISOString(),
           expires_at: p.expires_at,
           status: "pending",
+          task_id: null,
+          target: "",
+          artifact_ref: "",
+          review_score: null,
+          reversible: true,
+          decided_at: null,
         };
         set((prev) => ({
           approvals: [item, ...prev.approvals.filter((a) => a.id !== p.id)],

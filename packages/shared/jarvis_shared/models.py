@@ -223,3 +223,9 @@ class ApprovalRequest(BaseModel):
     created_at: str = Field(default_factory=utc_now_iso)
     expires_at: str
     status: Literal["pending", "approved", "denied", "expired"] = "pending"
+    task_id: str | None = None
+    target: str = ""
+    artifact_ref: str = ""
+    review_score: int | None = None
+    reversible: bool = True
+    decided_at: str | None = None
