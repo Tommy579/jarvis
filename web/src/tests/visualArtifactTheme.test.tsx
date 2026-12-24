@@ -20,6 +20,7 @@ const SAMPLE_ARTIFACT: VisualArtifactPayload = {
     {
       id: "rpi",
       kind: "board",
+      model: null,
       label: "Raspberry Pi",
       sublabel: "40 pins",
       color: "#22c55e",
@@ -37,6 +38,7 @@ const SAMPLE_ARTIFACT: VisualArtifactPayload = {
     {
       id: "ctrl",
       kind: "node",
+      model: null,
       label: "Module PWM",
       sublabel: "3.3V",
       color: "#38bdf8",
@@ -54,6 +56,7 @@ const SAMPLE_ARTIFACT: VisualArtifactPayload = {
     {
       id: "r1",
       kind: "resistor",
+      model: null,
       label: "Résistance",
       sublabel: "330 Ω",
       color: "#f59e0b",
@@ -71,6 +74,7 @@ const SAMPLE_ARTIFACT: VisualArtifactPayload = {
     {
       id: "led1",
       kind: "led",
+      model: null,
       label: "LED",
       sublabel: "Rouge",
       color: "#ef4444",
@@ -88,6 +92,7 @@ const SAMPLE_ARTIFACT: VisualArtifactPayload = {
     {
       id: "w1",
       kind: "wire",
+      model: null,
       label: "Signal",
       sublabel: null,
       color: "#38bdf8",

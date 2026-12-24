@@ -4,12 +4,9 @@ import {
   type ReactNode,
   useEffect,
   useMemo,
-  useRef,
   useState,
 } from "react";
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { AnimatePresence, motion } from "motion/react";
-import * as THREE from "three";
 import { apiClient } from "../api/client";
 import {
   type ResolvedScheme,
@@ -23,6 +20,14 @@ import type {
   VisualElementPayload,
   VisualStepPayload,
 } from "../types/generated";
+import {
+  connectionText,
+  isWirelessLink,
+  knownModel,
+  layoutElements,
+  modelThumbUrl,
+} from "../visual/componentModels";
+import { VisualScene3D } from "../visual/VisualScene3D";
 import { Icon } from "./Icon";
 
 interface VisualArtifactWindowProps {
@@ -282,8 +287,39 @@ function Scene2DMotion({
 
   const W = 1000;
   const H = 620;
+  // Avec de vrais composants, meme disposition sans chevauchement que la vue 3D, cadree
+  // entre l'en-tete et le bandeau d'etape. Un schema abstrait garde les positions recues.
+  const frames = useMemo(() => {
+    const map = new Map<string, { cx: number; cy: number; w: number; h: number }>();
+    if (!artifact.elements.some((el) => knownModel(el))) return map;
+    const placed = [...layoutElements(artifact.elements).values()].map((p) => ({
+      id: p.el.id,
+      x: p.x,
+      z: p.z,
+      side: p.model ? Math.max(p.w, p.d, p.h) : Math.max(p.w, 1),
+      model: p.model,
+    }));
+    const minX = Math.min(...placed.map((p) => p.x - p.side / 2));
+    const maxX = Math.max(...placed.map((p) => p.x + p.side / 2));
+    const minZ = Math.min(...placed.map((p) => p.z - p.side / 2));
+    const maxZ = Math.max(...placed.map((p) => p.z + p.side / 2 + 0.5));
+    const k = Math.min(120, 920 / (maxX - minX), 400 / (maxZ - minZ));
+    for (const p of placed) {
+      map.set(p.id, {
+        cx: 500 + (p.x - (minX + maxX) / 2) * k,
+        cy: 280 + (p.z - (minZ + maxZ) / 2) * k,
+        w: p.side * k,
+        h: p.model ? p.side * k : p.side * k * 0.6,
+      });
+    }
+    return map;
+  }, [artifact.elements]);
   const px = (x: number) => (safeFinite(x, 50) / 100) * W;
   const py = (y: number) => (safeFinite(y, 50) / 100) * H;
+  const center = (id: string | null | undefined, x: number, y: number) => {
+    const f = id ? frames.get(id) : undefined;
+    return f ? { x: f.cx, y: f.cy } : { x: px(x), y: py(y) };
+  };
 
   return (
     <div className="artifact-canvas artifact-canvas--2d" data-testid="artifact-2d-view">
@@ -328,10 +364,8 @@ function Scene2DMotion({
           {connections.map((conn) => {
             const p1 = resolveAnchor(conn, byId, conn.x - 10, conn.y, true);
             const p2 = resolveAnchor(conn, byId, conn.x + 10, conn.y, false);
-            const x1 = px(p1.x);
-            const y1 = py(p1.y);
-            const x2 = px(p2.x);
-            const y2 = py(p2.y);
+            const { x: x1, y: y1 } = center(conn.from_id, p1.x, p1.y);
+            const { x: x2, y: y2 } = center(conn.to_id, p2.x, p2.y);
             const dx = (x2 - x1) * 0.45;
             const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
             const isHighlighted = highlightedIds.has(conn.id);
@@ -345,11 +379,12 @@ function Scene2DMotion({
                   fill="none"
                   stroke={strokeColor}
                   strokeWidth={isHighlighted || isActive ? 4 : 2.6}
+                  strokeDasharray={isWirelessLink(conn) ? "2 9" : undefined}
                   strokeLinecap="round"
                   markerEnd={conn.kind === "arrow" ? "url(#jarvis-arrowhead)" : undefined}
                   filter={isHighlighted || isActive ? "url(#jarvis-glow)" : undefined}
-                  initial={{ pathLength: 0, opacity: 0.2 }}
-                  animate={{ pathLength: 1, opacity: 1 }}
+                  initial={isWirelessLink(conn) ? { opacity: 0 } : { pathLength: 0, opacity: 0.2 }}
+                  animate={isWirelessLink(conn) ? { opacity: 1 } : { pathLength: 1, opacity: 1 }}
                   transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
                 />
                 {isActive && (
@@ -366,12 +401,10 @@ function Scene2DMotion({
                   />
                 )}
                 {(conn.label || conn.from_pin || conn.to_pin) &&
+                  (frames.size === 0 || isHighlighted || isActive) &&
                   (() => {
-                    const labelText =
-                      conn.from_pin && conn.to_pin
-                        ? `${conn.from_pin} → ${conn.to_pin}`
-                        : (conn.label ?? "");
-                    const labelW = Math.max(58, Math.min(168, labelText.length * 7 + 18));
+                    const labelText = connectionText(conn);
+                    const labelW = Math.max(58, labelText.length * 6.8 + 18);
                     return (
                       <g transform={`translate(${(x1 + x2) / 2}, ${(y1 + y2) / 2 - 12})`}>
                         <rect
@@ -404,10 +437,12 @@ function Scene2DMotion({
         {/* Composants & Nœuds */}
         <AnimatePresence>
           {components.map((el) => {
-            const cx = px(el.x);
-            const cy = py(el.y);
-            const w = Math.max(48, (safeFinite(el.width, 14) / 100) * W);
-            const h = Math.max(36, (safeFinite(el.height, 10) / 100) * H);
+            const frame = frames.get(el.id);
+            const cx = frame?.cx ?? px(el.x);
+            const cy = frame?.cy ?? py(el.y);
+            const w = frame?.w ?? Math.max(48, (safeFinite(el.width, 14) / 100) * W);
+            const h = frame?.h ?? Math.max(36, (safeFinite(el.height, 10) / 100) * H);
+            const model = knownModel(el);
             const isHighlighted = highlightedIds.has(el.id);
             const isPowered =
               el.kind === "led" &&
@@ -447,7 +482,7 @@ function Scene2DMotion({
                   />
                 )}
 
-                {el.kind === "board" && (
+                {!model && el.kind === "board" && (
                   <g>
                     <rect
                       x={cx - w / 2}
@@ -492,7 +527,7 @@ function Scene2DMotion({
                   </g>
                 )}
 
-                {el.kind === "led" && (
+                {!model && el.kind === "led" && (
                   <g filter={isPowered ? "url(#jarvis-glow)" : undefined}>
                     {isPowered && (
                       <circle cx={cx} cy={cy} r={34} fill={color} fillOpacity={0.28} />
@@ -509,7 +544,7 @@ function Scene2DMotion({
                   </g>
                 )}
 
-                {el.kind === "resistor" && (
+                {!model && el.kind === "resistor" && (
                   <g>
                     <line x1={cx - 44} y1={cy} x2={cx + 44} y2={cy} stroke={palette.resistorLeadStroke} strokeWidth={3} />
                     <rect
@@ -535,7 +570,18 @@ function Scene2DMotion({
                   </g>
                 )}
 
-                {el.kind !== "board" &&
+                {model && (
+                  <image
+                    href={modelThumbUrl(model)}
+                    x={cx - w / 2}
+                    y={cy - h / 2}
+                    width={w}
+                    height={h}
+                  />
+                )}
+
+                {!model &&
+                  el.kind !== "board" &&
                   el.kind !== "led" &&
                   el.kind !== "resistor" &&
                   el.kind !== "svg_path" && (
@@ -593,391 +639,6 @@ function Scene2DMotion({
           })}
         </AnimatePresence>
       </svg>
-    </div>
-  );
-}
-
-/* ============================================================================
- *  Rendu 3D Interactif (@react-three/fiber + Three.js)
- * ========================================================================== */
-
-function toWorldPos(el: VisualElementPayload): THREE.Vector3 {
-  return new THREE.Vector3((el.x - 50) * 0.14, (el.z || 0) * 0.08, (el.y - 50) * 0.09);
-}
-
-function CameraRig({
-  focusTarget,
-  orbit,
-}: {
-  focusTarget: THREE.Vector3;
-  orbit: { theta: number; phi: number; distance: number };
-}) {
-  const { camera } = useThree();
-  const currentLook = useRef(new THREE.Vector3(0, 0, 0));
-
-  useFrame((_, delta) => {
-    const alpha = Math.min(1, delta * 4.5);
-    currentLook.current.lerp(focusTarget, alpha);
-    const sinPhi = Math.sin(orbit.phi);
-    const desiredPos = new THREE.Vector3(
-      currentLook.current.x + orbit.distance * sinPhi * Math.sin(orbit.theta),
-      currentLook.current.y + orbit.distance * Math.cos(orbit.phi),
-      currentLook.current.z + orbit.distance * sinPhi * Math.cos(orbit.theta)
-    );
-    camera.position.lerp(desiredPos, alpha);
-    camera.lookAt(currentLook.current);
-  });
-
-  return null;
-}
-
-function WireMesh3D({
-  from,
-  to,
-  color,
-  isActive,
-  palette,
-}: {
-  from: THREE.Vector3;
-  to: THREE.Vector3;
-  color: string;
-  isActive: boolean;
-  palette: ArtifactPalette;
-}) {
-  const pulseRef = useRef<THREE.Mesh | null>(null);
-  const { curve, geometry } = useMemo(() => {
-    const mid = from.clone().add(to).multiplyScalar(0.5);
-    mid.y += Math.max(0.7, from.distanceTo(to) * 0.28);
-    const c = new THREE.QuadraticBezierCurve3(from, mid, to);
-    const geom = new THREE.TubeGeometry(c, 28, isActive ? 0.065 : 0.045, 8, false);
-    return { curve: c, geometry: geom };
-  }, [from, to, isActive]);
-
-  useEffect(() => {
-    return () => geometry.dispose();
-  }, [geometry]);
-
-  useFrame(({ clock }) => {
-    if (!isActive || !pulseRef.current) return;
-    const t = (clock.getElapsedTime() * 0.65) % 1;
-    const pt = curve.getPoint(t);
-    pulseRef.current.position.copy(pt);
-  });
-
-  return (
-    <group>
-      <mesh geometry={geometry}>
-        <meshStandardMaterial
-          color={color}
-          emissive={isActive ? color : "#000000"}
-          emissiveIntensity={isActive ? 0.75 : 0}
-          roughness={0.35}
-        />
-      </mesh>
-      {isActive && (
-        <mesh ref={pulseRef}>
-          <sphereGeometry args={[0.13, 12, 12]} />
-          <meshBasicMaterial color={palette.wirePulse3d} />
-        </mesh>
-      )}
-    </group>
-  );
-}
-
-function ComponentMesh3D({
-  el,
-  isHighlighted,
-  isPowered,
-  palette,
-}: {
-  el: VisualElementPayload;
-  isHighlighted: boolean;
-  isPowered: boolean;
-  palette: ArtifactPalette;
-}) {
-  const pos = toWorldPos(el);
-  const w = Math.max(0.7, el.width * 0.12);
-  const d = Math.max(0.5, el.height * 0.08);
-  const color = sanitizeHexColor(el.color);
-  const ringRef = useRef<THREE.Mesh | null>(null);
-
-  useFrame(({ clock }) => {
-    if (ringRef.current && isHighlighted) {
-      const s = 1 + Math.sin(clock.getElapsedTime() * 4) * 0.08;
-      ringRef.current.scale.set(s, s, 1);
-    }
-  });
-
-  return (
-    <group position={[pos.x, pos.y, pos.z]}>
-      {isHighlighted && (
-        <mesh ref={ringRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
-          <ringGeometry args={[Math.max(w, d) * 0.62, Math.max(w, d) * 0.72, 32]} />
-          <meshBasicMaterial color={palette.highlightRing} transparent opacity={0.85} side={THREE.DoubleSide} />
-        </mesh>
-      )}
-
-      {el.kind === "board" && (
-        <group>
-          <mesh position={[0, 0.12, 0]}>
-            <boxGeometry args={[w, 0.16, d]} />
-            <meshStandardMaterial color={palette.board3dColor} roughness={0.4} metalness={0.2} />
-          </mesh>
-          {/* SoC */}
-          <mesh position={[0, 0.24, 0.1]}>
-            <boxGeometry args={[w * 0.25, 0.1, d * 0.28]} />
-            <meshStandardMaterial color="#1e293b" roughness={0.3} metalness={0.6} />
-          </mesh>
-          {/* Header GPIO */}
-          <mesh position={[0, 0.26, -d * 0.34]}>
-            <boxGeometry args={[w * 0.78, 0.14, 0.22]} />
-            <meshStandardMaterial color="#111827" />
-          </mesh>
-          {Array.from({ length: 10 }).map((_, idx) => (
-            <mesh
-              key={idx}
-              position={[-w * 0.34 + idx * ((w * 0.68) / 9), 0.38, -d * 0.34]}
-            >
-              <cylinderGeometry args={[0.025, 0.025, 0.18, 8]} />
-              <meshStandardMaterial color="#facc15" metalness={0.85} roughness={0.2} />
-            </mesh>
-          ))}
-        </group>
-      )}
-
-      {el.kind === "led" && (
-        <group>
-          <mesh position={[-0.12, 0.22, 0]}>
-            <cylinderGeometry args={[0.025, 0.025, 0.45, 8]} />
-            <meshStandardMaterial color={palette.metalLeadColor} metalness={0.9} roughness={0.2} />
-          </mesh>
-          <mesh position={[0.12, 0.22, 0]}>
-            <cylinderGeometry args={[0.025, 0.025, 0.45, 8]} />
-            <meshStandardMaterial color={palette.metalLeadColor} metalness={0.9} roughness={0.2} />
-          </mesh>
-          <mesh position={[0, 0.52, 0]}>
-            <cylinderGeometry args={[0.26, 0.28, 0.3, 18]} />
-            <meshStandardMaterial
-              color={color}
-              emissive={color}
-              emissiveIntensity={isPowered ? 1.6 : 0.25}
-              transparent
-              opacity={0.88}
-            />
-          </mesh>
-          <mesh position={[0, 0.67, 0]}>
-            <sphereGeometry args={[0.26, 18, 18]} />
-            <meshStandardMaterial
-              color={color}
-              emissive={color}
-              emissiveIntensity={isPowered ? 1.8 : 0.25}
-              transparent
-              opacity={0.88}
-            />
-          </mesh>
-          {isPowered && (
-            <pointLight
-              position={[0, 0.85, 0]}
-              color={color}
-              intensity={palette.isLight ? 1.5 : 2.2}
-              distance={4}
-            />
-          )}
-        </group>
-      )}
-
-      {el.kind === "resistor" && (
-        <group>
-          <mesh rotation={[0, 0, Math.PI / 2]} position={[0, 0.22, 0]}>
-            <cylinderGeometry args={[0.025, 0.025, 1.3, 8]} />
-            <meshStandardMaterial color={palette.metalLeadColor} metalness={0.85} roughness={0.25} />
-          </mesh>
-          <mesh rotation={[0, 0, Math.PI / 2]} position={[0, 0.22, 0]}>
-            <cylinderGeometry args={[0.14, 0.14, 0.65, 14]} />
-            <meshStandardMaterial color="#e7cba9" roughness={0.5} />
-          </mesh>
-          {[-0.18, -0.05, 0.08, 0.2].map((ox, idx) => (
-            <mesh key={idx} rotation={[0, 0, Math.PI / 2]} position={[ox, 0.22, 0]}>
-              <cylinderGeometry args={[0.146, 0.146, 0.06, 14]} />
-              <meshStandardMaterial color={idx === 2 ? "#78350f" : "#ea580c"} />
-            </mesh>
-          ))}
-        </group>
-      )}
-
-      {el.kind !== "board" && el.kind !== "led" && el.kind !== "resistor" && (
-        <mesh position={[0, 0.28, 0]}>
-          {el.kind === "sphere" ? (
-            <sphereGeometry args={[Math.min(w, d) * 0.45, 20, 20]} />
-          ) : el.kind === "cylinder" ? (
-            <cylinderGeometry args={[Math.min(w, d) * 0.4, Math.min(w, d) * 0.4, 0.55, 20]} />
-          ) : (
-            <boxGeometry args={[w * 0.85, 0.42, d * 0.85]} />
-          )}
-          <meshStandardMaterial
-            color={color}
-            emissive={isHighlighted ? color : "#000000"}
-            emissiveIntensity={
-              isHighlighted
-                ? palette.isLight
-                  ? 0.3
-                  : 0.55
-                : palette.isLight
-                  ? 0.04
-                  : 0.12
-            }
-            roughness={0.35}
-            metalness={0.3}
-          />
-        </mesh>
-      )}
-    </group>
-  );
-}
-
-function Scene3DInteractive({
-  artifact,
-  visibleIds,
-  highlightedIds,
-  activeConnIds,
-  palette,
-}: {
-  artifact: VisualArtifactPayload;
-  visibleIds: Set<string>;
-  highlightedIds: Set<string>;
-  activeConnIds: Set<string>;
-  palette: ArtifactPalette;
-}) {
-  const [orbit, setOrbit] = useState({ theta: 0.35, phi: 0.92, distance: 10.5 });
-  const [interacted, setInteracted] = useState(false);
-  const [tabVisible, setTabVisible] = useState(() =>
-    typeof document !== "undefined" ? !document.hidden : true
-  );
-  const dragRef = useRef<{ active: boolean; x: number; y: number }>({
-    active: false,
-    x: 0,
-    y: 0,
-  });
-
-  useEffect(() => {
-    const onVis = () => setTabVisible(!document.hidden);
-    document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
-  }, []);
-
-  const byId = useMemo(
-    () => new Map(artifact.elements.map((el) => [el.id, el])),
-    [artifact.elements]
-  );
-
-  const visibleElements = artifact.elements.filter((el) => visibleIds.has(el.id));
-  const connections = visibleElements.filter(
-    (el) => el.kind === "wire" || el.kind === "arrow"
-  );
-  const components = visibleElements.filter(
-    (el) => el.kind !== "wire" && el.kind !== "arrow"
-  );
-
-  const focusTarget = useMemo(() => {
-    const targets = components.filter((el) => highlightedIds.has(el.id));
-    if (targets.length === 0) return new THREE.Vector3(0, 0.2, 0);
-    const sum = new THREE.Vector3();
-    for (const t of targets) {
-      sum.add(toWorldPos(t));
-    }
-    return sum.divideScalar(targets.length);
-  }, [components, highlightedIds]);
-
-  return (
-    <div
-      className="artifact-canvas artifact-canvas--3d"
-      data-testid="artifact-3d-view"
-      onPointerDown={(e) => {
-        setInteracted(true);
-        dragRef.current = { active: true, x: e.clientX, y: e.clientY };
-      }}
-      onPointerMove={(e) => {
-        if (!dragRef.current.active) return;
-        const dx = e.clientX - dragRef.current.x;
-        const dy = e.clientY - dragRef.current.y;
-        dragRef.current = { active: true, x: e.clientX, y: e.clientY };
-        setOrbit((prev) => ({
-          ...prev,
-          theta: prev.theta - dx * 0.007,
-          phi: Math.max(0.25, Math.min(1.45, prev.phi - dy * 0.006)),
-        }));
-      }}
-      onPointerUp={() => {
-        dragRef.current.active = false;
-      }}
-      onPointerLeave={() => {
-        dragRef.current.active = false;
-      }}
-      onWheel={(e) => {
-        setInteracted(true);
-        setOrbit((prev) => ({
-          ...prev,
-          distance: Math.max(5.5, Math.min(18, prev.distance + e.deltaY * 0.008)),
-        }));
-      }}
-    >
-      <Canvas
-        dpr={[1, 2]}
-        frameloop={tabVisible ? "always" : "never"}
-        camera={{ position: [3, 5.5, 8.5], fov: 42 }}
-      >
-        <color key={palette.sceneBg} attach="background" args={[palette.sceneBg]} />
-        <ambientLight intensity={palette.ambientIntensity} />
-        <directionalLight position={[6, 10, 5]} intensity={palette.keyLightIntensity} color={palette.keyLightColor} />
-        <directionalLight position={[-6, 4, -5]} intensity={palette.fillLightIntensity} color={palette.fillLightColor} />
-        <gridHelper key={palette.scheme} args={[18, 20, palette.gridPrimary, palette.gridSecondary]} />
-
-        <CameraRig focusTarget={focusTarget} orbit={orbit} />
-
-        {components.map((el) => {
-          const isHighlighted = highlightedIds.has(el.id);
-          const isPowered =
-            el.kind === "led" &&
-            (isHighlighted ||
-              connections.some(
-                (c) =>
-                  activeConnIds.has(c.id) && (c.to_id === el.id || c.from_id === el.id)
-              ));
-          return (
-            <ComponentMesh3D
-              key={el.id}
-              el={el}
-              isHighlighted={isHighlighted}
-              isPowered={isPowered}
-              palette={palette}
-            />
-          );
-        })}
-
-        {connections.map((conn) => {
-          const fromEl = conn.from_id ? byId.get(conn.from_id) : undefined;
-          const toEl = conn.to_id ? byId.get(conn.to_id) : undefined;
-          const from = fromEl
-            ? toWorldPos(fromEl).add(new THREE.Vector3(0, 0.3, 0))
-            : toWorldPos({ ...conn, x: conn.x - 8 });
-          const to = toEl
-            ? toWorldPos(toEl).add(new THREE.Vector3(0, 0.3, 0))
-            : toWorldPos({ ...conn, x: conn.x + 8 });
-          return (
-            <WireMesh3D
-              key={conn.id}
-              from={from}
-              to={to}
-              color={sanitizeHexColor(conn.color)}
-              isActive={activeConnIds.has(conn.id)}
-              palette={palette}
-            />
-          );
-        })}
-      </Canvas>
-      {!interacted && (
-        <div className="artifact-3d-hint">Glisser pour pivoter · Molette pour zoomer</div>
-      )}
     </div>
   );
 }
@@ -1117,12 +778,13 @@ export function VisualArtifactWindow({
               />
             }
           >
-            <Scene3DInteractive
+            <VisualScene3D
               artifact={artifact}
               visibleIds={visibleIds}
               highlightedIds={highlightedIds}
               activeConnIds={activeConnIds}
               palette={palette}
+              safeColor={sanitizeHexColor}
             />
           </Scene3DErrorBoundary>
         ) : (

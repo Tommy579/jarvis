@@ -308,6 +308,8 @@ VisualElementKind = Literal[
 class VisualElementPayload(BaseModel):
     id: str
     kind: VisualElementKind = "node"
+    # Modele 3D du catalogue (web/public/models) ; None : forme simple.
+    model: str | None = None
     label: str
     sublabel: str | None = None
     color: str = "#38bdf8"

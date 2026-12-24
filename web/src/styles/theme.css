@@ -4026,6 +4026,48 @@
     height: 100%;
     display: block;
   }
+  .artifact-labels {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .artifact-label {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: grid;
+    justify-items: center;
+    max-width: 180px;
+    font-size: var(--fs-xs);
+    line-height: 1.3;
+    text-align: center;
+    color: light-dark(#334155, #cbd5e1);
+    text-shadow: 0 0 4px light-dark(#f4f6f9, #060a10), 0 0 2px light-dark(#f4f6f9, #060a10);
+    will-change: transform;
+  }
+  .artifact-label strong {
+    font-weight: 500;
+  }
+  .artifact-label span {
+    font-size: 11px;
+    color: light-dark(#475569, #94a3b8);
+  }
+  .artifact-label.is-active strong {
+    font-weight: 600;
+    color: light-dark(#0f172a, #f8fafc);
+  }
+  .artifact-label--link {
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid light-dark(rgba(15, 23, 42, 0.16), rgba(148, 163, 184, 0.28));
+    background: light-dark(rgba(255, 255, 255, 0.94), rgba(6, 10, 16, 0.88));
+    font-family: var(--font-mono);
+    font-size: 11px;
+    max-width: none;
+    white-space: nowrap;
+    text-shadow: none;
+  }
   .artifact-3d-hint {
     position: absolute;
     left: 16px;

@@ -400,6 +400,7 @@ describe("useJarvisStore", () => {
           {
             id: "rpi",
             kind: "board",
+            model: null,
             label: "Raspberry Pi",
             sublabel: null,
             color: "#38bdf8",

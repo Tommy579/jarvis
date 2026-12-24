@@ -261,6 +261,7 @@ export interface SupervisorInterventionEvent {
 export interface VisualElementPayload {
   id: string;
   kind: "board" | "chip" | "led" | "resistor" | "sensor" | "button" | "wire" | "node" | "box" | "cylinder" | "sphere" | "arrow" | "label" | "svg_path";
+  model: string | null;
   label: string;
   sublabel: string | null;
   color: string;

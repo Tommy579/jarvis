@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import html
 import io
 import math
@@ -24,6 +25,8 @@ from jarvis_shared.ws_protocol import (
 )
 from pydantic import BaseModel, Field
 
+from ..resources import resolve_web_dist
+from .component_catalog import COMPONENT_MODELS, infer_model
 from .registry import ToolRegistry, ToolSpec
 
 
@@ -258,6 +261,15 @@ class VisualElementInput(BaseModel):
             "'sensor', 'button', 'wire' (câble), 'node', 'box', 'cylinder', 'sphere', 'arrow', 'label', 'svg_path'."
         ),
     )
+    model: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "Modèle 3D réaliste du composant, à renseigner dès qu'il existe : "
+            + ", ".join(COMPONENT_MODELS)
+            + ". Absent de la liste : laisser vide (forme simple)."
+        ),
+    )
     label: str = Field(
         ..., min_length=1, max_length=120, description="Nom lisible affiché sur le schéma."
     )
@@ -385,10 +397,19 @@ class VisualArtifactToolkit:
 
     async def present_visual_artifact(self, **raw_args: Any) -> dict[str, Any]:
         args = PresentVisualArtifactArgs.model_validate(raw_args)
+        input_ids = {el.id for el in args.elements}
+        kinds: dict[str, VisualElementKind] = {
+            # Le modele oublie souvent `kind="wire"` : deux extremites connues font un cable.
+            el.id: "wire"
+            if el.kind != "arrow" and el.from_id in input_ids and el.to_id in input_ids
+            else el.kind
+            for el in args.elements
+        }
         elements = [
             VisualElementPayload(
                 id=el.id,
-                kind=el.kind,
+                kind=kinds[el.id],
+                model=infer_model(kinds[el.id], el.label, el.sublabel, el.model, args.category),
                 label=el.label,
                 sublabel=el.sublabel,
                 color=_safe_color(el.color),
@@ -529,6 +550,18 @@ def _compute_step_state(
     return visible, highlighted, active_conns, cur, idx
 
 
+def _model_thumbnail_uri(model: Any) -> str | None:
+    """Vignette du composant en data URI, ou None (modele inconnu ou interface non compilee)."""
+    if model not in COMPONENT_MODELS:
+        return None
+    dist = resolve_web_dist()
+    for folder in (dist, dist.parent / "public"):
+        path = folder / "models" / f"{model}.png"
+        if path.is_file():
+            return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+    return None
+
+
 def render_visual_artifact_step_svg(
     artifact: dict[str, Any] | VisualArtifactPayload, step_index: int | None = None
 ) -> str:
@@ -613,7 +646,13 @@ def render_visual_artifact_step_svg(
             parts.append(
                 f'<rect x="{cx - w / 2 - 10:.1f}" y="{cy - h / 2 - 10:.1f}" width="{w + 20:.1f}" height="{h + 20:.1f}" rx="14" fill="none" stroke="{color}" stroke-opacity="0.65" stroke-width="2"/>'
             )
-        if kind == "board":
+        thumbnail = _model_thumbnail_uri(el.get("model"))
+        if thumbnail:
+            parts.append(
+                f'<image href="{thumbnail}" x="{cx - w / 2:.1f}" y="{cy - h / 2:.1f}" '
+                f'width="{w:.1f}" height="{h:.1f}" preserveAspectRatio="xMidYMid meet"/>'
+            )
+        elif kind == "board":
             parts.append(
                 f'<rect x="{cx - w / 2:.1f}" y="{cy - h / 2:.1f}" width="{w:.1f}" height="{h:.1f}" rx="12" fill="#0f3d2e" stroke="{color}" stroke-width="2"/>'
                 f'<rect x="{cx - 18:.1f}" y="{cy - 4:.1f}" width="36" height="28" rx="4" fill="#1e293b" stroke="#64748b"/>'

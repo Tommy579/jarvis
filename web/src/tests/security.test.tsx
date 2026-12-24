@@ -58,6 +58,7 @@ describe("securite du rendu Markdown et des artefacts SVG", () => {
           {
             id: "node1",
             kind: "svg_path",
+            model: null,
             label: "<script>alert(1)</script>",
             sublabel: null,
             color: "url(https://attacker.tld/leak.svg#f)",
@@ -75,6 +76,7 @@ describe("securite du rendu Markdown et des artefacts SVG", () => {
           {
             id: "w1",
             kind: "wire",
+            model: null,
             label: "Lien",
             sublabel: null,
             color: "url(https://attacker.tld/wire.svg#w)",
