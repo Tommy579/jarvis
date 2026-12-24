@@ -3,7 +3,7 @@ import {Document,NodeIO} from '@gltf-transform/core'; import {KHRMeshQuantizatio
 import {weld,simplify,quantize,dedup,prune,flatten,join} from '@gltf-transform/functions'; import {MeshoptSimplifier} from 'meshoptimizer';
 const [,,name,maxTris='14000']=process.argv; const MAX=+maxTris;
 const occt=await occtInit();
-const r=occt.ReadStepFile(new Uint8Array(fs.readFileSync(`../step/${name}.step`)),{linearUnit:'millimeter',linearDeflectionType:'bounding_box_ratio',linearDeflection:0.0012,angularDeflection:0.45});
+const r=occt.ReadStepFile(new Uint8Array(fs.readFileSync(`work/step/${name}.step`)),{linearUnit:'millimeter',linearDeflectionType:'bounding_box_ratio',linearDeflection:0.0012,angularDeflection:0.45});
 if(!r.success){console.log('FAIL',name);process.exit(1)}
 const groups=new Map(); let lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9],tris=0;
 for(const m of r.meshes){const P=m.attributes.position.array,N=m.attributes.normal?.array,I=m.index.array;
@@ -21,6 +21,6 @@ for(const g of groups.values()){for(let i=0;i<g.p.length;i++)g.p[i]-=c[i%3];
 d.createScene().addChild(d.createNode(name).setMesh(mesh));
 await MeshoptSimplifier.ready; const tr=[weld()]; if(tris>MAX) tr.push(simplify({simplifier:MeshoptSimplifier,ratio:MAX/tris,error:.004}));
 await d.transform(...tr,prune(),dedup(),quantize({quantizePosition:14,quantizeNormal:8}));
-const out=await new NodeIO().registerExtensions([KHRMeshQuantization]).writeBinary(d); fs.writeFileSync(`../glb/${name}.glb`,out);
+const out=await new NodeIO().registerExtensions([KHRMeshQuantization]).writeBinary(d); fs.writeFileSync(`work/glb/${name}.glb`,out);
 let ft=0; for(const p of mesh.listPrimitives()) ft+=(p.getIndices()?.getCount()??0)/3;
 console.log(name.padEnd(16),hi.map((h,a)=>(h-lo[a]).toFixed(1)).join('x').padEnd(20),'tris',tris,'->',ft,'mats',groups.size,(out.length/1024|0)+'K');

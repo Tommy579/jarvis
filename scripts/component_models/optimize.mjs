@@ -10,5 +10,3 @@ for(const n of names){const d=await io.read(`${src}/${n}.glb`); d.setLogger(new 
  await d.transform(weld(),prune(),dedup(),quantize({quantizePosition:14,quantizeNormal:8})); fs.writeFileSync(`${out}/${n}.glb`,await io.writeBinary(d));
  await sharp(`${src}/${n}.png`).png({palette:true,colours:128,effort:9}).toFile(`${out}/${n}.png`); cat[n]=JSON.parse(fs.readFileSync(`${src}/${n}.json`))}
 fs.writeFileSync(json,'{\n'+names.map(n=>` ${JSON.stringify(n)}: ${JSON.stringify(cat[n])}`).join(',\n')+'\n}\n');
-const S=180,C=10; const cells=await Promise.all(names.map(async(n,i)=>({input:await sharp(`${out}/${n}.png`).resize(S-14,S-14).extend({top:7,bottom:7,left:7,right:7,background:{r:0,g:0,b:0,alpha:0}}).toBuffer(),left:(i%C)*S,top:Math.floor(i/C)*S})));
-await sharp({create:{width:C*S,height:Math.ceil(names.length/C)*S,channels:3,background:'#1b1d20'}}).composite(cells).png().toFile('../thumbs.png'); console.log(names.join(' '));

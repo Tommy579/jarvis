@@ -10,9 +10,15 @@ Format inspire de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
   Google Fonts), page Utilisation en français, sphère plus sobre, emojis décoratifs retirés de
   l'interface et des messages Telegram, accents rétablis dans les messages du service.
 - Environ 2 500 lignes de CSS inutilisées supprimées.
+- **Fenêtre 2D/3D** : 69 vrais modèles de composants (Raspberry Pi, Arduino, ESP32, capteurs,
+  moteurs, réseau…) à la place des blocs de couleur. Les câbles arrivent sur le bon port ou la
+  bonne broche, les liaisons sans fil sont en pointillé, les composants ne se chevauchent plus.
+  Un composant absent du catalogue reste une forme simple. Sources et licences dans
+  `web/public/models/CREDITS.md`.
 
 ### Corrigé
 
+- Les câbles d'un schéma envoyés sans type s'affichaient comme des boîtes.
 - Une approbation, une alerte ou une dépense dont l'enregistrement échoue n'est plus affichée
   comme traitée : l'erreur est signalée et la liste rechargée.
 - Un changement de modèle ou de raisonnement refusé par le service affiche une erreur.

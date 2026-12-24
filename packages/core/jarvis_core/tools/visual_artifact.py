@@ -577,7 +577,8 @@ def render_visual_artifact_step_svg(
         return (_clamp_pct(val, 50.0) / 100.0) * W
 
     def py(val: Any) -> float:
-        return (_clamp_pct(val, 50.0) / 100.0) * H
+        # Zone libre entre la barre de titre et le bandeau d'etape.
+        return 95.0 + (_clamp_pct(val, 50.0) / 100.0) * 360.0
 
     vis_elements = [e for e in elements if str(e.get("id")) in visible]
     connections = [e for e in vis_elements if e.get("kind") in ("wire", "arrow")]
@@ -646,18 +647,23 @@ def render_visual_artifact_step_svg(
             parts.append(
                 f'<rect x="{cx - w / 2 - 10:.1f}" y="{cy - h / 2 - 10:.1f}" width="{w + 20:.1f}" height="{h + 20:.1f}" rx="14" fill="none" stroke="{color}" stroke-opacity="0.65" stroke-width="2"/>'
             )
-        thumbnail = _model_thumbnail_uri(el.get("model"))
+        # La LED reste vectorielle pour garder sa couleur.
+        is_led = kind == "led" or el.get("model") == "led"
+        thumbnail = None if is_led else _model_thumbnail_uri(el.get("model"))
         if thumbnail:
+            # Rangees serrees : la vignette et son nom tiennent dans une hauteur fixe.
+            side = max(56.0, min(72.0, w * 0.5))
+            h = side * 0.7
             parts.append(
-                f'<image href="{thumbnail}" x="{cx - w / 2:.1f}" y="{cy - h / 2:.1f}" '
-                f'width="{w:.1f}" height="{h:.1f}" preserveAspectRatio="xMidYMid meet"/>'
+                f'<image href="{thumbnail}" x="{cx - side / 2:.1f}" y="{cy - side / 2:.1f}" '
+                f'width="{side:.1f}" height="{side:.1f}"/>'
             )
         elif kind == "board":
             parts.append(
                 f'<rect x="{cx - w / 2:.1f}" y="{cy - h / 2:.1f}" width="{w:.1f}" height="{h:.1f}" rx="12" fill="#0f3d2e" stroke="{color}" stroke-width="2"/>'
                 f'<rect x="{cx - 18:.1f}" y="{cy - 4:.1f}" width="36" height="28" rx="4" fill="#1e293b" stroke="#64748b"/>'
             )
-        elif kind == "led":
+        elif is_led:
             parts.append(
                 f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="26" fill="{color}" fill-opacity="0.24"/>'
                 f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="14" fill="{color}" stroke="#ffffff" stroke-width="1.5"/>'

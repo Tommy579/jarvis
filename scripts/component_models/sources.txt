@@ -1,8 +1,5 @@
-pico|K|Module.3dshapes/RaspberryPi_Pico_WH.step
 esp32_module|K|RF_Module.3dshapes/ESP32-WROOM-32E.step
 esp8266|K|RF_Module.3dshapes/WEMOS_D1_mini_light.step
-led|K|LED_THT.3dshapes/LED_D5.0mm.step
-resistor|K|Resistor_THT.3dshapes/R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal.step
 capacitor|K|Capacitor_THT.3dshapes/CP_Radial_D8.0mm_P3.50mm.step
 ceramic_cap|K|Capacitor_THT.3dshapes/C_Disc_D5.0mm_W2.5mm_P5.00mm.step
 diode|K|Diode_THT.3dshapes/D_DO-41_SOD81_P10.16mm_Horizontal.step
@@ -15,33 +12,14 @@ buzzer|K|Buzzer_Beeper.3dshapes/Buzzer_12x9.5RM7.6.step
 dht11|K|Sensor.3dshapes/Aosong_DHT11_5.5x12.0_P2.54mm.step
 lcd1602|K|Display.3dshapes/WC1602A.step
 coin_cell|K|Battery.3dshapes/BatteryHolder_Keystone_103_1x20mm.step
-rj45|K|Connector_RJ.3dshapes/RJ45_Amphenol_RJHSE538X.step
-usb_a|K|Connector_USB.3dshapes/USB_A_Molex_67643_Horizontal.step
 usb_c|K|Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal.step
-header2x20|K|Connector_PinHeader_2.54mm.3dshapes/PinHeader_2x20_P2.54mm_Vertical.step
-header1x15|K|Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x15_P2.54mm_Vertical.step
-header1x04|K|Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x04_P2.54mm_Horizontal.step
-sd_slot|K|Connector_Card.3dshapes/microSD_HC_Hirose_DM3AT-SF-PEJM5.step
 arduino_uno|A|2488 Adafruit Metro 328/2488 Adafruit Metro 328.step
-metro_m4|A|3382 Metro M4/3382 Metro M4.step
-breadboard|A|64 Halfsize Breadboard/64 Halfsize Breadboard.step
-button|A|1119 Tactile Switch 12mm (B3F-40XX)/1119-12mm-TactileSwitch.step
 switch|A|3221 Toggle Switch/3221 Toggle Switch.step
 servo|A|2201 Submicro servo/2201 Submicro Servo SG51R.step
-stepper|A|324 NEMA-17 Stepper Motor/324 NEMA-17 Stepper Motor.step
 dc_motor|A|711 DC Toy Motor/711 DC Toy Motor.step
 gear_motor|A|3777 TT Motor/3777 TT Motor.step
-oled|A|938 Mono 128x64 OLED Stemma/938 Mono 128x64 OLED Stemma.step
 bme280|A|2652 Adafruit BME280/Adafruit BME280.step
 potentiometer|A|562 10K Potentiometer/562 10K Potentiometer.step
 speaker|A|1313 Speaker 3in 8Ohm 1W/1313 Speaker 3in 8Ohm 1W.step
-battery_9v|A|1321 Battery 9V/1321 Battery 9V.step
-battery_aa|A|830 Battery Holder/830 Battery Holder 4xAA.step
-lipo|A|2011 2000mAh Battery/2000mAh Battery.step
 microphone|A|6049 I2S MEMS Microphone/6049 I2S MEMS Microphone.step
-camera|A|3202 Spy Camera/3202 Spy Camera.step
-neopixel_ring|A|1463 16x NeoPixel Ring/1463 16x NeoPixel Ring.step
-neopixel_strip|A|1376 NeoPixel Strip/1376 NeoPixel Strip.step
 servo_driver|A|815 Servo Driver 16 Channel/815 Servo Driver 16 Channel.step
-led_matrix|A|870 Mini 8x8 LED Matrix Backpack/870 Mini 8x8 LED Matrix Backpack.step
-esp32_feather|A|3405 ESP32 Feather HUZZAH/3405 Adafruit HUZZAH32 ESP32 Feather.step

@@ -1,7 +1,9 @@
+# ruff: noqa
+# fmt: off
 """Modeles assembles a l'echelle (mm). Reperes Blender : X droite, Y fond, Z haut."""
 import bpy, math, sys, os
 from mathutils import Matrix, Vector
-HERE=os.path.dirname(os.path.abspath(__file__)); GLB=os.environ.get('KICAD_GLB',HERE+'/glb'); OUT=os.environ.get('OUT',HERE+'/raw')
+HERE=os.path.dirname(os.path.abspath(__file__)); GLB=os.environ.get('KICAD_GLB',HERE+'/work/glb'); OUT=os.environ.get('OUT',HERE+'/work/raw')
 PAL={ # nom: (hex, metal, rugosite)
  'pcb':('#0b6b3a',.0,.5),'pcbblue':('#0d4f8b',0,.5),'pcbblack':('#17191c',0,.5),'pcbpurple':('#4a2a6a',0,.5),
  'chip':('#16181b',0,.45),'steel':('#c3c8cd',.85,.3),'dark':('#0a0b0c',0,.7),'gold':('#d9a637',.85,.3),'white':('#eeeeea',0,.5),

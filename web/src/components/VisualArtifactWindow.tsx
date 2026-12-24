@@ -24,8 +24,11 @@ import {
   connectionText,
   isWirelessLink,
   knownModel,
+  labelPosition,
   layoutElements,
   modelThumbUrl,
+  parallelRanks,
+  thumbExtent,
 } from "../visual/componentModels";
 import { VisualScene3D } from "../visual/VisualScene3D";
 import { Icon } from "./Icon";
@@ -292,33 +295,34 @@ function Scene2DMotion({
   const frames = useMemo(() => {
     const map = new Map<string, { cx: number; cy: number; w: number; h: number }>();
     if (!artifact.elements.some((el) => knownModel(el))) return map;
-    const placed = [...layoutElements(artifact.elements).values()].map((p) => ({
-      id: p.el.id,
-      x: p.x,
-      z: p.z,
-      side: p.model ? Math.max(p.w, p.d, p.h) : Math.max(p.w, 1),
-      model: p.model,
+    const placed = [...layoutElements(artifact.elements, true).values()].map((p) => ({
+      p,
+      ...thumbExtent(p),
     }));
-    const minX = Math.min(...placed.map((p) => p.x - p.side / 2));
-    const maxX = Math.max(...placed.map((p) => p.x + p.side / 2));
-    const minZ = Math.min(...placed.map((p) => p.z - p.side / 2));
-    const maxZ = Math.max(...placed.map((p) => p.z + p.side / 2 + 0.5));
-    const k = Math.min(120, 920 / (maxX - minX), 400 / (maxZ - minZ));
-    for (const p of placed) {
-      map.set(p.id, {
+    const minX = Math.min(...placed.map(({ p, w }) => p.x - w / 2));
+    const maxX = Math.max(...placed.map(({ p, w }) => p.x + w / 2));
+    const minZ = Math.min(...placed.map(({ p, h }) => p.z - h / 2));
+    const maxZ = Math.max(...placed.map(({ p, h }) => p.z + h / 2));
+    const k = Math.min(130, 860 / (maxX - minX), 375 / (maxZ - minZ));
+    for (const { p, w, h } of placed) {
+      map.set(p.el.id, {
         cx: 500 + (p.x - (minX + maxX) / 2) * k,
-        cy: 280 + (p.z - (minZ + maxZ) / 2) * k,
-        w: p.side * k,
-        h: p.model ? p.side * k : p.side * k * 0.6,
+        cy: 265 + (p.z - (minZ + maxZ) / 2) * k,
+        w: w * k,
+        h: h * k,
       });
     }
     return map;
   }, [artifact.elements]);
   const px = (x: number) => (safeFinite(x, 50) / 100) * W;
   const py = (y: number) => (safeFinite(y, 50) / 100) * H;
-  const center = (id: string | null | undefined, x: number, y: number) => {
+  const ranks = useMemo(
+    () => parallelRanks(artifact.elements.filter((el) => el.kind === "wire" || el.kind === "arrow")),
+    [artifact.elements]
+  );
+  const center = (id: string | null | undefined, x: number, y: number, rank = 0) => {
     const f = id ? frames.get(id) : undefined;
-    return f ? { x: f.cx, y: f.cy } : { x: px(x), y: py(y) };
+    return f ? { x: f.cx, y: f.cy + f.h * 0.12 + rank * 12 } : { x: px(x), y: py(y) };
   };
 
   return (
@@ -364,8 +368,8 @@ function Scene2DMotion({
           {connections.map((conn) => {
             const p1 = resolveAnchor(conn, byId, conn.x - 10, conn.y, true);
             const p2 = resolveAnchor(conn, byId, conn.x + 10, conn.y, false);
-            const { x: x1, y: y1 } = center(conn.from_id, p1.x, p1.y);
-            const { x: x2, y: y2 } = center(conn.to_id, p2.x, p2.y);
+            const { x: x1, y: y1 } = center(conn.from_id, p1.x, p1.y, ranks.get(conn.id));
+            const { x: x2, y: y2 } = center(conn.to_id, p2.x, p2.y, ranks.get(conn.id));
             const dx = (x2 - x1) * 0.45;
             const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
             const isHighlighted = highlightedIds.has(conn.id);
@@ -400,35 +404,6 @@ function Scene2DMotion({
                     transition={{ duration: 0.9, repeat: Infinity, ease: "linear" }}
                   />
                 )}
-                {(conn.label || conn.from_pin || conn.to_pin) &&
-                  (frames.size === 0 || isHighlighted || isActive) &&
-                  (() => {
-                    const labelText = connectionText(conn);
-                    const labelW = Math.max(58, labelText.length * 6.8 + 18);
-                    return (
-                      <g transform={`translate(${(x1 + x2) / 2}, ${(y1 + y2) / 2 - 12})`}>
-                        <rect
-                          x={-labelW / 2}
-                          y={-11}
-                          width={labelW}
-                          height={22}
-                          rx={6}
-                          fill={palette.connLabelBg}
-                          stroke={palette.connLabelStroke}
-                          strokeWidth={1}
-                        />
-                        <text
-                          textAnchor="middle"
-                          y={3}
-                          fill={palette.connLabelText}
-                          fontSize="11"
-                          fontFamily="var(--font-mono)"
-                        >
-                          {labelText}
-                        </text>
-                      </g>
-                    );
-                  })()}
               </g>
             );
           })}
@@ -442,10 +417,12 @@ function Scene2DMotion({
             const cy = frame?.cy ?? py(el.y);
             const w = frame?.w ?? Math.max(48, (safeFinite(el.width, 14) / 100) * W);
             const h = frame?.h ?? Math.max(36, (safeFinite(el.height, 10) / 100) * H);
-            const model = knownModel(el);
+            // La LED reste vectorielle en 2D : elle doit prendre la couleur demandee.
+            const known = knownModel(el);
+            const model = known === "led" ? null : known;
             const isHighlighted = highlightedIds.has(el.id);
             const isPowered =
-              el.kind === "led" &&
+              (el.kind === "led" || el.model === "led") &&
               (isHighlighted ||
                 connections.some(
                   (c) =>
@@ -460,7 +437,7 @@ function Scene2DMotion({
                 data-element-id={el.id}
                 initial={{ opacity: 0, scale: 0.86 }}
                 animate={{
-                  opacity: highlightedIds.size > 0 && !isHighlighted ? 0.72 : 1,
+                  opacity: highlightedIds.size > 0 && !isHighlighted ? (model ? 0.88 : 0.72) : 1,
                   scale: isHighlighted ? 1.04 : 1,
                 }}
                 exit={{ opacity: 0, scale: 0.88 }}
@@ -527,7 +504,7 @@ function Scene2DMotion({
                   </g>
                 )}
 
-                {!model && el.kind === "led" && (
+                {(el.kind === "led" || known === "led") && (
                   <g filter={isPowered ? "url(#jarvis-glow)" : undefined}>
                     {isPowered && (
                       <circle cx={cx} cy={cy} r={34} fill={color} fillOpacity={0.28} />
@@ -573,14 +550,15 @@ function Scene2DMotion({
                 {model && (
                   <image
                     href={modelThumbUrl(model)}
-                    x={cx - w / 2}
-                    y={cy - h / 2}
-                    width={w}
-                    height={h}
+                    x={cx - Math.max(w, h) / 2}
+                    y={cy - Math.max(w, h) / 2}
+                    width={Math.max(w, h)}
+                    height={Math.max(w, h)}
                   />
                 )}
 
                 {!model &&
+                  known !== "led" &&
                   el.kind !== "board" &&
                   el.kind !== "led" &&
                   el.kind !== "resistor" &&
@@ -638,6 +616,52 @@ function Scene2DMotion({
             );
           })}
         </AnimatePresence>
+
+        {/* Noms de broches, au-dessus des composants */}
+        <g>
+          {connections.map((conn, index) => {
+            const t = frames.size > 0 ? labelPosition(index) : 0.5;
+            const p1 = resolveAnchor(conn, byId, conn.x - 10, conn.y, true);
+            const p2 = resolveAnchor(conn, byId, conn.x + 10, conn.y, false);
+            const { x: x1, y: y1 } = center(conn.from_id, p1.x, p1.y, ranks.get(conn.id));
+            const { x: x2, y: y2 } = center(conn.to_id, p2.x, p2.y, ranks.get(conn.id));
+            const isHighlighted = highlightedIds.has(conn.id);
+            const isActive = activeConnIds.has(conn.id);
+            return (
+              <g key={conn.id} data-element-id={conn.id}>
+                {(conn.label || conn.from_pin || conn.to_pin) &&
+                  (frames.size === 0 || isHighlighted || isActive) &&
+                  (() => {
+                    const labelText = connectionText(conn);
+                    const labelW = Math.max(58, labelText.length * 6.8 + 18);
+                    return (
+                      <g transform={`translate(${x1 + (x2 - x1) * t}, ${y1 + (y2 - y1) * t - 12})`}>
+                        <rect
+                          x={-labelW / 2}
+                          y={-11}
+                          width={labelW}
+                          height={22}
+                          rx={6}
+                          fill={palette.connLabelBg}
+                          stroke={palette.connLabelStroke}
+                          strokeWidth={1}
+                        />
+                        <text
+                          textAnchor="middle"
+                          y={3}
+                          fill={palette.connLabelText}
+                          fontSize="11"
+                          fontFamily="var(--font-mono)"
+                        >
+                          {labelText}
+                        </text>
+                      </g>
+                    );
+                  })()}
+              </g>
+            );
+          })}
+        </g>
       </svg>
     </div>
   );

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 from jarvis_core.runtime import build_runtime
+from jarvis_core.tools.component_catalog import COMPONENT_MODELS, infer_model
 from jarvis_core.tools.visual_artifact import (
     PresentVisualArtifactArgs,
     VisualArtifactToolkit,
@@ -338,3 +340,64 @@ async def test_telegram_visual_artifact_rendering_and_gateway_delivery() -> None
     assert res.media_filename == media_name
     assert res.media_kind == media_kind
     assert "1. Placer la carte" in res.reply_text
+
+
+def test_component_catalog_matches_shipped_models() -> None:
+    root = Path(__file__).resolve().parents[1] / "web"
+    ports = json.loads((root / "src/visual/componentCatalog.json").read_text(encoding="utf-8"))
+    assert set(ports) == set(COMPONENT_MODELS)
+    for model in COMPONENT_MODELS:
+        assert (root / "public/models" / f"{model}.glb").read_bytes()[:4] == b"glTF"
+        assert (root / "public/models" / f"{model}.png").is_file()
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("Raspberry Pi 5", "raspberry_pi_5"),
+        ("Raspberry Pi 4 Model B", "raspberry_pi_4"),
+        ("Raspberry Pi Zero 2 W", "raspberry_pi_zero"),
+        ("Raspberry Pi Pico", "pico"),
+        ("Boîtier + ventilo", "pi_case"),
+        ("Alim USB-C 27 W", "power_adapter"),
+        ("microSD 64 Go", "microsd"),
+        ("SSD NVMe (option)", "ssd_nvme"),
+        ("Dongle USB Wi-Fi", "usb_dongle"),
+        ("Box / routeur", "router"),
+        ("Téléphone / PC / tablette", "devices"),
+        ("Résistance 330 Ω", "resistor"),
+        ("Caméra Pi", "pi_camera"),
+        ("Module inconnu XJ-9", None),
+    ],
+)
+def test_infer_model_from_label(label: str, expected: str | None) -> None:
+    assert infer_model("node", label) == expected
+
+
+def test_infer_model_prefers_valid_request_and_ignores_unknown() -> None:
+    assert infer_model("node", "Carte", requested="arduino_uno") == "arduino_uno"
+    assert infer_model("node", "Carte", requested="../../etc/passwd") is None
+    assert infer_model("wire", "Câble LED", requested="led") is None
+    assert infer_model("node", "Pile d'appels", category="algorithm") is None
+
+
+@pytest.mark.asyncio
+async def test_connections_without_kind_become_wires() -> None:
+    emitted: list[dict[str, Any]] = []
+    toolkit = VisualArtifactToolkit(on_ws_event=lambda _event, payload: emitted.append(payload))
+    await toolkit.present_visual_artifact(
+        title="T",
+        elements=[
+            {"id": "rpi", "label": "Raspberry Pi 5"},
+            {"id": "psu", "label": "Alimentation"},
+            {"id": "w", "label": "USB-C", "from_id": "psu", "to_id": "rpi"},
+            {"id": "orphan", "label": "Module X", "from_id": "psu", "to_id": "absent"},
+        ],
+        steps=[{"title": "E", "spoken_text": "s"}],
+    )
+    elements = {el["id"]: el for el in emitted[0]["elements"]}
+    assert elements["w"]["kind"] == "wire"
+    assert elements["w"]["model"] is None
+    assert elements["orphan"]["kind"] == "node"
+    assert elements["rpi"]["model"] == "raspberry_pi_5"
+    assert "data:image/png;base64," in render_visual_artifact_step_svg(emitted[0])

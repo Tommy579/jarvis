@@ -9,6 +9,7 @@ import {
   connectionText,
   isConnection,
   isWirelessLink,
+  labelPosition,
   layoutElements,
   resolvePort,
   type PlacedElement,
@@ -134,8 +135,8 @@ function CameraRig({
     let { center, dist } = all;
     if (focused.length > 0) {
       const near = fit(focused);
-      center = all.center.clone().lerp(near.center, 0.45);
-      dist = THREE.MathUtils.lerp(all.dist, near.dist, 0.4);
+      center = all.center.clone().lerp(near.center, 0.12);
+      dist = THREE.MathUtils.lerp(all.dist, near.dist, 0.12);
     }
     dist *= orbit.zoom;
     const alpha = look.current ? Math.min(1, delta * 4.5) : 1;
@@ -216,6 +217,21 @@ function Cable({ link, color, isActive }: { link: Link; color: string; isActive:
   );
 }
 
+function roundedRect(w: number, d: number, r: number): THREE.Shape {
+  const x = w / 2;
+  const y = d / 2;
+  return new THREE.Shape()
+    .moveTo(-x + r, -y)
+    .lineTo(x - r, -y)
+    .quadraticCurveTo(x, -y, x, -y + r)
+    .lineTo(x, y - r)
+    .quadraticCurveTo(x, y, x - r, y)
+    .lineTo(-x + r, y)
+    .quadraticCurveTo(-x, y, -x, y - r)
+    .lineTo(-x, -y + r)
+    .quadraticCurveTo(-x, -y, -x + r, -y);
+}
+
 /** Forme simple : composant absent du catalogue. */
 function PlainShape({ item, color }: { item: PlacedElement; color: string }) {
   const { el, w, h, d } = item;
@@ -247,13 +263,17 @@ function Part({
   isPowered: boolean;
   palette: ArtifactPalette;
 }) {
+  const halo = useMemo(
+    () => roundedRect(item.w + 0.44, item.d + 0.44, 0.2),
+    [item.w, item.d]
+  );
   const plain = <PlainShape item={{ ...item, scale: 1 }} color={color} />;
   return (
     <group position={[item.x, item.y, item.z]}>
       {isHighlighted && (
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.006, 0]}>
-          <planeGeometry args={[item.w + 0.4, item.d + 0.4]} />
-          <meshBasicMaterial color={palette.highlightRing} transparent opacity={0.22} />
+          <shapeGeometry args={[halo]} />
+          <meshBasicMaterial color={palette.highlightRing} transparent opacity={0.18} />
         </mesh>
       )}
       {item.model ? (
@@ -319,7 +339,7 @@ export function VisualScene3D({
     for (const [id, p] of layout) {
       map.set(id, new THREE.Vector3(p.x, p.y, p.z + p.d / 2 + 0.12));
     }
-    for (const { conn, curve } of links) map.set(conn.id, curve.getPoint(0.5));
+    links.forEach(({ conn, curve }, i) => map.set(conn.id, curve.getPoint(labelPosition(i))));
     return map;
   }, [layout, links]);
 
@@ -375,10 +395,10 @@ export function VisualScene3D({
         camera={{ position: [3, 8, 10], fov: 34, near: 0.1, far: 200 }}
       >
         <color key={palette.sceneBg} attach="background" args={[palette.sceneBg]} />
-        <StudioEnvironment intensity={palette.isLight ? 0.6 : 0.5} />
+        <StudioEnvironment intensity={palette.isLight ? 0.55 : 0.38} />
         <directionalLight
           position={[-5, 12, 6]}
-          intensity={palette.isLight ? 2 : 1.9}
+          intensity={palette.isLight ? 1.7 : 1.45}
           castShadow
           shadow-mapSize={[2048, 2048]}
           shadow-bias={-0.0004}

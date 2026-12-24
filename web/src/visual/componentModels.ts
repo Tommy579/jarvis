@@ -65,18 +65,37 @@ const GAP_X = 0.75;
 /** Laisse la place de l'etiquette devant l'objet. */
 const GAP_Z = 0.95;
 
-/** Place les composants selon le modele de langage, puis ecarte ceux qui se chevauchent. */
-export function layoutElements(elements: VisualElementPayload[]): Map<string, PlacedElement> {
+/** Angle de prise de vue des vignettes (scripts/component_models/build.py). */
+const THUMB_TILT = (48 * Math.PI) / 180;
+const THUMB_TURN = (14 * Math.PI) / 180;
+
+/** Encombrement a l'ecran d'une vignette 2D, sans les marges transparentes. */
+export function thumbExtent(p: PlacedElement): { w: number; h: number } {
+  if (!p.model) return { w: p.w, h: p.d };
+  const flatW = p.w * Math.cos(THUMB_TURN) + p.d * Math.sin(THUMB_TURN);
+  const flatD = p.d * Math.cos(THUMB_TURN) + p.w * Math.sin(THUMB_TURN);
+  return { w: flatW, h: flatD * Math.cos(THUMB_TILT) + p.h * Math.sin(THUMB_TILT) };
+}
+
+/**
+ * Place les composants selon le modele de langage, puis ecarte ceux qui se chevauchent.
+ * `flat` : vue 2D (vignettes), sinon scene 3D ou un objet haut masque ce qui est derriere lui.
+ */
+export function layoutElements(
+  elements: VisualElementPayload[],
+  flat = false
+): Map<string, PlacedElement> {
   const placed: PlacedElement[] = elements
     .filter((el) => !isConnection(el))
     .map((el) => ({
       el,
       ...sizeOf(el),
-      x: (finite(el.x, 50) - 50) * 0.13,
+      x: (finite(el.x, 50) - 50) * 0.16,
       y: Math.max(0, finite(el.z, 0)) * 0.08,
       z: (finite(el.y, 50) - 50) * 0.095,
     }));
-  for (let pass = 0; pass < 200; pass += 1) {
+  const foot = placed.map((p) => (flat ? thumbExtent(p) : { w: p.w, h: p.d }));
+  for (let pass = 0; pass < 300; pass += 1) {
     let moved = false;
     for (let i = 0; i < placed.length; i += 1) {
       for (let j = i + 1; j < placed.length; j += 1) {
@@ -84,11 +103,12 @@ export function layoutElements(elements: VisualElementPayload[]): Map<string, Pl
         const b = placed[j];
         const dx = b.x - a.x;
         const dz = b.z - a.z;
-        const ox = (a.w + b.w) / 2 + GAP_X - Math.abs(dx);
-        const oz = (a.d + b.d) / 2 + GAP_Z - Math.abs(dz);
+        const ox = (foot[i].w + foot[j].w) / 2 + GAP_X - Math.abs(dx);
+        const oz = (foot[i].h + foot[j].h) / 2 + (flat ? 1.4 : GAP_Z + (dz >= 0 ? b.h : a.h) * 0.8) - Math.abs(dz);
         if (ox <= 0.001 || oz <= 0.001) continue;
         moved = true;
-        if (ox < oz) {
+        // Ecran plus large que haut : a chevauchement comparable, on ecarte en largeur.
+        if (ox * 0.7 < oz) {
           const s = (dx === 0 ? 1 : Math.sign(dx)) * (ox / 2 + 0.002);
           a.x -= s;
           b.x += s;
@@ -178,6 +198,22 @@ export function isWirelessLink(conn: VisualElementPayload): boolean {
   const text = normalize([conn.label, conn.from_pin, conn.to_pin].filter(Boolean).join(" "));
   return WIRELESS.test(text) && !PHYSICAL.test(text);
 }
+
+/** Rang de chaque liaison parmi celles qui joignent les deux memes composants. */
+export function parallelRanks(conns: VisualElementPayload[]): Map<string, number> {
+  const seen = new Map<string, number>();
+  const ranks = new Map<string, number>();
+  for (const conn of conns) {
+    const pair = [conn.from_id ?? "", conn.to_id ?? ""].sort().join("|");
+    const rank = seen.get(pair) ?? 0;
+    seen.set(pair, rank + 1);
+    ranks.set(conn.id, rank);
+  }
+  return ranks;
+}
+
+/** Position de l'etiquette le long du cable, decalee pour que deux voisines se lisent. */
+export const labelPosition = (index: number) => 0.5 + [0, -0.17, 0.17][index % 3];
 
 export function connectionText(conn: VisualElementPayload): string {
   const text =
