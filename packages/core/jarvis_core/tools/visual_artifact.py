@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import html
 import io
+import json
 import math
 import re
 import shutil
@@ -14,7 +15,7 @@ import unicodedata
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from jarvis_shared.models import RiskLevel
 from jarvis_shared.ws_protocol import (
@@ -23,7 +24,7 @@ from jarvis_shared.ws_protocol import (
     VisualElementPayload,
     VisualStepPayload,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ..resources import resolve_web_dist
 from .component_catalog import COMPONENT_MODELS, infer_model
@@ -247,6 +248,39 @@ def _safe_svg_path(value: str | None) -> str | None:
     return candidate if _SVG_PATH_RE.match(candidate) else None
 
 
+_ELEMENT_KINDS = frozenset(get_args(VisualElementKind))
+
+
+def _tolerant(cls: type[BaseModel], data: Any) -> Any:
+    """Accepte les ecarts courants des petits modeles : champ a null, texte trop long.
+
+    Un refus de validation fait disparaitre tout le schema, pour un detail sans importance.
+    """
+    if not isinstance(data, dict):
+        return data
+    clean: dict[str, Any] = {}
+    for key, value in data.items():
+        if value is None:
+            continue
+        field = cls.model_fields.get(key)
+        if isinstance(value, str) and field is not None:
+            limits = [m.max_length for m in field.metadata if hasattr(m, "max_length")]
+            if limits:
+                value = value[: limits[0]]
+        clean[key] = value
+    return clean
+
+
+def _decoded_list(value: Any) -> Any:
+    """Certains modeles envoient une liste sous forme de texte JSON."""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
 class VisualElementInput(BaseModel):
     id: str = Field(
         ...,
@@ -287,7 +321,9 @@ class VisualElementInput(BaseModel):
     width: float = Field(default=14.0, description="Largeur normalisée (4..45).")
     height: float = Field(default=10.0, description="Hauteur normalisée (4..45).")
     from_id: str | None = Field(
-        default=None, max_length=64, description="ID source pour 'wire' ou 'arrow'."
+        default=None,
+        max_length=64,
+        description="ID source d'un câble : chaque câble est un élément à part entière.",
     )
     to_id: str | None = Field(
         default=None, max_length=64, description="ID cible pour 'wire' ou 'arrow'."
@@ -301,6 +337,21 @@ class VisualElementInput(BaseModel):
     svg_path: str | None = Field(
         default=None, max_length=2000, description="Chemin SVG optionnel pour 'svg_path'."
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_near_misses(cls, data: Any) -> Any:
+        clean = _tolerant(cls, data)
+        if not isinstance(clean, dict):
+            return clean
+        kind = clean.get("kind")
+        if kind is not None and kind not in _ELEMENT_KINDS:
+            # Souvent le nom du modele 3D (« microsd », « router ») a la place du type.
+            clean.setdefault("model", str(kind))
+            clean["kind"] = "node"
+        if "id" in clean:
+            clean.setdefault("label", clean["id"])
+        return clean
 
 
 class VisualStepInput(BaseModel):
@@ -332,6 +383,11 @@ class VisualStepInput(BaseModel):
         description="IDs des câbles/flèches où circule un flux animé à cette étape.",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_near_misses(cls, data: Any) -> Any:
+        return _tolerant(cls, data)
+
 
 class PresentVisualArtifactArgs(BaseModel):
     title: str = Field(..., min_length=1, max_length=160, description="Titre du montage ou schéma.")
@@ -360,6 +416,23 @@ class PresentVisualArtifactArgs(BaseModel):
         default=True,
         description="Lance automatiquement la narration vocale étape par étape.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_near_misses(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        # Decoder avant de raccourcir : la limite d'une liste compte des elements, pas des lettres.
+        clean = _tolerant(
+            cls,
+            {k: _decoded_list(v) if k in ("elements", "steps") else v for k, v in data.items()},
+        )
+        clean["mode"] = str(clean.get("mode", "")).lower()
+        if clean["mode"] not in ("2d", "3d"):
+            del clean["mode"]
+        if clean.get("category") not in _CATEGORY_LABELS_FR:
+            clean.pop("category", None)
+        return clean
 
 
 class VisualArtifactToolkit:

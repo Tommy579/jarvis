@@ -159,6 +159,8 @@ TOOL_CORE_SET: frozenset[str] = frozenset(
         "start_goal",
         "start_goals",
         "get_goal_status",
+        # Dans le noyau : « le SaaS que tu as cree » se dit de trop de facons pour des mots-cles.
+        "list_ventures",
         "delegate_subagent",
         "delegate_subagents",
         "notify_me",

@@ -297,3 +297,8 @@ def test_intent_trimming_reduces_schema_payload() -> None:
         assert trimmed_chars < full_chars * 0.45, (
             f"elagage insuffisant : {trimmed_chars} vs {full_chars} caracteres"
         )
+
+
+def test_ventures_are_readable_whatever_the_wording() -> None:
+    for prompt in ("c'est toi qui a crée le saas", "où en est MotionAds ?", "oui"):
+        assert "list_ventures" in select_tool_names(prompt)

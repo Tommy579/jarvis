@@ -158,10 +158,12 @@ class FreeLLMProvider(OpenRouterProvider):
                 ctx_len = int(raw_ctx)
             except (TypeError, ValueError):
                 ctx_len = 128000
+            params = item.get("supported_parameters")
             caps[mid] = ModelCapabilities(
                 model_id=mid,
                 provider="freellm",
-                supports_tools=True,
+                # Sans indication de la passerelle, on suppose les outils acceptes.
+                supports_tools=not params or "tools" in params,
                 supports_vision=any(tok in low for tok in ("vl", "vision", "omni")),
                 context_length=ctx_len,
                 input_cost_per_1m=0.0,

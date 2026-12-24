@@ -401,3 +401,38 @@ async def test_connections_without_kind_become_wires() -> None:
     assert elements["orphan"]["kind"] == "node"
     assert elements["rpi"]["model"] == "raspberry_pi_5"
     assert "data:image/png;base64," in render_visual_artifact_step_svg(emitted[0])
+
+
+@pytest.mark.asyncio
+async def test_near_miss_arguments_from_small_models_still_open_the_view() -> None:
+    """Appel reel d'un modele gratuit : `kind` recevait le nom du modele 3D."""
+    emitted: list[dict[str, Any]] = []
+    toolkit = VisualArtifactToolkit(on_ws_event=lambda _event, payload: emitted.append(payload))
+    await toolkit.present_visual_artifact(
+        title="T" * 300,
+        subtitle=None,
+        mode="2D",
+        category="reseau",
+        elements=json.dumps(
+            [
+                {"id": "pi5", "kind": "board", "label": "Raspberry Pi 5", "color": None},
+                {"id": "sd", "kind": "microsd", "label": "Stockage"},
+                {"id": "tunnel", "kind": "cloud", "label": "Tunnel", "model": None},
+                {"id": "x", "kind": "truc"},
+            ]
+        ),
+        steps=[{"title": "E", "spoken_text": "s" * 900, "annotation": None}],
+    )
+    payload = emitted[0]
+    assert payload["mode"] == "2d"
+    assert {el["id"]: (el["kind"], el["model"]) for el in payload["elements"]} == {
+        "pi5": ("board", "raspberry_pi_5"),
+        "sd": ("node", "microsd"),
+        "tunnel": ("node", "cloud"),
+        "x": ("node", None),
+    }
+
+
+def test_missing_steps_are_still_rejected() -> None:
+    with pytest.raises(ValidationError):
+        PresentVisualArtifactArgs(title="T", elements=[{"id": "a", "label": "A"}])

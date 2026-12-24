@@ -76,6 +76,7 @@ from jarvis_core.tools.integrations import IntegrationToolkit
 from jarvis_core.tools.notifications import NotificationToolkit
 from jarvis_core.tools.registry import ToolRegistry, detect_platform
 from jarvis_core.tools.standard import StandardToolkit
+from jarvis_core.tools.ventures import VentureToolkit
 from jarvis_core.tools.visual_artifact import VisualArtifactToolkit
 from jarvis_core.vault import SecretVault, VaultToolkit
 
@@ -741,6 +742,8 @@ def build_runtime(
         approvals=approvals,
         on_ws_event=on_ws_event,
     )
+
+    VentureToolkit(venture_manager).register_all(registry)
 
     def _on_goal_persisted_for_ceo(goal: Any, prev_status: str | None, prev_rev: float) -> None:
         if goal.status != prev_status and goal.status in (
