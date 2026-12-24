@@ -37,7 +37,7 @@ def parse_ics_events(
             if current is not None and (current.get("summary") or current.get("start")):
                 events.append(
                     {
-                        "summary": current.get("summary", "Evenement sans titre"),
+                        "summary": current.get("summary", "Évènement sans titre"),
                         "start": current.get("start", ""),
                     }
                 )
@@ -115,7 +115,7 @@ class AppleCalendarIntegration(BaseIntegration):
 
         events = await self.list_upcoming_events(max_results=25, days_ahead=7)
         for ev in events:
-            summary = ev.get("summary", "Evenement sans titre")
+            summary = ev.get("summary", "Évènement sans titre")
             start = ev.get("start", "")
             self._pending_events.append(
                 {

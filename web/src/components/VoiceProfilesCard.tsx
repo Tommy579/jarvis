@@ -171,7 +171,7 @@ export function VoiceProfilesCard() {
   const startRecording = async (target: RecordTarget) => {
     if (recordTarget || busy) return;
     if (target.kind === "enroll" && !target.name.trim()) {
-      toast.error("Indiquez d'abord un prénom ou nom pour cette voix.");
+      toast.error("Indique d'abord un prénom ou nom pour cette voix.");
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -249,7 +249,7 @@ export function VoiceProfilesCard() {
     if (!file) return;
     const cleanedName = newName.trim();
     if (!cleanedName) {
-      toast.error("Indiquez un nom avant d'importer un fichier audio.");
+      toast.error("Indique un nom avant d'importer un fichier audio.");
       return;
     }
     setBusy(true);
@@ -301,7 +301,7 @@ export function VoiceProfilesCard() {
               onChange={(next) => {
                 const wantEnabled = next === "on";
                 if (wantEnabled && profiles.length === 0) {
-                  toast.error("Ajoutez d'abord au moins une voix ci-dessous.");
+                  toast.error("Ajoute d'abord au moins une voix ci-dessous.");
                   return;
                 }
                 void apiClient
@@ -378,7 +378,7 @@ export function VoiceProfilesCard() {
         <div className="setting__text">
           <div className="setting__label">Ajouter une voix reconnue</div>
           <div className="setting__desc">
-            Cliquez sur « Enregistrer au micro » puis lisez la phrase ci-dessous à voix normale (5 à 10 secondes).
+            Clique sur « Enregistrer au micro », puis lis la phrase ci-dessous à voix normale (5 à 10 secondes).
           </div>
         </div>
 
@@ -618,7 +618,7 @@ export function VoiceProfilesCard() {
                   ? testResult.accepted
                     ? `Reconnu : ${testResult.matched_name} (similarité ${Math.round(testResult.score * 100)} % ≥ seuil ${Math.round(testResult.threshold * 100)} %)`
                     : `Voix ignorée (meilleur score : ${Math.round(testResult.score * 100)} % < seuil ${Math.round(testResult.threshold * 100)} %)`
-                  : "Vérifiez en 2 secondes si votre voix ou celle d'un invité est bien reconnue."}
+                  : "Vérifie en 2 secondes si ta voix ou celle d'un invité est bien reconnue."}
               </div>
             </div>
             <div className="setting__control">

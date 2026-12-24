@@ -22,7 +22,7 @@ def _check_api_payload(resp: httpx.Response) -> dict[str, Any]:
     """Parse la reponse JSON TikTok et leve une erreur lisible si error.code != 'ok'."""
     payload = resp.json()
     if not isinstance(payload, dict):
-        raise RuntimeError("Reponse TikTok invalide (objet JSON attendu).")
+        raise RuntimeError("Réponse TikTok invalide (objet JSON attendu).")
     error = payload.get("error")
     if isinstance(error, dict):
         code = str(error.get("code") or "").strip()

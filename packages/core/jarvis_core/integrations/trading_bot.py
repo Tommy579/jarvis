@@ -86,7 +86,7 @@ def read_trading_status(
     if not root.is_dir():
         return {
             "ok": False,
-            "error": f"Dossier d'etat TraderBot introuvable: {root}",
+            "error": f"Dossier d'état TraderBot introuvable: {root}",
         }
 
     state = _read_json(root / "state.json")

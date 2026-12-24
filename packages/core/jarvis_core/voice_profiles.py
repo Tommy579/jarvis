@@ -378,7 +378,7 @@ class VoiceProfileStore:
             MIN_ENROLL_SPEECH_SEC * SAMPLE_RATE
         ):
             raise ValueError(
-                f"Parole trop courte ({speech_sec:.1f} s detectee). "
+                f"Parole trop courte ({speech_sec:.1f} s détectée). "
                 "Parlez distinctement pendant au moins 2 secondes."
             )
         emb = self.embedder.embed(speech)

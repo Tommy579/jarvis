@@ -1,5 +1,5 @@
-const CACHE_NAME = "jarvis-web-v15";
-const ASSETS = ["/manifest.webmanifest", "/favicon.svg?v=5", "/theme-init.js"];
+const CACHE_NAME = "jarvis-web-v16";
+const ASSETS = ["/manifest.webmanifest", "/favicon.svg?v=6", "/theme-init.js"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

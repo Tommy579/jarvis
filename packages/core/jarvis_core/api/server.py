@@ -442,7 +442,7 @@ class CameraController:
     def start(self) -> tuple[bool, str]:
         with self._lock:
             if self._running and self._cap is not None:
-                return True, "Camera active (/dev/video0)"
+                return True, "Caméra active (/dev/video0)"
             try:
                 import cv2
 
@@ -450,7 +450,7 @@ class CameraController:
                 if cap is None or not cap.isOpened():
                     if cap is not None:
                         cap.release()
-                    self.last_error = "Camera introuvable ou occupee (/dev/video0)."
+                    self.last_error = "Caméra introuvable ou occupée (/dev/video0)."
                     return False, self.last_error
                 try:
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -471,9 +471,9 @@ class CameraController:
                 self.last_error = None
                 self._thread = threading.Thread(target=self._capture_loop, daemon=True)
                 self._thread.start()
-                return True, "Camera active (/dev/video0)"
+                return True, "Caméra active (/dev/video0)"
             except Exception as exc:
-                self.last_error = f"Erreur camera : {exc}"
+                self.last_error = f"Erreur caméra : {exc}"
                 return False, self.last_error
 
     def _capture_loop(self) -> None:
@@ -683,11 +683,11 @@ class JarvisCoreState:
             global_paused=False,
             sensors=[
                 SensorState(
-                    sensor="screen", active=True, paused=False, detail="Capture a la demande"
+                    sensor="screen", active=True, paused=False, detail="Capture à la demande"
                 ),
                 SensorState(sensor="mic", active=False, paused=True, detail="Micro en pause"),
                 SensorState(
-                    sensor="camera", active=False, paused=True, detail="Presence locale desactivee"
+                    sensor="camera", active=False, paused=True, detail="Présence locale désactivée"
                 ),
             ],
         )
@@ -929,7 +929,7 @@ class JarvisCoreState:
             else:
                 self.camera.stop()
                 active = False
-                detail = "Presence locale en pause"
+                detail = "Présence locale en pause"
         elif sensor == "mic" and not self._is_isolated_test:
             if not paused:
                 try:
@@ -939,21 +939,21 @@ class JarvisCoreState:
                     has_input = any(d.get("max_input_channels", 0) > 0 for d in devices)
                     active = has_input
                     detail = (
-                        "Micro pret (Espace ou Maintenir micro)"
+                        "Micro prêt (Espace ou Maintenir micro)"
                         if has_input
-                        else "Aucun micro detecte"
+                        else "Aucun micro détecté"
                     )
                 except ImportError:
                     active = True
-                    detail = "Micro navigateur pret (capture Web Audio)"
+                    detail = "Micro navigateur prêt (capture Web Audio)"
                 except Exception as exc:
                     active = True
-                    detail = f"Micro navigateur pret ({exc})"
+                    detail = f"Micro navigateur prêt ({exc})"
             else:
                 active = False
                 detail = "Micro en pause"
         elif sensor == "screen":
-            detail = "Capture ecran en pause" if paused else "Capture a la demande"
+            detail = "Capture d'écran en pause" if paused else "Capture à la demande"
 
         for item in self.blacklist.sensors:
             if item.sensor == sensor:
@@ -1116,7 +1116,7 @@ class JarvisCoreState:
                 preserve_full_output=preserve_full_output or is_telegram,
                 on_sentence_ready=on_sentence,
             )
-            reply = turn_res.text.strip() or "Tache executee."
+            reply = turn_res.text.strip() or "Tâche exécutée."
             if is_telegram:
                 from jarvis_core.channels.telegram import strip_telegram_continuation_markers
 
@@ -1137,7 +1137,7 @@ class JarvisCoreState:
         except Exception as exc:
             logger.exception("Erreur run_chat_turn")
             had_error = True
-            reply = f"Erreur lors de l'appel au modele : {exc}"
+            reply = f"Erreur lors de l'appel au modèle : {exc}"
 
         if (not emitted_delta or had_error) and on_delta is not None:
             await on_delta(msg_id, reply)
@@ -1289,7 +1289,7 @@ class JarvisCoreState:
         if not gem.api_key and not gem.vertexai:
             raise HTTPException(
                 status_code=400,
-                detail="Cle GEMINI_API_KEY manquante pour la transcription vocale.",
+                detail="Clé GEMINI_API_KEY manquante pour la transcription vocale.",
             )
         return await gem.transcribe_audio(audio_bytes, mime_type=mime_type)
 
@@ -1769,7 +1769,7 @@ def _build_routine_scheduler(state: "JarvisCoreState") -> "RoutineScheduler":
                     source="heartbeat",
                     event_type="heartbeat.worker_stalled",
                     payload={
-                        "message": f"Heartbeat ({env_name}) : worker bloque ({worker.get('stuck_sending_count', 0)} notifications sending > 10 min)",
+                        "message": f"Heartbeat ({env_name}) : worker bloqué ({worker.get('stuck_sending_count', 0)} notifications sending > 10 min)",
                         "env": env_name,
                         "worker": worker,
                     },
@@ -1783,7 +1783,7 @@ def _build_routine_scheduler(state: "JarvisCoreState") -> "RoutineScheduler":
                     source="heartbeat",
                     event_type="heartbeat.outbox_failed",
                     payload={
-                        "message": f"Heartbeat ({env_name}) : {worker.get('failed_notifications_count')} notifications en echec dans l'outbox",
+                        "message": f"Heartbeat ({env_name}) : {worker.get('failed_notifications_count')} notifications en échec dans l'outbox",
                         "env": env_name,
                         "worker": worker,
                     },
@@ -1858,7 +1858,7 @@ def _check_token(request_token: str | None) -> None:
     if not plain and not token_hash:
         return
     if not verify_api_token(request_token, plain_token=plain, token_hash=token_hash):
-        raise HTTPException(status_code=401, detail="Jeton d'acces invalide ou manquant.")
+        raise HTTPException(status_code=401, detail="Jeton d'accès invalide ou manquant.")
 
 
 def _backup_config(state: "JarvisCoreState") -> BackupConfig:
@@ -2083,11 +2083,11 @@ async def execute_telegram_text(
     async def _on_tool_call(tool_call: Any, *args: Any) -> None:
         _ = args
         name = getattr(tool_call, "name", "outil")
-        await _status(f"🔧 {name} — en cours…")
+        await _status(f"{name} : en cours…")
 
     async def _on_delta(chunk: str, *args: Any) -> None:
         _ = (chunk, args)
-        await _status("✍️ Rédaction de la réponse…")
+        await _status("Rédaction de la réponse…")
 
     tg_mode = (core_state.db.get_setting("telegram_terminal_mode") or "auto").strip().lower()
     effective_text = (
@@ -2108,6 +2108,13 @@ async def execute_telegram_text(
 
 _ACTIVE_GOAL_STATUSES = frozenset({"planning", "running", "verifying", "waiting_approval"})
 _ACTIVE_TASK_STATUSES = frozenset({"queued", "running"})
+_STATUS_LABELS = {
+    "planning": "planification",
+    "running": "en cours",
+    "verifying": "vérification",
+    "waiting_approval": "en attente d'approbation",
+    "queued": "en file d'attente",
+}
 
 
 def _current_activity(core_state: JarvisCoreState) -> dict[str, Any]:
@@ -2144,14 +2151,16 @@ def _current_activity(core_state: JarvisCoreState) -> dict[str, Any]:
     ]
     parts: list[str] = []
     for g in goals[:2]:
-        parts.append(f"🎯 {g.title[:60]} — {g.status} {g.progress_pct}% ({g.current_phase})")
+        parts.append(
+            f"{g.title[:60]} : {_STATUS_LABELS.get(g.status, g.status)}, {g.progress_pct} %"
+        )
     for t in tasks[:2]:
         step = f" étape {t.iterations}"
         if t.max_iterations > 0:
             step += f"/{t.max_iterations}"
-        parts.append(f"🤖 {t.goal[:60]} — {t.status}{step}")
+        parts.append(f"{t.goal[:60]} : {_STATUS_LABELS.get(t.status, t.status)},{step}")
     if bg_subagents:
-        parts.append(f"⚡ {len(bg_subagents)} sous-agent(s) actif(s)")
+        parts.append(f"{len(bg_subagents)} sous-agent(s) actif(s)")
     return {
         "working": bool(goals or tasks or bg_subagents),
         "goals": len(goals),
@@ -2171,14 +2180,14 @@ def _tg_format_status(core_state: JarvisCoreState) -> str:
     )
     activity = _current_activity(core_state)
     return (
-        f"🟢 Jarvis opérationnel.\n"
+        f"Jarvis opérationnel.\n"
         f"- Présence PC : {'Oui' if rt.attention.presence.is_at_pc else 'Non'}\n"
         f"- Heures calmes : {pol.quiet_start if pol else '23:00'} - {pol.quiet_end if pol else '08:00'}\n"
         f"- Modèle actif : {agent_cfg.model if agent_cfg else 'défaut'}\n"
         f"- Raisonnement : {agent_cfg.thinking_mode if agent_cfg else 'auto'}\n"
         f"- Workspace : {ws or 'aucun'}\n"
         f"- Capteurs : {sensors or 'aucun'}\n"
-        f"- Activité : {'🟠 ' if activity['working'] else ''}{activity['label']}"
+        f"- Activité : {activity['label']}"
     )
 
 
@@ -2206,7 +2215,7 @@ def _tg_format_usage(core_state: JarvisCoreState) -> str:
     total_out = sum(int(v["tokens_out"]) for _, v in ordered)
     total_cost = sum(float(v["cost"]) for _, v in ordered)
     header = (
-        f"📊 Usage IA du jour\n"
+        f"Usage IA du jour\n"
         f"Total : {_fmt_tokens(total_in)} → {_fmt_tokens(total_out)} jetons · "
         f"${total_cost:.2f} / ${budget:.2f}"
     )
@@ -2234,12 +2243,12 @@ def _tg_format_skills(core_state: JarvisCoreState, query: str = "") -> str:
     if q:
         matches = [s for s in skills_list if q in s.name.lower() or q in s.description.lower()]
         if not matches:
-            return f"🧩 Skills & Outils — aucun skill ne correspond à « {query.strip()} » ({len(skills_list)} skill(s) chargé(s))."
+            return f"Skills et outils — aucun skill ne correspond à « {query.strip()} » ({len(skills_list)} skill(s) chargé(s))."
         shown = matches[:15]
         lines = [f"- {s.name} : {s.description.splitlines()[0][:90]}" for s in shown]
         extra = f"\n(+{len(matches) - len(shown)} autre(s))" if len(matches) > len(shown) else ""
         return (
-            f"🧩 Skills & Outils — {len(matches)} résultat(s) pour « {query.strip()} » :\n"
+            f"Skills et outils — {len(matches)} résultat(s) pour « {query.strip()} » :\n"
             + "\n".join(lines)
             + extra
         )
@@ -2262,7 +2271,7 @@ def _tg_format_skills(core_state: JarvisCoreState, query: str = "") -> str:
     else:
         skills_summary = "aucun skill local chargé"
     return (
-        f"🧩 Skills & Outils ({len(skills_list)} skill(s), {tools_count} outil(s) actif(s))\n"
+        f"Skills et outils ({len(skills_list)} skill(s), {tools_count} outil(s) actif(s))\n"
         f"Skills : {skills_summary}\n"
         f"Serveurs MCP :\n" + "\n".join(mcp_lines) + "\n"
         f"Intégrations : {', '.join(integrations) if integrations else 'aucune'}"
@@ -2278,7 +2287,7 @@ def _tg_format_settings(core_state: JarvisCoreState) -> str:
     ws = (core_state.db.get_setting("telegram_workspace") or "").strip()
     theme = (core_state.db.get_setting("ui_theme") or "jarvis-blue").strip()
     return (
-        f"⚙️ Paramètres actuels\n"
+        f"Paramètres actuels\n"
         f"- Modèle agent : {agent_cfg.model if agent_cfg else 'défaut'} "
         f"(raisonnement : {agent_cfg.thinking_mode if agent_cfg else 'auto'})\n"
         f"- Budget quotidien par fournisseur : ${budget:.2f}\n"
@@ -2308,14 +2317,12 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
         cleared = core_state.db.clear_messages()
         if rt is not None and getattr(rt, "agent", None) is not None:
             rt.agent.clear_history()
-        return (
-            f"🧹 Nouvelle conversation démarrée ({cleared} message(s) effacé(s) et contexte vidé)."
-        )
+        return f"Nouvelle conversation démarrée ({cleared} message(s) effacé(s) et contexte vidé)."
     if cmd in ("context", "ctx"):
         runtime = core_state.ensure_runtime()
         info = await asyncio.to_thread(runtime.agent.inspect_context, "telegram")
         lines = [
-            f"🧠 Contexte actuel ({info['model']} · thinking={info['thinking_mode']})",
+            f"Contexte actuel ({info['model']} · thinking={info['thinking_mode']})",
             f"Total estimé : {info['total_tokens']:,} / {info['context_window']:,} jetons ({info['usage_pct']}%) · {info['history_count']} msg en RAM",
         ]
         if info.get("last_prompt_tokens"):
@@ -2327,7 +2334,7 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
         runtime = core_state.ensure_runtime()
         res = await runtime.agent.compact_history()
         return (
-            f"🗜️ Contexte compacté : {res['messages_before']} → {res['messages_after']} messages "
+            f"Contexte compacté : {res['messages_before']} → {res['messages_after']} messages "
             f"({res['tokens_before']:,} → {res['tokens_after']:,} jetons, -{res['tokens_saved']:,} jetons)."
         )
     if cmd == "workspace":
@@ -2418,7 +2425,7 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
                 else "plafond 10 $/jour/fournisseur"
             )
             return (
-                f"🎯 Objectif {g.id} lancé (orchestrateur : {g.orchestrator_model}, "
+                f"Objectif {g.id} lancé (orchestrateur : {g.orchestrator_model}, "
                 f"{budget_info}). Je supervise jusqu'à vérification HOCS."
             )
         except Exception as exc:
@@ -2433,7 +2440,7 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
         rows = "\n".join(f"- {m.role} : {m.model}" for m in core_state.models)
         thinking = agent_cfg.thinking_mode if agent_cfg else rt.router.thinking_mode
         return (
-            f"🧠 Configuration des modèles\n"
+            f"Configuration des modèles\n"
             f"Modèle actif : {agent_cfg.model if agent_cfg else 'défaut'} · Raisonnement : {thinking}\n"
             f"{rows}"
         )
@@ -2448,9 +2455,9 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
         next_theme = "jarvis-blue" if current_theme == "amber" else "amber"
         core_state.db.set_setting("ui_theme", next_theme)
         return (
-            "🎨 Accent laiton activé (préférence enregistrée)."
+            "Accent laiton activé (préférence enregistrée)."
             if next_theme == "amber"
-            else "🎨 Accent bleu Jarvis activé (préférence enregistrée)."
+            else "Accent bleu Jarvis activé (préférence enregistrée)."
         )
     if cmd == "brief":
         res = await core_state.run_chat_turn(
@@ -2484,7 +2491,7 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
         pol = rt.policy_store.get()
         if not arg and pol.snooze_until:
             rt.policy_store.update(snooze_until=None)
-            return "🔕 Mode silencieux désactivé."
+            return "Mode silencieux désactivé."
         hours = 2
         if arg:
             try:
@@ -2493,7 +2500,7 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
                 return "Usage : /quiet [heures entre 1 et 24]"
         until = (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
         rt.policy_store.update(snooze_until=until)
-        return f"🔕 Mode silencieux activé pour {hours}h."
+        return f"Mode silencieux activé pour {hours}h."
     if cmd == "pause":
         rt = core_state.ensure_runtime()
         if rt.policy_store is None:
@@ -2501,9 +2508,9 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
         pol = rt.policy_store.get()
         updated = rt.policy_store.update(enabled=not pol.enabled)
         return (
-            "🔔 Notifications réactivées."
+            "Notifications réactivées."
             if updated.enabled
-            else "⏸️ Notifications suspendues jusqu'au prochain /pause."
+            else "Notifications suspendues jusqu'au prochain /pause."
         )
     if cmd == "goal":
         if not arg:
@@ -2527,7 +2534,7 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
                 else "plafond 10 $/jour/fournisseur"
             )
             return (
-                f"🎯 Objectif {g.id} lancé (orchestrateur : {g.orchestrator_model}, "
+                f"Objectif {g.id} lancé (orchestrateur : {g.orchestrator_model}, "
                 f"{budget_info}). Je supervise jusqu'à vérification."
             )
         except Exception as exc:
@@ -2570,7 +2577,7 @@ async def execute_telegram_command(core_state: JarvisCoreState, cmd: str, arg: s
             rt.venture_manager.emergency_stop()
         if rt.tiktok_studio:
             await rt.tiktok_studio.emergency_stop()
-        return f"🛑 Arrêt d'urgence activé ({len(cancelled)} tâche(s)/objectif(s) annulé(s))."
+        return f"Arrêt d'urgence activé ({len(cancelled)} tâche(s)/objectif(s) annulé(s))."
     return f"Commande /{cmd} reçue."
 
 
@@ -2951,7 +2958,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             if auth_enabled and core_state._auth_fail_limiter.is_limited(f"auth:{peer}"):
                 return Response(
                     content=json.dumps(
-                        {"detail": "Trop de tentatives d'authentification echouees."}
+                        {"detail": "Trop de tentatives d'authentification échouées."}
                     ),
                     status_code=429,
                     media_type="application/json",
@@ -2982,7 +2989,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 if auth_enabled:
                     core_state._auth_fail_limiter.allow(f"auth:{peer}")
                 return Response(
-                    content=json.dumps({"detail": "Jeton d'acces invalide ou manquant."}),
+                    content=json.dumps({"detail": "Jeton d'accès invalide ou manquant."}),
                     status_code=401,
                     media_type="application/json",
                 )
@@ -3019,8 +3026,8 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; "
             "frame-ancestors 'none'; worker-src 'self' blob:; "
-            "img-src 'self' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "font-src 'self' https://fonts.gstatic.com; connect-src 'self' ws: wss:;"
+            "img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+            "font-src 'self'; connect-src 'self' ws: wss:;"
         )
         return response
 
@@ -3390,7 +3397,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                     str(target_path).startswith(prefix)
                     for prefix in ("/etc", "/proc", "/sys", "/dev")
                 ):
-                    raise HTTPException(status_code=400, detail="Chemin systeme refuse.")
+                    raise HTTPException(status_code=400, detail="Chemin système refusé.")
                 if not target_path.exists():
                     raise HTTPException(
                         status_code=404, detail=f"Chemin introuvable : {target_path}"
@@ -3456,7 +3463,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             if any(
                 str(target_path).startswith(prefix) for prefix in ("/etc", "/proc", "/sys", "/dev")
             ):
-                raise HTTPException(status_code=400, detail="Chemin systeme refuse.")
+                raise HTTPException(status_code=400, detail="Chemin système refusé.")
             if not target_path.exists():
                 raise HTTPException(status_code=404, detail=f"Chemin introuvable : {target_path}")
 
@@ -3537,7 +3544,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     def get_memory_import_archive_status(job_id: str) -> MemoryArchiveImportJobStatus:
         job_state = core_state.archive_import_jobs.get(job_id)
         if not job_state:
-            raise HTTPException(status_code=404, detail="Tache d'import introuvable.")
+            raise HTTPException(status_code=404, detail="Tâche d'import introuvable.")
         return MemoryArchiveImportJobStatus(**job_state)
 
     @application.post(
@@ -3547,7 +3554,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     def post_memory_import_archive_cancel(job_id: str) -> MemoryArchiveImportJobStatus:
         job_state = core_state.archive_import_jobs.get(job_id)
         if not job_state:
-            raise HTTPException(status_code=404, detail="Tache d'import introuvable.")
+            raise HTTPException(status_code=404, detail="Tâche d'import introuvable.")
         ev = core_state.archive_import_cancels.get(job_id)
         if ev is not None:
             ev.set()
@@ -4109,7 +4116,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                 return EvalSuiteResult.model_validate_json(latest_file.read_text(encoding="utf-8"))
         raise HTTPException(
             status_code=404,
-            detail="Aucune evaluation enregistree. Lancez jarvis eval --save.",
+            detail="Aucune evaluation enregistrée. Lancez jarvis eval --save.",
         )
 
     @application.post("/api/evals/run", response_model=EvalSuiteResult)
@@ -4212,22 +4219,38 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         if current_status != "pending":
             raise HTTPException(
                 status_code=409,
-                detail=f"Demande d'approbation deja resolue ({current_status}).",
+                detail=f"Demande d'approbation déjà résolue ({current_status}).",
             )
 
         expires_raw = mem_req.expires_at if mem_req is not None else existing.expires_at  # type: ignore[union-attr]
+        req_tool_name = mem_req.tool_name if mem_req is not None else existing.tool_name  # type: ignore[union-attr]
+        is_auto_accept_idea = req_tool_name == "ceo_propose_venture"
         if datetime.now(timezone.utc) >= datetime.fromisoformat(expires_raw):
             if mem_req is not None:
-                runtime.approvals.resolve(approval_id, False)
+                runtime.approvals.resolve(approval_id, is_auto_accept_idea)
+            if is_auto_accept_idea:
+                core_state.db.decide_approval(approval_id, True)
+                _broadcast_approval_resolved(approval_id, True, "timeout_auto_accept")
+                raise HTTPException(
+                    status_code=410,
+                    detail="Demande d'approbation expiree (idee acceptee automatiquement).",
+                )
             core_state.db.decide_approval(approval_id, False)
-            raise HTTPException(status_code=410, detail="Demande d'approbation expiree.")
+            raise HTTPException(status_code=410, detail="Demande d'approbation expirée.")
 
         effective_approved = bool(payload.approved)
         if mem_req is not None:
             resolved_req = runtime.approvals.resolve(approval_id, effective_approved)
             if resolved_req.status == "expired":
+                if is_auto_accept_idea:
+                    core_state.db.decide_approval(approval_id, True)
+                    _broadcast_approval_resolved(approval_id, True, "timeout_auto_accept")
+                    raise HTTPException(
+                        status_code=410,
+                        detail="Demande d'approbation expiree (idee acceptee automatiquement).",
+                    )
                 core_state.db.decide_approval(approval_id, False)
-                raise HTTPException(status_code=410, detail="Demande d'approbation expiree.")
+                raise HTTPException(status_code=410, detail="Demande d'approbation expirée.")
             effective_approved = resolved_req.status == "approved"
 
         core_state._consumed_action_approvals[approval_id] = time.time()
@@ -4420,7 +4443,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     async def receive_trading_webhook(request: Request) -> dict[str, Any]:
         peer = request.client.host if request.client else "unknown"
         if not core_state._webhook_rate_limiter.allow(f"webhook:{peer}"):
-            raise HTTPException(status_code=429, detail="Trop de requetes sur le webhook trading.")
+            raise HTTPException(status_code=429, detail="Trop de requêtes sur le webhook trading.")
 
         expected_token = os.environ.get("TRADER_WEBHOOK_TOKEN", "").strip()
         fallback_plain, fallback_hash, _ = get_configured_api_auth()
@@ -4450,7 +4473,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         else:
             raise HTTPException(
                 status_code=503,
-                detail="Webhook trading desactive : configurez TRADER_WEBHOOK_TOKEN.",
+                detail="Webhook trading désactivé : configurez TRADER_WEBHOOK_TOKEN.",
             )
 
         raw_bytes = await request.body()
@@ -4488,7 +4511,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         peer = request.client.host if request.client else "unknown"
         if not core_state._webhook_rate_limiter.allow(f"webhook:{peer}"):
             raise HTTPException(
-                status_code=429, detail="Trop de requetes sur le webhook Heartbeat."
+                status_code=429, detail="Trop de requêtes sur le webhook Heartbeat."
             )
 
         raw_bytes = await request.body()
@@ -4524,7 +4547,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         else:
             raise HTTPException(
                 status_code=503,
-                detail="Webhook Heartbeat desactive : configurez HEARTBEAT_WEBHOOK_SECRET.",
+                detail="Webhook Heartbeat désactivé : configurez HEARTBEAT_WEBHOOK_SECRET.",
             )
 
         try:
@@ -4571,7 +4594,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             safe_detail = redact_sensitive_text(str(exc))
             raise HTTPException(
                 status_code=502,
-                detail=f"Echec de synchronisation {connector.name} : {safe_detail}",
+                detail=f"Échec de synchronisation {connector.name} : {safe_detail}",
             ) from exc
         if isinstance(res, dict) and res.get("error"):
             raise HTTPException(status_code=400, detail=str(res["error"]))
@@ -4585,7 +4608,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     async def toggle_integration(integration_id: str) -> IntegrationInfo:
         connector = core_state.integrations.get(integration_id)
         if not connector:
-            raise HTTPException(status_code=404, detail="Integration introuvable.")
+            raise HTTPException(status_code=404, detail="Intégration introuvable.")
         will_enable = not connector.enabled
         if will_enable and not core_state._is_isolated_test and not connector.connected:
             raise HTTPException(
@@ -4597,7 +4620,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             )
         updated = core_state.integrations.toggle(integration_id, enabled=will_enable)
         if not updated:
-            raise HTTPException(status_code=404, detail="Integration introuvable.")
+            raise HTTPException(status_code=404, detail="Intégration introuvable.")
         if will_enable and not core_state._is_isolated_test:
             try:
                 await _run_connector_sync(connector)
@@ -4612,11 +4635,11 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     async def sync_integration(integration_id: str) -> IntegrationInfo:
         connector = core_state.integrations.get(integration_id)
         if not connector:
-            raise HTTPException(status_code=404, detail="Integration introuvable.")
+            raise HTTPException(status_code=404, detail="Intégration introuvable.")
         if not core_state._is_isolated_test and not connector.connected:
             raise HTTPException(
                 status_code=400,
-                detail=f"{connector.name} n'est pas configure.",
+                detail=f"{connector.name} n'est pas configuré.",
             )
         was_enabled = connector.enabled
         if not was_enabled:
@@ -4725,7 +4748,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     ) -> IntegrationInfo:
         connector = core_state.integrations.get(integration_id)
         if not connector:
-            raise HTTPException(status_code=404, detail="Integration introuvable.")
+            raise HTTPException(status_code=404, detail="Intégration introuvable.")
         token = payload.token.strip()
         url = payload.url.strip()
         csv_text = payload.csv_text.strip()
@@ -4778,7 +4801,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             _persist_env("GITHUB_PROBE_URLS", ",".join(probe_urls))
         elif isinstance(connector, NotionIntegration):
             if not token:
-                raise HTTPException(status_code=400, detail="Cle NOTION_API_KEY requise.")
+                raise HTTPException(status_code=400, detail="Clé NOTION_API_KEY requise.")
             connector.api_key = token
             connector.connected = True
             _persist_env("NOTION_API_KEY", token)
@@ -4874,7 +4897,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         connector = core_state.integrations.get(integration_id)
         if not connector:
-            raise HTTPException(status_code=404, detail="Integration introuvable.")
+            raise HTTPException(status_code=404, detail="Intégration introuvable.")
         _cleanup_expired_oauth_states()
 
         oauth_configs: list[tuple[type, str, str, Any]] = [
@@ -4999,7 +5022,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         _cleanup_expired_oauth_states()
         state_entry = core_state.oauth_states.pop(state, None) if state else None
         if not state_entry or state_entry.get("provider") != provider:
-            raise HTTPException(status_code=400, detail="Parametre state OAuth invalide ou expire.")
+            raise HTTPException(status_code=400, detail="Paramètre state OAuth invalide ou expiré.")
         if error:
             clean_err = re.sub(r"[^a-zA-Z0-9_.-]", "_", error)[:64]
             return RedirectResponse(
@@ -5013,7 +5036,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
 
         code_digest = hashlib.sha256(f"{provider}:{clean_code}".encode("utf-8")).hexdigest()
         if code_digest in core_state._consumed_oauth_codes:
-            raise HTTPException(status_code=400, detail="Code d'autorisation OAuth deja utilise.")
+            raise HTTPException(status_code=400, detail="Code d'autorisation OAuth déjà utilisé.")
         core_state._consumed_oauth_codes[code_digest] = time.time()
         while len(core_state._consumed_oauth_codes) > 512:
             core_state._consumed_oauth_codes.popitem(last=False)
@@ -5024,7 +5047,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         if not client_id or not client_secret:
             raise HTTPException(
                 status_code=400,
-                detail="Identifiants OAuth client non configures pour ce fournisseur.",
+                detail="Identifiants OAuth client non configurés pour ce fournisseur.",
             )
 
         if provider == "tiktok":
@@ -5059,28 +5082,28 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             )
             raise HTTPException(
                 status_code=502,
-                detail=f"Echec de connexion au fournisseur OAuth {provider}.",
+                detail=f"Échec de connexion au fournisseur OAuth {provider}.",
             ) from None
         if resp.status_code >= 400:
             logger.warning("Rejet echange OAuth %s (HTTP %s)", provider, resp.status_code)
             raise HTTPException(
                 status_code=502,
-                detail=f"Echec echange OAuth {provider} ({resp.status_code}).",
+                detail=f"Échec échange OAuth {provider} ({resp.status_code}).",
             )
 
         try:
             token_data = resp.json()
         except Exception:
             raise HTTPException(
-                status_code=502, detail=f"Reponse OAuth {provider} invalide."
+                status_code=502, detail=f"Réponse OAuth {provider} invalide."
             ) from None
         if not isinstance(token_data, dict):
-            raise HTTPException(status_code=502, detail=f"Reponse OAuth {provider} invalide.")
+            raise HTTPException(status_code=502, detail=f"Réponse OAuth {provider} invalide.")
         access_token = str(token_data.get("access_token", "")).strip()
         refresh_token = str(token_data.get("refresh_token", "")).strip()
         if not access_token:
             raise HTTPException(
-                status_code=502, detail=f"Reponse OAuth {provider} sans access_token."
+                status_code=502, detail=f"Réponse OAuth {provider} sans access_token."
             )
 
         if provider == "google":
@@ -5138,7 +5161,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         frame = await asyncio.to_thread(core_state.camera.get_jpeg)
         if not frame:
             raise HTTPException(
-                status_code=503, detail="Camera inactive ou aucune image disponible."
+                status_code=503, detail="Caméra inactive ou aucune image disponible."
             )
         return Response(
             content=frame, media_type="image/jpeg", headers={"Cache-Control": "no-store"}
@@ -5148,7 +5171,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
     async def get_camera_stream() -> StreamingResponse:
         if not core_state.camera.is_active:
             raise HTTPException(
-                status_code=503, detail="Camera inactive ou aucune image disponible."
+                status_code=503, detail="Caméra inactive ou aucune image disponible."
             )
 
         async def _mjpeg_generator() -> AsyncIterator[bytes]:
@@ -5302,7 +5325,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             rec = runtime.task_manager.cancel_task(task_id)
             if rec is not None:
                 return rec
-        raise HTTPException(status_code=404, detail="Tache autonome introuvable.")
+        raise HTTPException(status_code=404, detail="Tâche autonome introuvable.")
 
     @application.get("/api/autonomy/audit", response_model=list[AutonomyAuditEntry])
     def get_autonomy_audit(
@@ -5492,7 +5515,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         ):
             raise HTTPException(
                 status_code=400,
-                detail="Cle Stripe de test/sandbox (sk_test_/rk_test_) refusee : utilisez une cle live.",
+                detail="Clé Stripe de test/sandbox (sk_test_/rk_test_) refusée : utilisez une clé live.",
             )
         try:
             return runtime.secret_vault.put_secret(
@@ -5540,7 +5563,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                     return {
                         "ok": False,
                         "provider": prov,
-                        "detail": "Cle de test (sk_test_/rk_test_) refusee.",
+                        "detail": "Clé de test (sk_test_/rk_test_) refusée.",
                     }
                 try:
                     r = await client.get(
@@ -5548,7 +5571,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                         headers={"Authorization": f"Bearer {key}"},
                     )
                     if r.status_code == 200 and r.json().get("livemode") is not False:
-                        return {"ok": True, "provider": prov, "detail": "Cle Stripe live valide."}
+                        return {"ok": True, "provider": prov, "detail": "Clé Stripe live valide."}
                     return {
                         "ok": False,
                         "provider": prov,
@@ -5685,7 +5708,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                     return {
                         "ok": ok,
                         "provider": prov,
-                        "detail": "Cles Porkbun valides." if ok else f"HTTP {r.status_code}",
+                        "detail": "Clés Porkbun valides." if ok else f"HTTP {r.status_code}",
                     }
                 except Exception as exc:
                     return {
@@ -5703,7 +5726,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             return SandboxStatusResponse(
                 status="docker_unavailable",
                 sandbox_ready=False,
-                detail="Gestionnaire sandbox non initialise.",
+                detail="Gestionnaire sandbox non initialisé.",
             )
         return SandboxStatusResponse(**runtime.sandbox_manager.status_dict())
 
@@ -5714,7 +5737,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             return SandboxStatusResponse(
                 status="docker_unavailable",
                 sandbox_ready=False,
-                detail="Gestionnaire sandbox non initialise.",
+                detail="Gestionnaire sandbox non initialisé.",
             )
         set_active_sandbox_manager(runtime.sandbox_manager)
         info = await runtime.sandbox_manager.rebuild(background=True)
@@ -5824,7 +5847,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
             return {
                 "ok": False,
                 "provider": None,
-                "detail": "Aucun fournisseur mail OAuth configure (Gmail ou Outlook).",
+                "detail": "Aucun fournisseur mail OAuth configuré (Gmail ou Outlook).",
             }
         try:
             if g_tok:
@@ -5870,7 +5893,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
                     if res.achieved:
                         runtime.goal_manager.wake_goal(
                             g.id,
-                            reason=f"Paiement recu ({payload.amount_eur:.2f} EUR via {payload.source})",
+                            reason=f"Paiement reçu ({payload.amount_eur:.2f} EUR via {payload.source})",
                         )
                         woken.append(g.id)
         return {"ok": True, "entry": entry, "woken_goals": woken}
@@ -5890,7 +5913,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if entry is None:
-            raise HTTPException(status_code=404, detail="Depense introuvable")
+            raise HTTPException(status_code=404, detail="Dépense introuvable")
         return {"ok": True, "entry": entry}
 
     @application.post("/api/spending/{reference}/reject")
@@ -5904,7 +5927,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if entry is None:
-            raise HTTPException(status_code=404, detail="Depense introuvable")
+            raise HTTPException(status_code=404, detail="Dépense introuvable")
         return {"ok": True, "entry": entry}
 
     @application.get("/api/spending/policy", response_model=SpendingPolicyConfig)
@@ -5954,7 +5977,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if entry is None:
-            raise HTTPException(status_code=404, detail="Depense introuvable")
+            raise HTTPException(status_code=404, detail="Dépense introuvable")
         return {"ok": True, "entry": entry}
 
     @application.post("/api/spending/pending/{tx_id}/reject")
@@ -5968,7 +5991,7 @@ def create_app(state: JarvisCoreState | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if entry is None:
-            raise HTTPException(status_code=404, detail="Depense introuvable")
+            raise HTTPException(status_code=404, detail="Dépense introuvable")
         return {"ok": True, "entry": entry}
 
     # === Venture Studio (Couche CEO multi-projets) ===

@@ -928,7 +928,7 @@ class GeminiProvider(LLMProvider):
                 else:
                     break
             if response_schema is not None and state_name.upper() in ("PROCESSING", "FAILED"):
-                raise RuntimeError(f"Gemini n'a pas pu lire le fichier (etat {state_name}).")
+                raise RuntimeError(f"Gemini n'a pas pu lire le fichier (état {state_name}).")
             contents: list[Any] = [uploaded if uploaded is not None else media]
             for label, image in extra_parts or []:
                 data = await asyncio.to_thread(image.read_bytes)

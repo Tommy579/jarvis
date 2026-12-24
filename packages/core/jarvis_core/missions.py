@@ -82,7 +82,7 @@ async def preflight_earn(
         keys_str = ", ".join(missing) if missing else "STRIPE_API_KEY / POLAR_ACCESS_TOKEN"
         raise EarnPreflightError(
             f"Impossible de lancer la mission earn : aucun oracle live actif ({keys_str}). "
-            "Ajoutez au moins une cle via POST /api/vault/secrets (ou .env) avant de relancer. "
+            "Ajoutez au moins une clé via POST /api/vault/secrets (ou .env) avant de relancer. "
             f"Details : {'; '.join(errs) if errs else 'aucune source disponible'}.",
             missing_keys=missing,
             errors=errs,

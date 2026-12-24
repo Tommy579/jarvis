@@ -64,15 +64,15 @@ def check_and_record_spend(
 ) -> tuple[bool, str | None]:
     """Verifie et comptabilise une depense EUR par rapport au plafond max_spend_eur de la mission."""
     if amount_eur < 0:
-        return False, "Le montant de depense doit etre positif ou nul."
+        return False, "Le montant de dépense doit être positif ou nul."
     if scope is None:
-        return False, "Aucun plafond de depense (GoalAutonomyScope) configure pour cet objectif."
+        return False, "Aucun plafond de dépense (GoalAutonomyScope) configure pour cet objectif."
     if scope.max_spend_eur <= 0:
-        return False, "Plafond de depense nul (max_spend_eur <= 0) : depense interdite."
+        return False, "Plafond de dépense nul (max_spend_eur <= 0) : dépense interdite."
     if scope.spent_eur + amount_eur > scope.max_spend_eur:
         return (
             False,
-            f"Plafond de depense depasse ({scope.spent_eur + amount_eur:.2f} EUR > {scope.max_spend_eur:.2f} EUR).",
+            f"Plafond de dépense dépassé ({scope.spent_eur + amount_eur:.2f} EUR > {scope.max_spend_eur:.2f} EUR).",
         )
     scope.spent_eur = round(scope.spent_eur + amount_eur, 4)
     return True, None
@@ -254,9 +254,9 @@ class AutonomyPolicy:
         parsed = urlparse(raw)
         scheme = (parsed.scheme or "").lower()
         if not scheme:
-            return False, "Schema URL manquant : seul http:// ou https:// est autorise."
+            return False, "Schéma URL manquant : seul http:// ou https:// est autorisé."
         if scheme not in {"http", "https"}:
-            return False, f"Schema URL interdit en navigation autonome : {scheme}"
+            return False, f"Schéma URL interdit en navigation autonome : {scheme}"
         host = (parsed.hostname or "").lower().strip(".")
         if not host:
             return False, "Nom d'hote manquant dans l'URL."
@@ -271,7 +271,7 @@ class AutonomyPolicy:
             if _domain_matches(host, blocked):
                 if any(_domain_matches(host, u) for u in unblocked):
                     continue
-                return False, f"Domaine '{host}' bloque par la politique de securite ({blocked})."
+                return False, f"Domaine '{host}' bloqué par la politique de sécurité ({blocked})."
         if self.allowed_domains:
             extra_allowed = (
                 [d.strip().lower() for d in eff_scope.extra_allowed_domains if d.strip()]
@@ -280,7 +280,7 @@ class AutonomyPolicy:
             )
             allowed_pool = [*self.allowed_domains, *extra_allowed, *unblocked]
             if not any(_domain_matches(host, allowed) for allowed in allowed_pool):
-                return False, f"Domaine '{host}' absent de la liste blanche autorisee."
+                return False, f"Domaine '{host}' absent de la liste blanche autorisée."
         return True, None
 
     def is_ui_tool(self, tool_name: str, is_interactive_ui: bool = False) -> bool:

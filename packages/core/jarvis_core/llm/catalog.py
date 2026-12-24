@@ -68,7 +68,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         input_cost_per_1m=0.075,
         output_cost_per_1m=0.30,
         supports_vision=True,
-        strengths="Ultra economique et tres rapide : triage, extraction, verification legere, formatage.",
+        strengths="Ultra économique et très rapide : triage, extraction, vérification légère, formatage.",
         best_for=("triage", "extract", "verify_light", "general"),
         domain_scores={
             "coding": 6,
@@ -144,7 +144,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         input_cost_per_1m=0.25,
         output_cost_per_1m=0.90,
         supports_vision=False,
-        strengths="Analyse de longs documents, recherche approfondie et synthese claire.",
+        strengths="Analyse de longs documents, recherche approfondie et synthèse claire.",
         best_for=("research", "writer", "analysis"),
         domain_scores={
             "coding": 7,
@@ -163,7 +163,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         input_cost_per_1m=0.30,
         output_cost_per_1m=1.20,
         supports_vision=True,
-        strengths="Multimodal natif, navigateur AXTree, orchestration et verification robuste.",
+        strengths="Multimodal natif, navigateur AXTree, orchestration et vérification robuste.",
         best_for=("browser", "orchestrator", "verifier", "vision", "general"),
         domain_scores={
             "coding": 8,
@@ -201,7 +201,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         input_cost_per_1m=1.25,
         output_cost_per_1m=5.00,
         supports_vision=True,
-        strengths="Escalade ultime pour debloquer un sous-agent coince ou tache critique complexe.",
+        strengths="Escalade ultime pour débloquer un sous-agent coincé ou tâche critique complexe.",
         best_for=("escalation", "verifier", "deep"),
         domain_scores={
             "coding": 9,
@@ -220,7 +220,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         input_cost_per_1m=0.0,
         output_cost_per_1m=0.0,
         supports_vision=False,
-        strengths="Routeur automatique FreeLLM (gratuit) : choisit le meilleur modele disponible cote passerelle.",
+        strengths="Routeur automatique FreeLLM (gratuit) : choisit le meilleur modèle disponible côté passerelle.",
         best_for=("general", "coder", "research", "writer", "agentic"),
         domain_scores={
             "coding": 8,
@@ -239,7 +239,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         input_cost_per_1m=0.0,
         output_cost_per_1m=0.0,
         supports_vision=False,
-        strengths="Fusion multi-modeles FreeLLM (gratuit) : synthese de plusieurs reponses.",
+        strengths="Fusion multi-modèles FreeLLM (gratuit) : synthèse de plusieurs réponses.",
         best_for=("hocs", "general", "research", "writer"),
         domain_scores={
             "coding": 9,
@@ -372,7 +372,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         input_cost_per_1m=0.0,
         output_cost_per_1m=0.0,
         supports_vision=False,
-        strengths="Routeur gratuit FreeLLM : bascule sur le modele gratuit disponible.",
+        strengths="Routeur gratuit FreeLLM : bascule sur le modèle gratuit disponible.",
         best_for=("general", "local_fallback"),
         domain_scores={
             "coding": 7,
@@ -391,7 +391,7 @@ DEFAULT_AUTONOMOUS_MODELS: tuple[ModelProfile, ...] = (
         input_cost_per_1m=0.0,
         output_cost_per_1m=0.0,
         supports_vision=False,
-        strengths="Secours local ultra-leger (faible capacite : uniquement si vraiment necessaire ou hors-ligne).",
+        strengths="Secours local ultra-léger (faible capacité : uniquement si vraiment nécessaire ou hors-ligne).",
         best_for=("local_fallback",),
         domain_scores={
             "coding": 4,
@@ -468,7 +468,7 @@ class ModelSelectionCatalog:
             input_cost_per_1m=0.30,
             output_cost_per_1m=1.20,
             supports_vision=("gemini" in raw_id or "minimax" in raw_id),
-            strengths="Modele autorise par configuration utilisateur.",
+            strengths="Modèle autorise par configuration utilisateur.",
         )
 
     def apply_user_selection(self, ordered_allowed_ids: list[str]) -> None:

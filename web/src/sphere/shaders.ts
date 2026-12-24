@@ -127,19 +127,19 @@ export const sphereFragmentShader = /* glsl */ `
 
     vec3 lightDir = normalize(vec3(uPointer.x * 0.9 + 0.25, uPointer.y * 0.9 + 0.35, 1.1));
     float diffuse = max(dot(normal, lightDir), 0.0);
-    float specular = pow(max(dot(reflect(-lightDir, normal), viewDir), 0.0001), 24.0);
+    float specular = pow(max(dot(reflect(-lightDir, normal), viewDir), 0.0001), 12.0);
 
     // Subtle organic energy caustic instead of harsh grid stripes
     float wave = sin(vLocalPos.y * 5.0 + uTime * (1.2 + thinkingWeight * 1.4) + vDisplacement * 14.0) * 0.5 + 0.5;
-    float coreMix = clamp(fresnel * 0.78 + diffuse * 0.22 + vDisplacement * 2.1 + 0.14 + uAmplitude * 0.2, 0.0, 1.0);
+    float coreMix = clamp(fresnel * 0.5 + diffuse * 0.34 + vDisplacement * 1.8 + 0.1 + uAmplitude * 0.2, 0.0, 1.0);
 
-    float rimPulse = fresnel * (0.48 + uAmplitude * 0.35 + speakingWeight * sin(uTime * 38.0) * 0.14 * (0.4 + uAmplitude));
+    float rimPulse = fresnel * (0.2 + uAmplitude * 0.35 + speakingWeight * sin(uTime * 38.0) * 0.14 * (0.4 + uAmplitude));
     float speechPulse = speakingWeight * (sin(uTime * 34.0 + vLocalPos.y * 10.0) * 0.16 * (0.5 + uAmplitude * 1.6));
 
     vec3 baseColor = mix(uColorA, uColorB, coreMix);
-    baseColor += uColorAccent * (wave * 0.08 * (1.0 - offlineWeight));
+    baseColor += uColorAccent * (wave * 0.04 * (1.0 - offlineWeight));
     baseColor += uColorB * rimPulse * (1.0 - offlineWeight * 0.35);
-    baseColor += uColorAccent * (specular * (0.36 + 0.16 * thinkingWeight) * (1.0 - offlineWeight * 0.5) + speechPulse);
+    baseColor += uColorAccent * (specular * (0.07 + 0.05 * thinkingWeight) * (1.0 - offlineWeight * 0.5) + speechPulse);
     baseColor = clamp(baseColor, 0.0, 1.0);
 
     gl_FragColor = vec4(baseColor, 0.94);

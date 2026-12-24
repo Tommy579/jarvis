@@ -474,7 +474,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
       id: "agent:deep",
       label: "Raisonnement",
       subtitle: "Analyse profonde",
-      icon: "sparkles",
+      icon: "layers",
       availability: deepAvail,
       tone: "amber",
       model: deepRole?.model ?? "",
@@ -1147,7 +1147,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
         ? `Cycle · ${trSessionDate}`
         : "Résultats & cycles"
       : "Bot trading · En veille",
-    icon: "zap",
+    icon: "chart",
     availability: trAvail,
     status: trIsLive ? "running" : "pending",
     tone: "amber",
@@ -1329,7 +1329,7 @@ export function computeAgentScene(input: AgentSceneInput): AgentScene {
     size: "orchestrator",
     label: "Agent CEO",
     subtitle: `${ceoActiveCount}/${ceoMaxVentures} ventures · ${ceoTotalRev.toFixed(2)} €`,
-    icon: "crown",
+    icon: "briefcase",
     availability: ceoAvail,
     status: ceoIsRunning ? "running" : "pending",
     tone: "violet",

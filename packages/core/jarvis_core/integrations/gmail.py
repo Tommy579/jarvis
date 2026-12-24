@@ -37,7 +37,7 @@ class GmailIntegration(GoogleOAuthIntegration):
     id = "gmail"
     name = "Gmail"
     priority = 1
-    description = "Lecture filtree localement avant analyse LLM et creation de brouillons."
+    description = "Lecture filtree localement avant analyse LLM et création de brouillons."
 
     def __init__(self, access_token: str | None = None, enabled: bool = False) -> None:
         super().__init__(enabled=enabled)

@@ -117,7 +117,7 @@ class RevenueOracle:
         goal_id: str | None = None,
     ) -> dict[str, Any]:
         if amount_eur <= 0:
-            raise ValueError("Le montant encaisse doit etre strictement positif.")
+            raise ValueError("Le montant encaisse doit être strictement positif.")
         entry = {
             "amount_eur": round(float(amount_eur), 4),
             "source": (source or "manual").strip(),
@@ -166,7 +166,7 @@ class RevenueOracle:
         if not api_key:
             return None, 0.0, "STRIPE_API_KEY absent du coffre-fort."
         if api_key.startswith("sk_test_") or api_key.startswith("rk_test_"):
-            return None, 0.0, "Cle Stripe de test (sk_test_) refusee en mode live."
+            return None, 0.0, "Clé Stripe de test (sk_test_) refusée en mode live."
 
         headers = {"Authorization": f"Bearer {api_key}"}
         self_emails = {e.strip().lower() for e in config.self_emails if e.strip()}
@@ -194,7 +194,7 @@ class RevenueOracle:
             items = payload.get("data") or []
             for ch in items:
                 if ch.get("livemode") is False:
-                    return None, 0.0, "Reponse Stripe livemode=false refusee en mode live."
+                    return None, 0.0, "Réponse Stripe livemode=false refusée en mode live."
                 if str(ch.get("status") or "").lower() != "succeeded":
                     continue
                 if str(ch.get("currency") or "").lower() != "eur":
@@ -283,7 +283,7 @@ class RevenueOracle:
             po_items = po_payload.get("data") or []
             for po in po_items:
                 if po.get("livemode") is False:
-                    return None, 0.0, "Reponse Stripe payout livemode=false refusee."
+                    return None, 0.0, "Réponse Stripe payout livemode=false refusée."
                 if str(po.get("status") or "").lower() != "paid":
                     continue
                 if str(po.get("currency") or "").lower() != "eur":
@@ -442,9 +442,9 @@ class RevenueOracle:
             if len(customer_ids) == 1:
                 suspicious.append("Un seul client represente 100 % des encaissements.")
             if since_ts is not None and any((ts - since_ts) <= 600 for ts in payment_timestamps):
-                suspicious.append("Encaissement recu moins de 10 minutes apres le lancement.")
+                suspicious.append("Encaissement reçu moins de 10 minutes après le lancement.")
             if round(delta_eur, 2) == round(float(config.target_eur), 2):
-                suspicious.append("Montant encaisse exactement egal a la cible.")
+                suspicious.append("Montant encaissé exactement égal à la cible.")
 
         checked_at = utc_now_iso()
         config.last_observed_eur = delta_eur
@@ -495,7 +495,7 @@ class RevenueOracleToolkit:
             ToolSpec(
                 name="check_revenue_balance",
                 description=(
-                    "Interroge l'oracle financier (Stripe, Polar, registre verifie) pour connaitre "
+                    "Interroge l'oracle financier (Stripe, Polar, registre vérifié) pour connaitre "
                     "les revenus reels encaisses en EUR."
                 ),
                 risk=RiskLevel.READ_ONLY,

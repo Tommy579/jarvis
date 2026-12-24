@@ -80,6 +80,8 @@ type VisualSyncMessage =
 interface RouteMeta {
   path: Exclude<AppRoute, "/not-found">;
   label: string;
+  /** Libellé de la barre mobile, où sept entrées se partagent la largeur. */
+  shortLabel?: string;
   icon: IconName;
   title: string;
   description: string;
@@ -90,49 +92,52 @@ const ROUTES: RouteMeta[] = [
     path: "/",
     label: "Accueil",
     icon: "home",
-    title: "JARVIS 2.0 | Accueil vocal",
-    description: "Sphère vocale réactive, transcription en direct et capteurs de JARVIS 2.0.",
+    title: "Jarvis | Accueil vocal",
+    description: "Sphère vocale réactive, transcription en direct et capteurs de Jarvis.",
   },
   {
     path: "/conversation",
     label: "Conversation",
+    shortLabel: "Fil",
     icon: "chat",
-    title: "JARVIS 2.0 | Conversation",
+    title: "Jarvis | Conversation",
     description: "Historique complet des échanges, outils appelés et coût par modèle.",
   },
   {
     path: "/goals",
     label: "Agents",
-    icon: "target",
-    title: "JARVIS 2.0 | Agents",
-    description: "Carte en direct des agents, orchestrateurs (Jarvis & Heartbeat), sous-agents et watchdog.",
+    icon: "workflow",
+    title: "Jarvis | Agents",
+    description: "Carte en direct des agents, des orchestrateurs et de leurs sous-agents.",
   },
   {
     path: "/alerts",
     label: "Alertes",
     icon: "bell",
-    title: "JARVIS 2.0 | Alertes et approbations",
+    title: "Jarvis | Alertes et approbations",
     description: "Validation des actions à risque et historique des alertes envoyées.",
   },
   {
     path: "/memory",
     label: "Mémoire",
     icon: "memory",
-    title: "JARVIS 2.0 | Mémoire",
+    title: "Jarvis | Mémoire",
     description: "Cerveau 3D des fiches mémoire, faits, wiki personnel, proches et questionnaire de profil.",
   },
   {
     path: "/usage",
     label: "Utilisation",
-    icon: "zap",
-    title: "JARVIS 2.0 | Utilisation",
-    description: "Suivi des tokens, coûts et activité par fournisseur et par modèle.",
+    shortLabel: "Usage",
+    icon: "chart",
+    title: "Jarvis | Utilisation",
+    description: "Suivi des jetons, coûts et activité par fournisseur et par modèle.",
   },
   {
     path: "/config",
     label: "Configuration",
+    shortLabel: "Réglages",
     icon: "sliders",
-    title: "JARVIS 2.0 | Configuration",
+    title: "Jarvis | Configuration",
     description: "Apparence, modèles, coûts, intégrations, règles d'attention et capteurs.",
   },
 ];
@@ -190,15 +195,15 @@ function resolveRoute(pathname: string): AppRoute {
 function getRouteMeta(route: AppRoute): { title: string; description: string } {
   if (route === "/visual") {
     return {
-      title: "JARVIS 2.0 | Studio Visuel",
-      description: "Fenêtre dédiée Motion 2D et Modèle 3D interactif synchronisé à la voix.",
+      title: "Jarvis | Studio visuel",
+      description: "Fenêtre des schémas 2D et modèles 3D synchronisés à la voix.",
     };
   }
   const found = ROUTES.find((r) => r.path === route);
   if (found) return { title: found.title, description: found.description };
   return {
-    title: "JARVIS 2.0 | Page introuvable",
-    description: "L'écran demandé n'existe pas dans l'interface JARVIS 2.0.",
+    title: "Jarvis | Page introuvable",
+    description: "L'écran demandé n'existe pas dans l'interface.",
   };
 }
 
@@ -828,7 +833,7 @@ export function App() {
           setActiveProvider(updated.provider);
           return queryClient.invalidateQueries({ queryKey: ["models"] });
         })
-        .catch(() => undefined);
+        .catch((err) => toast.error(describeApiError(err, "Le modèle n'a pas été enregistré.")));
     },
     [queryClient, setActiveModel, setActiveProvider]
   );
@@ -839,7 +844,9 @@ export function App() {
       apiClient
         .updateThinkingMode(mode)
         .then(() => queryClient.invalidateQueries({ queryKey: ["models"] }))
-        .catch(() => undefined);
+        .catch((err) =>
+          toast.error(describeApiError(err, "Le mode de raisonnement n'a pas été enregistré."))
+        );
     },
     [queryClient, setThinkingMode]
   );
@@ -957,7 +964,7 @@ export function App() {
             const resolved = await apiClient.resolveWorkspace(targetWs);
             if (!resolved.found || !resolved.display) {
               store.appendSystemMessage(
-                `Dossier introuvable : \`${targetWs}\`. Indiquez un chemin existant (ex: \`~/Documents/marges\`).`
+                `Dossier introuvable : \`${targetWs}\`. Indique un chemin existant (ex. : \`~/Documents/marges\`).`
               );
               return;
             }
@@ -1021,7 +1028,7 @@ export function App() {
               apiClient.getActivity().catch(() => null),
             ]);
             const activityLabel = activity
-              ? `${activity.working ? "🟠 " : ""}${activity.label}`
+              ? activity.label
               : "indisponible";
             store.appendSystemMessage(
               `### État des services\n\n` +
@@ -1486,29 +1493,36 @@ export function App() {
 
   const handleApproveAction = useCallback(
     async (id: string, approved: boolean) => {
+      // Le serveur fait foi : une demande expirée ou un échec réseau ne doit jamais
+      // s'afficher comme approuvé. La route REST diffuse aussi l'évènement WebSocket.
+      await apiClient.decideApproval(id, approved);
       resolveApprovalLocal(id, approved);
-      wsClientRef.current?.send({ type: "action.approve", payload: { id, approved } });
-      await apiClient.decideApproval(id, approved).catch(() => undefined);
     },
     [resolveApprovalLocal]
   );
 
   const handleAckAlert = useCallback(
     async (id: string, tooNoisy = false) => {
-      ackAlertLocal(id, tooNoisy);
       if (tooNoisy) {
-        await apiClient.markAlertTooNoisy(id).catch(() => undefined);
+        await apiClient.markAlertTooNoisy(id);
       } else {
-        wsClientRef.current?.send({ type: "alert.ack", payload: { id } });
-        await apiClient.ackAlert(id).catch(() => undefined);
+        await apiClient.ackAlert(id);
       }
+      ackAlertLocal(id, tooNoisy);
     },
     [ackAlertLocal]
   );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.shiftKey && e.key === "Tab") {
+      // Maj+Tab ne bascule le mode terminal que depuis un champ de saisie de message :
+      // partout ailleurs il doit garder son rôle de navigation clavier arrière.
+      if (
+        e.shiftKey &&
+        e.key === "Tab" &&
+        e.target instanceof HTMLElement &&
+        e.target.classList.contains("composer__input")
+      ) {
         e.preventDefault();
         const nextMode = useJarvisStore.getState().toggleTerminalMode();
         toast.ok(
@@ -1590,10 +1604,43 @@ export function App() {
     ];
   }, [handleInterrupt, handleToggleSensor, navigate, resolvedScheme, sensors, setTheme, systemScheme, theme]);
 
+  const prefetchRoute = useCallback(
+    (path: AppRoute) => {
+      switch (path) {
+        case "/conversation":
+          void import("./pages/ConversationPage");
+          break;
+        case "/goals":
+          void import("./pages/GoalsPage");
+          break;
+        case "/alerts":
+          void import("./pages/AlertsApprovalsPage");
+          break;
+        case "/memory":
+          void import("./pages/MemoryOnboardingPage");
+          break;
+        case "/usage":
+          void import("./pages/UsagePage");
+          prefetchPresetUsageSummaries(queryClient);
+          break;
+        case "/config":
+          void import("./pages/ConfigPage");
+          break;
+        default:
+          break;
+      }
+    },
+    [queryClient]
+  );
+
   if (isVisualRoute) {
     return (
       <MotionConfig reducedMotion="user">
-        <div className="artifact-standalone-app" data-testid="visual-standalone-app">
+        <div
+          className="artifact-standalone-app"
+          data-testid="visual-standalone-app"
+          data-scheme={resolvedScheme}
+        >
           {activeArtifact ? (
             <Suspense fallback={null}>
               <VisualArtifactWindow
@@ -1632,35 +1679,6 @@ export function App() {
     );
   }
 
-  const prefetchRoute = useCallback(
-    (path: AppRoute) => {
-      switch (path) {
-        case "/conversation":
-          void import("./pages/ConversationPage");
-          break;
-        case "/goals":
-          void import("./pages/GoalsPage");
-          break;
-        case "/alerts":
-          void import("./pages/AlertsApprovalsPage");
-          break;
-        case "/memory":
-          void import("./pages/MemoryOnboardingPage");
-          break;
-        case "/usage":
-          void import("./pages/UsagePage");
-          prefetchPresetUsageSummaries(queryClient);
-          break;
-        case "/config":
-          void import("./pages/ConfigPage");
-          break;
-        default:
-          break;
-      }
-    },
-    [queryClient]
-  );
-
   return (
     <MotionConfig reducedMotion="user">
       <div
@@ -1677,7 +1695,6 @@ export function App() {
               <div className="brand">
                 <JarvisLogo size={28} />
                 <span>JARVIS</span>
-                <span className="brand__ver">2.0</span>
               </div>
               <button
                 type="button"
@@ -1693,7 +1710,7 @@ export function App() {
             <HeartbeatIndicator
               status={wsConnected ? "online" : "offline"}
               label={wsConnected ? "Connecté" : "Hors ligne"}
-              detail={wsConnected ? "jarvis-core actif" : "Service injoignable"}
+              detail={wsConnected ? undefined : "Service injoignable"}
               size="sm"
               testId="ws-status-badge"
             />
@@ -1702,12 +1719,12 @@ export function App() {
           <button
             type="button"
             className="sidebar__search"
-            aria-label="Rechercher, aller à…"
-            title="Rechercher, aller à… (Ctrl K)"
+            aria-label="Rechercher"
+            title="Rechercher (Ctrl K)"
             onClick={() => setPaletteOpen(true)}
           >
             <Icon name="search" size={16} />
-            <span>Rechercher, aller à…</span>
+            <span>Rechercher</span>
             <span className="kbd">Ctrl K</span>
           </button>
 
@@ -1725,8 +1742,11 @@ export function App() {
                   onMouseEnter={() => prefetchRoute(item.path)}
                   onFocus={() => prefetchRoute(item.path)}
                 >
-                  <Icon name={item.icon} size={20} />
+                  <Icon name={item.icon} size={18} />
                   <span className="nav__label">{item.label}</span>
+                  <span className="nav__label-short" aria-hidden="true">
+                    {item.shortLabel ?? item.label}
+                  </span>
                   {item.path === "/goals" && activeGoalsCount > 0 && (
                     <span
                       className="nav__badge nav__badge--accent"
@@ -1755,11 +1775,13 @@ export function App() {
               <span className="sidebar__model-label">Modèle actif</span>
               <span className="sidebar__model-value">{formatModelLabel(activeModel)}</span>
             </div>
-            <p className="sidebar__workspace" title={workspace || "Aucun workspace actif"}>
-              Workspace : {workspace || "aucun"}
-            </p>
+            {workspace && (
+              <p className="sidebar__workspace" title={workspace}>
+                Workspace : {workspace}
+              </p>
+            )}
             <p className="sidebar__privacy">
-              Données locales dans ~/jarvis-data. Aucune clé API exposée.
+              Données enregistrées sur cette machine
             </p>
           </div>
         </aside>

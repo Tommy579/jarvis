@@ -5,6 +5,11 @@ import App from "./App";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { AuthGate } from "./components/AuthGate";
 import { installGlobalErrorHandlers } from "./lib/globalErrors";
+import "@fontsource/ibm-plex-sans/latin-400.css";
+import "@fontsource/ibm-plex-sans/latin-500.css";
+import "@fontsource/ibm-plex-sans/latin-600.css";
+import "@fontsource/ibm-plex-mono/latin-400.css";
+import "@fontsource/ibm-plex-mono/latin-500.css";
 import "./styles/theme.css";
 import "./styles/agent-map.css";
 

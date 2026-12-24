@@ -153,13 +153,13 @@ class AutonomousTaskManager:
         if not rec.notify_on_finish:
             return
         if rec.status == "completed":
-            prefix = "✅ Tâche autonome terminée"
+            prefix = "Tâche autonome terminée"
             urgency = UrgencyLevel.IMPORTANT
         elif rec.status == "cancelled":
-            prefix = "🛑 Tâche autonome annulée"
+            prefix = "Tâche autonome annulée"
             urgency = UrgencyLevel.NORMAL
         else:
-            prefix = "⚠️ Échec tâche autonome"
+            prefix = "Échec tâche autonome"
             urgency = UrgencyLevel.URGENT
 
         body = rec.result_summary or rec.error or "(aucun détail)"

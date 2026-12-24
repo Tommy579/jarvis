@@ -246,8 +246,8 @@ class HeartbeatConnector:
     ) -> list[dict[str, Any]]:
         if not cfg.has_supabase:
             raise RuntimeError(
-                f"Supabase non configure pour l'environnement '{cfg.env}' "
-                f"(definir HEARTBEAT_{cfg.env.upper()}_SUPABASE_URL et _SUPABASE_SERVICE_KEY)."
+                f"Supabase non configuré pour l'environnement '{cfg.env}' "
+                f"(définir HEARTBEAT_{cfg.env.upper()}_SUPABASE_URL et _SUPABASE_SERVICE_KEY)."
             )
         url = f"{cfg.supabase_url}/rest/v1/{table}"
         client, should_close = self._get_client()
@@ -273,8 +273,8 @@ class HeartbeatConnector:
     ) -> list[dict[str, Any]]:
         if not cfg.has_supabase:
             raise RuntimeError(
-                f"Supabase non configure pour l'environnement '{cfg.env}' "
-                f"(definir HEARTBEAT_{cfg.env.upper()}_SUPABASE_URL et _SUPABASE_SERVICE_KEY)."
+                f"Supabase non configuré pour l'environnement '{cfg.env}' "
+                f"(définir HEARTBEAT_{cfg.env.upper()}_SUPABASE_URL et _SUPABASE_SERVICE_KEY)."
             )
         url = f"{cfg.supabase_url}/rest/v1/{table}"
         client, should_close = self._get_client()
@@ -303,7 +303,7 @@ class HeartbeatConnector:
                 "ok": False,
                 "env": cfg.env,
                 "configured": False,
-                "error": f"Environnement Heartbeat '{cfg.env}' non configure dans .env.",
+                "error": f"Environnement Heartbeat '{cfg.env}' non configuré dans .env.",
             }
 
         web_status: dict[str, Any] = {"checked": False}
@@ -414,7 +414,7 @@ class HeartbeatConnector:
             return {
                 "ok": False,
                 "env": cfg.env,
-                "error": f"Supabase non configure pour '{cfg.env}'.",
+                "error": f"Supabase non configuré pour '{cfg.env}'.",
             }
 
         since_iso = _iso_utc(_utc_now() - timedelta(hours=max(1, hours)))
@@ -532,7 +532,7 @@ class HeartbeatConnector:
             return {
                 "ok": False,
                 "env": cfg.env,
-                "error": f"Supabase non configure pour '{cfg.env}'.",
+                "error": f"Supabase non configuré pour '{cfg.env}'.",
             }
 
         now = _utc_now()
@@ -646,7 +646,7 @@ class HeartbeatConnector:
             return {
                 "ok": False,
                 "env": cfg.env,
-                "error": f"Supabase non configure pour '{cfg.env}'.",
+                "error": f"Supabase non configuré pour '{cfg.env}'.",
             }
         params: dict[str, str] = {
             "select": "id,monitor_id,kind,started_at,resolved_at,duration_sec,cause,notified_at,recovery_notified_at,monitors(name,slug,kind,state)",
@@ -672,7 +672,7 @@ class HeartbeatConnector:
             return {
                 "ok": False,
                 "env": cfg.env,
-                "error": f"Supabase non configure pour '{cfg.env}'.",
+                "error": f"Supabase non configuré pour '{cfg.env}'.",
             }
         params = {
             "select": "id,monitor_id,incident_id,kind,status,attempts,last_error,next_attempt_at,claimed_at,created_at",
@@ -699,7 +699,7 @@ class HeartbeatConnector:
             return {
                 "ok": False,
                 "env": cfg.env,
-                "error": f"Supabase non configure pour '{cfg.env}'.",
+                "error": f"Supabase non configuré pour '{cfg.env}'.",
             }
 
         try:
@@ -758,7 +758,7 @@ class HeartbeatConnector:
             return {
                 "ok": False,
                 "env": cfg.env,
-                "error": f"Supabase non configure pour '{cfg.env}'.",
+                "error": f"Supabase non configuré pour '{cfg.env}'.",
             }
         try:
             safe_id = _validate_uuid(monitor_id)
@@ -819,7 +819,7 @@ class HeartbeatConnector:
                     "ok": False,
                     "env": "local",
                     "service": service,
-                    "error": "Timeout lors du redemarrage docker compose (45 s).",
+                    "error": "Timeout lors du redémarrage docker compose (45 s).",
                 }
             out = stdout_b.decode("utf-8", errors="replace").strip()
             err = stderr_b.decode("utf-8", errors="replace").strip()
@@ -839,8 +839,8 @@ class HeartbeatConnector:
                 "env": "prod",
                 "service": service,
                 "error": (
-                    "Aucun webhook de redeploy prod configure "
-                    "(definir HEARTBEAT_PROD_REDEPLOY_WEBHOOK_URL dans .env)."
+                    "Aucun webhook de redeploy prod configuré "
+                    "(définir HEARTBEAT_PROD_REDEPLOY_WEBHOOK_URL dans .env)."
                 ),
             }
         headers = {"Content-Type": "application/json"}
@@ -1154,22 +1154,22 @@ def format_heartbeat_webhook_event(
     elif kind == "recovery":
         event_type = "heartbeat.recovery"
         dur = incident.get("duration_sec")
-        dur_part = f" apres {int(dur)}s" if isinstance(dur, (int, float)) else ""
+        dur_part = f" après {int(dur)}s" if isinstance(dur, (int, float)) else ""
         summary = f"Heartbeat : monitor '{mon_name}' retabli (UP){dur_part}"
     elif kind == "digest":
         event_type = "heartbeat.digest"
         count = payload.get("incidents_24h", "?")
-        summary = f"Heartbeat : activite instable sur '{mon_name}' ({count} incidents / 24h)"
+        summary = f"Heartbeat : activité instable sur '{mon_name}' ({count} incidents / 24h)"
     elif kind in ("billing", "billing_alert"):
         event_type = "heartbeat.billing_alert"
-        detail = str(payload.get("message") or payload.get("event_type") or "evenement Stripe")
+        detail = str(payload.get("message") or payload.get("event_type") or "évènement Stripe")
         summary = f"Heartbeat Billing : {detail}"
     elif kind == "worker_stalled":
         event_type = "heartbeat.worker_stalled"
-        summary = str(payload.get("message") or "Heartbeat : worker bloque ou inactif")
+        summary = str(payload.get("message") or "Heartbeat : worker bloqué ou inactif")
     else:
         event_type = f"heartbeat.{kind}"
-        summary = str(payload.get("message") or f"Heartbeat : evenement '{kind}' sur {mon_name}")
+        summary = str(payload.get("message") or f"Heartbeat : évènement '{kind}' sur {mon_name}")
 
     sent_at = str(payload.get("sent_at") or "").strip()
     dedup_token = (delivery_id or "").strip() or (f"{kind}:{mon_name}:{sent_at}" if sent_at else "")
@@ -1207,7 +1207,7 @@ def format_daily_digest(
         (
             f"Monitors : {monitors.get('total', 0)} total "
             f"({by_state.get('UP', 0)} UP, {by_state.get('DOWN', 0)} DOWN, "
-            f"{by_state.get('LATE', 0)} LATE, {monitors.get('needs_review', 0)} a verifier)."
+            f"{by_state.get('LATE', 0)} LATE, {monitors.get('needs_review', 0)} a vérifier)."
         ),
         (
             f"Incidents : {incidents.get('open_count', 0)} ouvert(s), "

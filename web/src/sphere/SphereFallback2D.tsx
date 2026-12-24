@@ -186,7 +186,7 @@ export function SphereFallback2D({
   return (
     <canvas
       ref={canvasRef}
-      aria-label={`Sphere JARVIS en mode Canvas 2D (${sphereState})`}
+      aria-label={`Sphère vocale (${getStateVisualConfig(sphereState, theme).label})`}
       style={{ width: "100%", height: "100%", display: "block" }}
     />
   );

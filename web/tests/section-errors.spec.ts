@@ -63,7 +63,7 @@ test.describe("Erreurs API par section", () => {
 
     await page.goto("/config");
     await expect(
-      page.getByRole("heading", { name: "Modèles, Intégrations, Règles et Capteurs" })
+      page.getByRole("heading", { name: "Configuration", exact: true })
     ).toBeVisible();
 
     await expect(page.getByTestId("section-error-goals")).toHaveCount(0);

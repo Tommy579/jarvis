@@ -294,10 +294,10 @@ def test_doctor_warns_on_world_readable_data(tmp_path: Path) -> None:
     data.mkdir()
     os.chmod(data, 0o755)
     checks = {c.name: c for c in collect_checks(data, tmp_path, tmp_path / ".env")}
-    assert checks["permissions donnees"].status == "warn"
+    assert checks["permissions données"].status == "warn"
     os.chmod(data, 0o700)
     checks = {c.name: c for c in collect_checks(data, tmp_path, tmp_path / ".env")}
-    assert checks["permissions donnees"].status == "ok"
+    assert checks["permissions données"].status == "ok"
 
 
 # --- O-07 : outils fichiers et dossiers prives de Jarvis -----------------------

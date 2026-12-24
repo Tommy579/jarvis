@@ -48,7 +48,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setSubmitting(false);
     if (!ok) {
       clearAuthToken();
-      setError("Jeton refuse par jarvis-core. Verifie JARVIS_API_TOKEN dans .env.");
+      setError("Jeton refusé par jarvis-core. Vérifie JARVIS_API_TOKEN dans .env.");
       return;
     }
     setValue("");
@@ -67,10 +67,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
       <div className="auth-gate">
         <form className="card stack auth-gate__card" onSubmit={onSubmit} data-testid="auth-gate">
           <div className="card__head">
-            <h1 className="card__title">Jeton d&apos;acces requis</h1>
+            <h1 className="card__title">Jeton d&apos;accès requis</h1>
           </div>
           <p className="muted">
-            Le service jarvis-core exige le jeton defini dans <span className="mono">.env</span>{" "}
+            Le service jarvis-core exige le jeton défini dans <span className="mono">.env</span>{" "}
             (<span className="mono">JARVIS_API_TOKEN</span>). Il est aussi fourni automatiquement
             quand tu lances JARVIS avec <span className="mono">make run</span>.
           </p>
@@ -88,8 +88,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
               autoFocus
               value={value}
               onChange={(event) => setValue(event.target.value)}
-              placeholder="colle ici la valeur de JARVIS_API_TOKEN"
-              aria-label="Jeton d'acces jarvis-core"
+              placeholder="Valeur de JARVIS_API_TOKEN"
+              aria-label="Jeton d'accès jarvis-core"
             />
           </label>
           <div className="cluster">
@@ -98,7 +98,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
               className="btn btn--primary"
               disabled={submitting || value.trim().length === 0}
             >
-              {submitting ? "Verification…" : "Se connecter"}
+              {submitting ? "Vérification…" : "Se connecter"}
             </button>
             {getAuthToken() && (
               <button

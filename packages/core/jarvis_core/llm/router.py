@@ -697,9 +697,9 @@ class LLMRouter:
         if not candidates:
             if require_trusted:
                 raise ProviderError(
-                    f"Aucun fournisseur de confiance disponible pour les donnees tres privees (role '{role}')."
+                    f"Aucun fournisseur de confiance disponible pour les données très privées (role '{role}')."
                 )
-            raise ProviderError(f"Aucun fournisseur configure pour le role '{role}'.")
+            raise ProviderError(f"Aucun fournisseur configuré pour le role '{role}'.")
         max_attempts = (
             max(MAX_FALLBACK_ATTEMPTS, len(route.fallback) + 1)
             if role == "hocs"
@@ -778,7 +778,7 @@ class LLMRouter:
 
         err_summary = " | ".join(attempt_errors) if attempt_errors else str(last_err)
         raise ProviderError(
-            f"Echec de tous les modeles pour le role '{role}' : {err_summary}"
+            f"Échec de tous les modèles pour le role '{role}' : {err_summary}"
         ) from last_err
 
     async def stream(
@@ -812,9 +812,9 @@ class LLMRouter:
         if not candidates:
             if require_trusted:
                 raise ProviderError(
-                    f"Aucun fournisseur de confiance disponible pour les donnees tres privees (role '{role}')."
+                    f"Aucun fournisseur de confiance disponible pour les données très privées (role '{role}')."
                 )
-            raise ProviderError(f"Aucun fournisseur configure pour le role '{role}'.")
+            raise ProviderError(f"Aucun fournisseur configuré pour le role '{role}'.")
         max_attempts = (
             max(MAX_FALLBACK_ATTEMPTS, len(route.fallback) + 1)
             if role == "hocs"
@@ -898,5 +898,5 @@ class LLMRouter:
 
         err_summary = " | ".join(attempt_errors) if attempt_errors else str(last_err)
         raise ProviderError(
-            f"Echec du streaming sur tous les modeles ({role}) : {err_summary}"
+            f"Échec du streaming sur tous les modèles ({role}) : {err_summary}"
         ) from last_err

@@ -154,7 +154,7 @@ export function MemoryOnboardingPage() {
   const handleAddFact = async (e: FormEvent) => {
     e.preventDefault();
     if (!newFactText.trim()) {
-      toast.error("Saisissez le texte du fait avant de l'ajouter.");
+      toast.error("Saisis le texte du fait avant de l'ajouter.");
       return;
     }
     try {
@@ -348,7 +348,7 @@ export function MemoryOnboardingPage() {
           </button>
           <button
             type="button"
-            className="btn btn--primary"
+            className="btn"
             onClick={() => handleExport("md")}
           >
             <Icon name="download" size={15} />
@@ -458,7 +458,7 @@ export function MemoryOnboardingPage() {
             {factsQuery.isLoading && <Skeleton lines={4} />}
             {!factsQuery.isLoading && !factsQuery.isError && allFacts.length === 0 && (
               <EmptyState title="Aucun fait enregistré pour ces critères.">
-                Ajoutez un fait ci-dessus ou élargissez la recherche.
+                Ajoute un fait ci-dessus ou élargis la recherche.
               </EmptyState>
             )}
             {visibleFacts.length > 0 && (
@@ -754,7 +754,7 @@ export function MemoryOnboardingPage() {
               e.preventDefault();
               const cleanName = personName.trim();
               if (!cleanName) {
-                toast.error("Saisissez un nom avant d'ajouter une personne.");
+                toast.error("Saisis un nom avant d'ajouter une personne.");
                 return;
               }
               try {
@@ -790,7 +790,7 @@ export function MemoryOnboardingPage() {
               <input
                 type="text"
                 className="input"
-                placeholder="Relation (ex : ami, famille, collegue)"
+                placeholder="Relation (ex : ami, famille, collègue)"
                 aria-label="Relation"
                 value={personRelation}
                 onChange={(e) => setPersonRelation(e.target.value)}
@@ -798,7 +798,7 @@ export function MemoryOnboardingPage() {
               <input
                 type="text"
                 className="input mono"
-                placeholder="Anniversaire (YYYY-MM-DD, optionnel)"
+                placeholder="Anniversaire (AAAA-MM-JJ, optionnel)"
                 aria-label="Anniversaire"
                 value={personBirthday}
                 onChange={(e) => setPersonBirthday(e.target.value)}
@@ -806,7 +806,7 @@ export function MemoryOnboardingPage() {
               <input
                 type="text"
                 className="input"
-                placeholder="Contact (email / telephone)"
+                placeholder="Contact (e-mail ou téléphone)"
                 aria-label="Contact"
                 value={personContact}
                 onChange={(e) => setPersonContact(e.target.value)}
@@ -992,7 +992,7 @@ export function MemoryOnboardingPage() {
       {tab === "import" && (
         <div className="stack">
           <div className="card stack">
-            <div className="card__subhead">Importer des messages & archives personnelles</div>
+            <div className="card__subhead">Importer des messages et des archives</div>
             <p className="muted" style={{ fontSize: "var(--fs-sm)", margin: 0 }}>
               Importe un export Instagram (JSON/ZIP), WhatsApp (.txt/.zip), iMessage (chat.db/JSON),
               ChatGPT/Claude (conversations.json) ou des notes (.md/.txt) pour enrichir ton profil

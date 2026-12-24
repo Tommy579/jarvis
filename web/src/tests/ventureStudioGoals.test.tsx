@@ -21,6 +21,8 @@ const SAMPLE_OVERVIEW: VentureStudioOverview = {
     kill_after_days_no_traction: 4,
     min_hours_before_pivot: 12,
     min_hours_between_pivots: 12,
+    require_idea_approval: true,
+    idea_approval_timeout_seconds: 300,
     allowed_venture_types: ["micro_saas", "dev_tool", "tiktok_channel"],
   },
   active_ventures_count: 1,

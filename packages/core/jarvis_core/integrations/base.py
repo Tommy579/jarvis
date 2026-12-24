@@ -187,7 +187,7 @@ _OAUTH_REFRESH_CONFIG: dict[str, tuple[str, str, str, str, str]] = {
 def write_secret_env_0600(env_path: Path, key: str, value: str) -> None:
     """Ecrit une cle dans .env en garantissant des permissions strictes 0600 avant et apres ecriture."""
     if not key or any(ch in key for ch in ("\x00", "\n", "\r", "=")):
-        raise ValueError("Cle d'environnement invalide.")
+        raise ValueError("Clé d'environnement invalide.")
     if any(ch in value for ch in ("\x00", "\n", "\r")):
         raise ValueError("Valeur d'environnement invalide (retour chariot ou octet nul interdit).")
     env_path.parent.mkdir(parents=True, exist_ok=True)
@@ -207,7 +207,7 @@ def write_secret_env_0600(env_path: Path, key: str, value: str) -> None:
 def delete_secret_env_0600(env_path: Path, key: str) -> None:
     """Supprime une cle de .env en conservant des permissions strictes 0600."""
     if not key or any(ch in key for ch in ("\x00", "\n", "\r", "=")):
-        raise ValueError("Cle d'environnement invalide.")
+        raise ValueError("Clé d'environnement invalide.")
     if not env_path.is_file():
         return
     unset_key(str(env_path), key)

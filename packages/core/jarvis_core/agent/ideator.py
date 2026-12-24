@@ -55,8 +55,10 @@ _GENERIC_SPAM_CHANNELS: frozenset[str] = frozenset(
 
 _DEFAULT_IDEATOR_CRITERIA = (
     "Contraintes produit (micro_saas, dev_tool, digital_product) : "
-    "achat unique 5 a 19 EUR via Polar Checkout Link / License Key (zéro don, PWYW ou abonnement pur V1), "
-    "Zero-Auth Pay-to-Export (apercu concret gratuit sans compte -> paiement Polar debloque export/correctif), "
+    "SaaS grand public / petites entreprises bien organise et 'zero effort' (l'utilisateur n'a presque rien a faire), "
+    "personal branding soigne et design anti-slop IA, pub humaine et organique (Instagram/TikTok avant-apres + email apres warm-up anti-spam), "
+    "achat unique 5 a 19 EUR via Polar Checkout Link / License Key (zero don, PWYW ou abonnement pur V1), "
+    "Zero-Auth Pay-to-Export (apercu concret gratuit sans compte -> paiement Polar debloque export HD/pack complet), "
     "100% Cloudflare Edge stateless (Pages + Workers < 6h), >= 2 canaux cibles non-spam, "
     "rejet des wrappers IA generiques/marketplaces/CLI gratuits, score >= 8/10 et kill_criteria chiffre."
 )
@@ -155,11 +157,14 @@ class VentureProposal(BaseModel):
     name: str = Field(min_length=3, max_length=120)
     venture_type: VentureType = "micro_saas"
     problem_statement: str = Field(min_length=10, max_length=600)
+    target_audience: str = Field(default="", max_length=240)
+    branding_direction: str = Field(default="", max_length=320)
     paid_offer_price_eur: float = Field(default=9.0, ge=0.0, le=500.0)
     billing_type: Literal["one_time", "recurring_monthly"] = "one_time"
     paywall_preview: str = Field(default="", max_length=300)
     edge_architecture: str = Field(default="Cloudflare Pages + Workers (stateless)", max_length=200)
     distribution_channels: list[str] = Field(default_factory=list)
+    promo_kit_plan: list[str] = Field(default_factory=list)
     first_48h_plan: list[str] = Field(default_factory=list)
     kill_criteria: str = Field(
         default="0 vente apres 50 visiteurs cibles ou 0 visiteur apres 48h et 2 pivots de distribution.",
@@ -173,6 +178,7 @@ class VentureProposal(BaseModel):
         self.distribution_channels = [
             str(c).strip() for c in self.distribution_channels if str(c).strip()
         ][:5]
+        self.promo_kit_plan = [str(s).strip() for s in self.promo_kit_plan if str(s).strip()][:5]
         self.first_48h_plan = [str(s).strip() for s in self.first_48h_plan if str(s).strip()][:6]
         return self
 
@@ -254,56 +260,82 @@ def validate_proposal(
 
 _FALLBACK_IDEAS: list[dict[str, Any]] = [
     {
-        "name": "CronGuard Webhook Audit",
-        "venture_type": "dev_tool",
-        "problem_statement": (
-            "Audit instantane de payloads et headers webhook Stripe/GitHub/Shopify "
-            "detectant signatures invalides, retries casses et timeouts sans creer de compte."
-        ),
-        "paid_offer_price_eur": 9.0,
-        "billing_type": "one_time",
-        "paywall_preview": "Score de fiabilite + 3 premieres erreurs gratuites sans compte ; Polar debloque le correctif Worker pret a coller et l'export curl/JSON.",
-        "edge_architecture": "Cloudflare Pages + Worker stateless",
-        "distribution_channels": [
-            "Reponses ciblees GitHub Discussions/Issues webhooks",
-            "Pages longue traine 'debug stripe webhook signature'",
-            "Courte demo video avant/apres sur Dev.to",
-        ],
-        "first_48h_plan": [
-            "Deployer l'analyseur statique + Worker de verification sur Cloudflare Pages.",
-            "Brancher Polar Checkout Link achat unique 9 EUR pour debloquer le correctif complet.",
-            "Repondre a 10 fils concrets d'erreurs webhook avec un lien vers l'audit gratuit.",
-        ],
-        "kill_criteria": "0 vente apres 50 visiteurs cibles ou 0 visiteur apres 48h et 2 pivots de distribution.",
-        "score_breakdown": {
-            "pain_urgency": 2,
-            "paywall_clarity": 2,
-            "edge_simplicity": 2,
-            "distribution_credibility": 2,
-            "differentiation": 1,
-        },
-        "score": 9,
-    },
-    {
-        "name": "SPF DKIM DMARC Fixer",
+        "name": "MotionAds Studio",
         "venture_type": "micro_saas",
         "problem_statement": (
-            "Diagnostic DNS delivrabilite email B2B/freelance sans login affichant les 3 premieres "
-            "erreurs bloquantes et generant les enregistrements DNS exacts a copier."
+            "Studio de motion design 'zero effort' pour petites entreprises, createurs et particuliers "
+            "vendant un produit : deposez 1 photo et un prix, choisissez une ambiance, et obtenez "
+            "en 1 clic des visuels et courtes animations pub pretes pour Instagram, TikTok et stories."
+        ),
+        "target_audience": "Petites entreprises, vendeurs e-commerce/Vinted/boutiques locales et particuliers vendant un produit.",
+        "branding_direction": (
+            "Direction editoriale haut de gamme sur fond ardoise/creme, typographie geometrique nette, "
+            "demonstration animee reelle des l'arrivee, zero degrade violet ni cliche slop IA."
         ),
         "paid_offer_price_eur": 12.0,
         "billing_type": "one_time",
-        "paywall_preview": "Score delivrabilite + 3 erreurs gratuites sans compte ; Polar 12 EUR debloque la zone DNS corrigee prete pour Cloudflare/OVH.",
-        "edge_architecture": "Cloudflare Pages + Worker DoH stateless",
+        "paywall_preview": (
+            "Apercu anime temps reel gratuit avec filigrane sans compte ; Polar 12 EUR debloque "
+            "l'export HD sans filigrane aux formats 9:16 (TikTok/Reels), 1:1 et 4:5."
+        ),
+        "edge_architecture": "Cloudflare Pages + Worker stateless + rendu Canvas/WebM cote client",
         "distribution_channels": [
-            "Reponses ciblees forums cold-email & IndieHackers",
-            "Pages longue traine 'fix dmarc alignment cloudflare'",
-            "Annuaires outils SEO/emailing",
+            "Reels Instagram et TikTok organiques avant/apres (1 photo simple -> pub animee en 10s)",
+            "Emailing humain cible vers boutiques locales/createurs apres warm-up progressif anti-spam",
+            "Pages longue traine 'creer pub video produit sans logiciel'",
+        ],
+        "promo_kit_plan": [
+            "Protocole warm-up email 7 jours (SPF/DKIM/DMARC, 5 -> 20 envois humains/jour) + 3 emails courts non-spam.",
+            "3 scripts Reels Instagram / TikTok organiques avant/apres montrant une photo produit transformee en pub.",
         ],
         "first_48h_plan": [
-            "Construire le verificateur DNS via Cloudflare Worker DoH et apercu partiel.",
-            "Configurer Polar Checkout Link achat unique 12 EUR pour l'export DNS complet.",
-            "Publier 2 pages longue traine et repondre a des fils d'emails en spam.",
+            "Deployer l'atelier MotionAds Studio (upload 1 photo + 5 templates motion design soignes) sur Cloudflare Pages.",
+            "Brancher Polar Checkout Link achat unique 12 EUR pour l'export HD sans filigrane.",
+            "Generer PROMO_KIT.md (warm-up email + scripts Reels/TikTok organiques) et publier 2 demos avant/apres.",
+        ],
+        "kill_criteria": "0 vente apres 50 visiteurs cibles ou 0 visiteur apres 48h et 2 pivots de distribution.",
+        "score_breakdown": {
+            "pain_urgency": 2,
+            "paywall_clarity": 2,
+            "edge_simplicity": 2,
+            "distribution_credibility": 2,
+            "differentiation": 2,
+        },
+        "score": 10,
+    },
+    {
+        "name": "VendeurExpress Pack Visuel",
+        "venture_type": "micro_saas",
+        "problem_statement": (
+            "Transforme sans effort une simple photo prise au telephone en galerie produit professionnelle "
+            "(fond studio propre, recadrage multi-plateformes, mise en scene prix/badges) prete a poster "
+            "pour vendre plus vite sur Vinted, Leboncoin, Shopify ou Instagram."
+        ),
+        "target_audience": "Particuliers, vendeurs Vinted/Leboncoin, artisans et petites boutiques en ligne.",
+        "branding_direction": (
+            "Vitrine claire facon studio photo minimaliste (blanc casse, noir encre, accent terracotta), "
+            "comparateur avant/apres interactif, zero surcharge visuelle IA."
+        ),
+        "paid_offer_price_eur": 9.0,
+        "billing_type": "one_time",
+        "paywall_preview": (
+            "Apercu avant/apres gratuit sur 1 photo sans inscription ; Polar 9 EUR debloque le pack "
+            "HD complet (carrousel 5 visuels + story promo + miniature)."
+        ),
+        "edge_architecture": "Cloudflare Pages + Worker stateless + traitement image client-side",
+        "distribution_channels": [
+            "Videos courtes TikTok/Instagram avant/apres sur de vrais objets du quotidien",
+            "Emailing cible vers artisans et petits commercants apres warm-up d'adresse",
+            "Groupes vendeurs et pages longue traine 'ameliorer photo produit vente en ligne'",
+        ],
+        "promo_kit_plan": [
+            "Checklist warm-up email progressif anti-spam + 3 messages personnels pour boutiques/artisans.",
+            "Scripts TikTok & Reels organiques filmables au telephone en 20 secondes.",
+        ],
+        "first_48h_plan": [
+            "Deployer le studio photo produit en 1 clic sur Cloudflare Pages avec comparateur avant/apres.",
+            "Configurer Polar Checkout Link achat unique 9 EUR pour l'export du pack HD complet.",
+            "Produire PROMO_KIT.md (email warm-up + idees Reels/TikTok) et partager 2 demos concretes.",
         ],
         "kill_criteria": "0 vente apres 50 visiteurs cibles ou 0 visiteur apres 48h et 2 pivots de distribution.",
         "score_breakdown": {
@@ -316,82 +348,108 @@ _FALLBACK_IDEAS: list[dict[str, Any]] = [
         "score": 9,
     },
     {
-        "name": "CSP & Security Headers Kit",
+        "name": "BrandKit Instant",
         "venture_type": "digital_product",
         "problem_statement": (
-            "Audit express des en-tetes HTTP de securite (CSP, HSTS, CORS) avec apercu des failles "
-            "et pack de configuration Cloudflare Workers/_headers pret pour la prod."
+            "Genere en 2 clics une identite visuelle coherente et prete a l'emploi (palette, duo de polices, "
+            "bannieres Instagram/TikTok/LinkedIn, carte de visite et en-tete site) pour toute personne "
+            "qui veut une image de marque pro sans rien connaitre au design."
         ),
-        "paid_offer_price_eur": 7.0,
+        "target_audience": "Independants, createurs, coaches, petites entreprises et porteurs de projet.",
+        "branding_direction": (
+            "Presentation galerie de marque facon agence de design suisse, exemples reels interactifs, "
+            "hierarchie typographique stricte, aucun cliché slop IA."
+        ),
+        "paid_offer_price_eur": 11.0,
         "billing_type": "one_time",
-        "paywall_preview": "Note A-F + 3 failles gratuites sans compte ; Polar 7 EUR debloque le fichier _headers + snippet Worker complet.",
-        "edge_architecture": "Cloudflare Pages + Worker fetch stateless",
+        "paywall_preview": (
+            "Previsualisation en direct de votre marque sur 4 supports sans compte ; Polar 11 EUR "
+            "debloque le ZIP complet (SVG/PNG haute definition + guide PDF + variables CSS)."
+        ),
+        "edge_architecture": "Cloudflare Pages + Worker stateless",
         "distribution_channels": [
-            "Reponses StackOverflow / Reddit r/webdev sur erreurs CSP",
-            "Pages longue traine 'cloudflare pages _headers csp generator'",
+            "Carrousels Instagram et Reels TikTok 'refonte de marque en 30 secondes'",
+            "Emailing organique chauffe aupres de jeunes independants et commercants",
+            "Pages longue traine 'creer kit identite visuelle marque rapidement'",
+        ],
+        "promo_kit_plan": [
+            "Plan de warm-up email anti-spam + sequences humaines courtes axees valeur.",
+            "3 formats Reels/TikTok organiques de relooking express d'une marque locale.",
         ],
         "first_48h_plan": [
-            "Deployer l'analyseur d'en-tetes HTTP en Worker stateless sur Cloudflare.",
-            "Creer le checkout Polar achat unique 7 EUR pour le pack _headers pret a l'emploi.",
-            "Partager une demo video avant/apres sur 2 fils d'erreur CSP.",
+            "Deployer le generateur BrandKit Instant sur Cloudflare Pages avec apercu live.",
+            "Brancher Polar Checkout Link achat unique 11 EUR pour le telechargement du pack complet.",
+            "Rediger PROMO_KIT.md (warm-up email + scripts Instagram/TikTok) et publier 2 exemples reels.",
         ],
         "kill_criteria": "0 vente apres 50 visiteurs cibles ou 0 visiteur apres 48h et 2 pivots de distribution.",
         "score_breakdown": {
             "pain_urgency": 2,
             "paywall_clarity": 2,
             "edge_simplicity": 2,
-            "distribution_credibility": 1,
+            "distribution_credibility": 2,
             "differentiation": 1,
         },
-        "score": 8,
+        "score": 9,
     },
     {
-        "name": "Tech Radar Shorts Daily",
+        "name": "PubOrganique Shorts",
         "venture_type": "tiktok_channel",
         "problem_statement": (
-            "Chaine TikTok automatisee de formats courts expliquant 1 outil dev ou IA "
-            "concret par video avec lien bio vers un guide payant."
+            "Chaine TikTok & Reels organique montrant des transformations visuelles avant/apres "
+            "de produits du quotidien en publicites professionnelles en 15 secondes, avec lien bio vers l'outil."
         ),
-        "paid_offer_price_eur": 5.0,
+        "target_audience": "Grand public, createurs, petits commercants et vendeurs en ligne.",
+        "branding_direction": "Montage rythme, sobre et ultra-lisible, focus 100% sur le resultat visuel.",
+        "paid_offer_price_eur": 9.0,
         "billing_type": "one_time",
-        "distribution_channels": ["TikTok", "Lien bio vers checkout"],
+        "distribution_channels": ["TikTok organique", "Instagram Reels", "Lien bio vers checkout"],
         "first_48h_plan": [
-            "Produire 3 scripts courts a forte retention et publier la premiere video.",
-            "Mesurer les vues initiales via get_funnel_metrics et ajuster le hook.",
+            "Produire 3 scripts courts avant/apres a forte retention et publier la premiere video.",
+            "Mesurer les vues initiales via get_funnel_metrics et ajuster le hook visuel.",
         ],
         "kill_criteria": "Moyenne sous 200 vues apres 4 jours et 0 clic sortant.",
         "score": 8,
     },
     {
-        "name": "OpenAPI Edge Mock & Validator",
+        "name": "LaunchPage Polish Kit",
         "venture_type": "dev_tool",
         "problem_statement": (
-            "Valide un schema OpenAPI et detecte les breaking changes sans compte, "
-            "avec export payant d'un Worker mock Cloudflare complet pret a deployer."
+            "Audit express anti-slop IA et refonte instantanee de page d'accueil produit (contraste, "
+            "hierarchie visuelle, vitesse, personal branding) avec apercu avant/apres sans compte "
+            "et export du bundle HTML/CSS pret pour Cloudflare Pages."
         ),
-        "paid_offer_price_eur": 15.0,
+        "target_audience": "Createurs de produits, freelances et petites equipes lancant un site vitrine.",
+        "branding_direction": "Interface editoriale sobre, avant/apres cote a cote, zero surcharge.",
+        "paid_offer_price_eur": 9.0,
         "billing_type": "one_time",
-        "paywall_preview": "3 premieres erreurs OpenAPI + apercu 2 routes gratuites ; Polar 15 EUR debloque le bundle Worker mock complet.",
+        "paywall_preview": (
+            "Score personal branding + 3 corrections visuelles gratuites sans compte ; Polar 9 EUR "
+            "debloque la section hero refondue et les tokens CSS prets a deployer."
+        ),
         "edge_architecture": "Cloudflare Pages + Worker stateless",
         "distribution_channels": [
-            "Annuaires outils API/OpenAPI",
-            "Pages longue traine 'openapi mock cloudflare worker'",
-            "Reponses ciblees GitHub Discussions OpenAPI",
+            "Reels Instagram / TikTok avant-apres sur des sites vitrines courants",
+            "Emailing cible apres warm-up vers fondateurs et independants",
+            "Pages longue traine 'ameliorer design landing page conversion'",
+        ],
+        "promo_kit_plan": [
+            "Protocole warm-up email progressif anti-spam + 3 messages d'audit bienveillants.",
+            "2 demos video courtes avant/apres montrant le passage d'un site generique a une vitrine soignee.",
         ],
         "first_48h_plan": [
-            "Implementer le parseur OpenAPI client-side avec apercu gratuit 3 erreurs.",
-            "Ajouter le lien Polar achat unique 15 EUR pour exporter le Worker complet.",
-            "Publier sur 2 annuaires API et 2 fils de discussion OpenAPI.",
+            "Deployer l'auditeur visuel anti-slop et comparateur avant/apres sur Cloudflare Pages.",
+            "Ajouter Polar Checkout Link achat unique 9 EUR pour l'export du kit CSS/HTML complet.",
+            "Preparer PROMO_KIT.md et publier 2 demonstrations avant/apres.",
         ],
         "kill_criteria": "0 vente apres 50 visiteurs cibles ou 0 visiteur apres 48h et 2 pivots de distribution.",
         "score_breakdown": {
             "pain_urgency": 2,
             "paywall_clarity": 2,
             "edge_simplicity": 2,
-            "distribution_credibility": 1,
+            "distribution_credibility": 2,
             "differentiation": 1,
         },
-        "score": 8,
+        "score": 9,
     },
 ]
 
@@ -617,24 +675,30 @@ class StrategicIdeator:
         if self.router is not None:
             avoid_names = [v.name for v in ventures[-20:]]
             prompt = (
-                "Tu es le stratege d'un Venture Studio autonome. "
-                f"Propose {min(3, count + 1)} idees de micro-projets rentables en JSON strict (liste d'objets).\n"
+                "Tu es le stratege d'un Venture Studio autonome oriente grand public, createurs et petites entreprises. "
+                f"Propose {min(3, count + 1)} idees de SaaS rentables, bien organises et 'zero effort' "
+                "(l'utilisateur n'a presque rien a faire pour obtenir un resultat qui donne envie, ex. studio de motion design "
+                "creant des visuels pub produit) en JSON strict (liste d'objets).\n"
                 f"Types autorises UNIQUEMENT : {', '.join(preferred_types)}.\n"
                 f"Capacites actives : stripe_live={caps.has_stripe_live}, polar={caps.has_polar}, "
                 f"cloudflare={caps.has_cloudflare}, vercel={caps.has_vercel}, tiktok={caps.has_tiktok}, "
                 f"can_buy_domain={caps.can_buy_domain}.\n\n"
                 f"{criteria_text}\n\n"
                 + (
-                    f"Projets existants ou tues a NE PAS repeter : {', '.join(avoid_names)}.\n"
+                    f"Projets existants, tues ou refuses a NE PAS repeter : {', '.join(avoid_names)}.\n"
                     if avoid_names
                     else ""
                 )
                 + (f"Lecons passees : {'; '.join(lesson_list[-8:])}.\n" if lesson_list else "")
                 + "Champs JSON requis par objet : name, venture_type, problem_statement, "
+                "target_audience (audience large, pas une micro-niche obscure), "
+                "branding_direction (identite visuelle soignee, anti-slop IA), "
                 "paid_offer_price_eur (entre 5.0 et 19.0 pour produits), billing_type ('one_time'), "
                 "paywall_preview, edge_architecture ('Cloudflare Pages + Workers (stateless)'), "
-                "distribution_channels (liste >= 2 canaux cibles non-spam), first_48h_plan (liste), "
-                "kill_criteria (chiffre), score_breakdown ({pain_urgency, paywall_clarity, edge_simplicity, "
+                "distribution_channels (liste >= 2 canaux humains/organiques : Instagram, TikTok, email apres warm-up anti-spam...), "
+                "promo_kit_plan (liste d'actions concretes de pub humaine/organique + warm-up email), "
+                "first_48h_plan (liste), kill_criteria (chiffre), "
+                "score_breakdown ({pain_urgency, paywall_clarity, edge_simplicity, "
                 "distribution_credibility, differentiation} chacun 0..2), score (0..10, >= 8)."
             )
             raw = await self._call_llm(prompt)

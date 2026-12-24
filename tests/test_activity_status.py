@@ -62,7 +62,7 @@ def test_objectif_en_cours_est_du_travail(tmp_path: Path) -> None:
     assert activity["working"] is True
     assert activity["goals"] == 1
     assert "Preparer le rapport" in activity["label"]
-    assert "42%" in activity["label"]
+    assert "42 %" in activity["label"]
 
 
 def test_tache_autonome_en_cours_est_du_travail(tmp_path: Path) -> None:
@@ -88,11 +88,10 @@ def test_statut_telegram_montre_l_activite_et_plus_les_mcp(tmp_path: Path) -> No
     assert "Activité" in text
     assert "Preparer le rapport" in text
     assert "Serveurs MCP" not in text
-    assert "🟠" in text
+    assert "en cours" in text
 
 
 def test_statut_telegram_au_repos(tmp_path: Path) -> None:
     text = _tg_format_status(_state(tmp_path, [], []))
     assert "Activité" in text
     assert "au repos" in text
-    assert "🟠" not in text

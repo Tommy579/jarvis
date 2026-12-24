@@ -53,7 +53,7 @@ def test_init_sandbox_generates_token_and_hash_idempotently(tmp_path: Path, caps
 
     out1 = capsys.readouterr().out
     assert token not in out1
-    assert "Prerequis Oracle live incomplets" in out1
+    assert "Prérequis Oracle live incomplets" in out1
 
     # Idempotence : le 2e appel conserve exactement le meme jeton
     rc2 = run_init_sandbox(
@@ -267,7 +267,7 @@ def test_launch_refuses_when_oracle_not_ready_and_succeeds_when_ready(
         secret_store=store,
     )
     assert rc_refused == 1
-    assert "refuse" in capsys.readouterr().out.lower()
+    assert "refusé" in capsys.readouterr().out.lower()
 
     fake_run_ok, fake_get_ok = _make_preflight_mocks(vault_keys=[{"key": "stripe_api_key"}])
     posted: dict[str, Any] = {}

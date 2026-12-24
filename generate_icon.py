@@ -53,9 +53,11 @@ def create_ico() -> None:
         size = 256
         img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
         draw = ImageDraw.Draw(img)
-        draw.rounded_rectangle([0, 0, size - 1, size - 1], radius=64, fill="#0F141B")
-        draw.arc([24, 24, 232, 232], start=25, end=315, fill="#38BDF8", width=18)
-        draw.ellipse([101, 101, 155, 155], fill="#38BDF8")
+        draw.rounded_rectangle([0, 0, size - 1, size - 1], radius=56, fill="#1b1d20")
+        ink = "#f2f3f4"
+        draw.rectangle([150, 46, 178, 154], fill=ink)
+        draw.arc([66, 98, 178, 210], start=0, end=180, fill=ink, width=28)
+        draw.rectangle([66, 134, 94, 154], fill=ink)
         img.save(png_path, format="PNG")
         img.save(ico_path, format="ICO", sizes=[(256, 256), (128, 128), (64, 64), (32, 32), (16, 16)])
 

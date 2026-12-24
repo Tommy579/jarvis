@@ -33,6 +33,23 @@ def test_mail_request_adds_mail_family() -> None:
     assert _name_in_selection("mail_draft", names)
 
 
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "montre moi comment connecter la raspberry",
+        "est-ce possible avec juste une raspberry pi et si oui comment ?",
+        "fais un schéma de l'architecture",
+        "explique le câblage du capteur",
+    ],
+)
+def test_hardware_and_accented_requests_expose_visual_tool(prompt: str) -> None:
+    assert "present_visual_artifact" in select_tool_names(prompt)
+
+
+def test_accented_keywords_match_other_families() -> None:
+    assert _name_in_selection("desktop_click", select_tool_names("clique sur l'écran"))
+
+
 def test_keyword_does_not_match_inside_word() -> None:
     # « visite » contient « site » : la correspondance doit etre sur mot entier.
     names = select_tool_names("raconte-moi ta visite chez le dentiste")

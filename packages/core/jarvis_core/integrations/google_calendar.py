@@ -14,7 +14,7 @@ class GoogleCalendarIntegration(GoogleOAuthIntegration):
     id = "google_calendar"
     name = "Google Calendar"
     priority = 1
-    description = "Lecture et creation d'evenements, rappels de rendez-vous et preparation."
+    description = "Lecture et création d'évènements, rappels de rendez-vous et préparation."
 
     def __init__(self, access_token: str | None = None, enabled: bool = False) -> None:
         super().__init__(enabled=enabled)
@@ -33,7 +33,7 @@ class GoogleCalendarIntegration(GoogleOAuthIntegration):
 
         events = await self.list_upcoming_events(max_results=25, days_ahead=7)
         for ev in events:
-            summary = ev.get("summary", "Evenement sans titre")
+            summary = ev.get("summary", "Évènement sans titre")
             start = ev.get("start", {}).get("dateTime") or ev.get("start", {}).get("date", "")
             self._pending_events.append(
                 {

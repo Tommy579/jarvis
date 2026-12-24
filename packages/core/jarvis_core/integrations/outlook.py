@@ -16,7 +16,7 @@ class OutlookMailIntegration(MicrosoftOAuthIntegration):
     id = "outlook_mail"
     name = "Outlook Mail"
     priority = 1
-    description = "Lecture filtree des courriels Microsoft 365 / Outlook et creation de brouillons."
+    description = "Lecture filtree des courriels Microsoft 365 / Outlook et création de brouillons."
 
     def __init__(self, access_token: str | None = None, enabled: bool = False) -> None:
         super().__init__(enabled=enabled)
@@ -130,7 +130,7 @@ class OutlookCalendarIntegration(MicrosoftOAuthIntegration):
     id = "outlook_calendar"
     name = "Outlook Calendar"
     priority = 1
-    description = "Lecture et creation d'evenements Microsoft 365 / Outlook."
+    description = "Lecture et création d'évènements Microsoft 365 / Outlook."
 
     def __init__(self, access_token: str | None = None, enabled: bool = False) -> None:
         super().__init__(enabled=enabled)
@@ -149,7 +149,7 @@ class OutlookCalendarIntegration(MicrosoftOAuthIntegration):
 
         events = await self.list_upcoming_events(max_results=25)
         for ev in events:
-            summary = ev.get("subject", "Evenement sans titre")
+            summary = ev.get("subject", "Évènement sans titre")
             start = ev.get("start", {}).get("dateTime", "")
             self._pending_events.append(
                 {

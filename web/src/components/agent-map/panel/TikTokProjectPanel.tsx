@@ -313,7 +313,7 @@ function RunCard({
         {run.status === "refused" && action("Valider quand même", "accept")}
         {RESUMABLE.has(run.status) && action("Reprendre", "resume")}
         {run.status === "review_unavailable" && action("Relancer le contrôle", "retry-review")}
-        {copyState === "done" && <span className="tiktok-studio__muted">Copiée ✓</span>}
+        {copyState === "done" && <span className="tiktok-studio__muted">Copiée</span>}
         {copyState === "failed" && <span className="tiktok-studio__muted">Copie impossible</span>}
       </div>
     </article>

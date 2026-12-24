@@ -151,7 +151,7 @@ describe("panneau d'un projet TikTok", () => {
     );
     fireEvent.click(button("Copier la légende"));
     expect(writeText).toHaveBeenCalledWith("Légende #a");
-    expect(await screen.findByText("Copiée ✓")).toBeDefined();
+    expect(await screen.findByText("Copiée")).toBeDefined();
   });
 
   it("ne parle plus de compte ni de publication", () => {

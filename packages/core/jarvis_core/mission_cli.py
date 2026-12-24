@@ -62,7 +62,7 @@ def check_docker_available(
         (["docker", "compose", "version"], "Plugin 'docker compose' introuvable."),
         (
             ["docker", "info", "--format", "{{.ServerVersion}}"],
-            "Le daemon Docker ne repond pas (est-il demarre ?).",
+            "Le daemon Docker ne repond pas (est-il démarré ?).",
         ),
     ]
     version_info = ""
@@ -84,7 +84,7 @@ def check_docker_available(
             return False, f"{err_hint}{f' : {detail}' if detail else ''}"
         if cmd[1] == "info":
             version_info = (proc.stdout or "").strip()
-    return True, f"Docker operationnel (serveur {version_info or 'OK'})."
+    return True, f"Docker opérationnel (serveur {version_info or 'OK'})."
 
 
 def read_or_create_client_token(
@@ -260,16 +260,16 @@ def run_init_sandbox(
         print(
             "[WARN] Fichiers Docker secrets vides dans ./secrets/ : "
             + ", ".join(missing_llm)
-            + ". Remplis au moins une cle avant le lancement."
+            + ". Remplis au moins une clé avant le lancement."
         )
 
     prereqs = check_live_oracle_prereqs(env_path, secret_store=secret_store)
     if not prereqs["ready"]:
-        print("[WARN] Prerequis Oracle live incomplets :")
+        print("[WARN] Prérequis Oracle live incomplets :")
         for cmd in prereqs["missing_commands"]:
             print(f"  -> {cmd}")
     else:
-        print("[OK] Prerequis Oracle live presents (self_emails + cle live).")
+        print("[OK] Prérequis Oracle live présents (self_emails + clé live).")
 
     return 0
 
@@ -329,10 +329,10 @@ def _check_container_running(
         check=False,
     )
     if proc.returncode != 0:
-        return False, (proc.stderr or proc.stdout or "echec docker inspect").strip()
+        return False, (proc.stderr or proc.stdout or "échec docker inspect").strip()
     status = (proc.stdout or "").strip()
     if status != "running":
-        return False, f"conteneur '{service}' non actif (etat={status or 'inconnu'})"
+        return False, f"conteneur '{service}' non actif (état={status or 'inconnu'})"
     return True, cid
 
 
@@ -385,7 +385,7 @@ def run_preflight(
         return report
 
     if not env_path.is_file() or not token_path.expanduser().is_file():
-        msg = "Environnement non initialise. Lance d'abord 'jarvis mission init-sandbox'."
+        msg = "Environnement non initialisé. Lance d'abord 'jarvis mission init-sandbox'."
         checks.append(PreflightCheck("init", "FAIL", msg))
         print(f"[FAIL] init: {msg}")
         return report
@@ -406,7 +406,7 @@ def run_preflight(
             check=False,
         )
         if up_proc.returncode != 0:
-            detail = (up_proc.stderr or up_proc.stdout or "echec docker compose up").strip()
+            detail = (up_proc.stderr or up_proc.stdout or "échec docker compose up").strip()
             checks.append(PreflightCheck("compose_up", "FAIL", detail))
             print(f"[FAIL] compose_up: {detail}")
             return report
@@ -458,7 +458,7 @@ def run_preflight(
             )
             logs_tail = (logs_proc.stdout or logs_proc.stderr or "").strip()
             msg = (
-                f"jarvis-mission arrete pendant le controle sante ({state_detail_after}) "
+                f"jarvis-mission arrêté pendant le contrôle de santé ({state_detail_after}) "
                 f"— port 8765 probablement occupe par un processus hote. Logs:\n{logs_tail}"
             )
             checks.append(PreflightCheck("health", "FAIL", msg))
@@ -527,7 +527,7 @@ def run_preflight(
                         PreflightCheck(
                             "sandbox_exec",
                             "PASS",
-                            f"Execution Unix socket OK (uid={uid_val}, cwd={payload.get('cwd')}).",
+                            f"Exécution Unix socket OK (uid={uid_val}, cwd={payload.get('cwd')}).",
                         )
                     )
                 else:
@@ -535,7 +535,7 @@ def run_preflight(
                         PreflightCheck(
                             "sandbox_exec",
                             "FAIL",
-                            f"Reponse sandbox invalide: ok={payload.get('ok')}, uid={uid_val}, err={payload.get('error')}",
+                            f"Réponse sandbox invalide: ok={payload.get('ok')}, uid={uid_val}, err={payload.get('error')}",
                         )
                     )
             except Exception as exc:
@@ -545,7 +545,7 @@ def run_preflight(
                 PreflightCheck(
                     "sandbox_exec",
                     "FAIL",
-                    (exec_proc.stderr or exec_proc.stdout or "echec exec").strip(),
+                    (exec_proc.stderr or exec_proc.stdout or "échec exec").strip(),
                 )
             )
 
@@ -578,7 +578,7 @@ def run_preflight(
                     PreflightCheck(
                         "zero_secrets",
                         "FAIL",
-                        f"Variables sensibles detectees: {', '.join(leaked_keys)}",
+                        f"Variables sensibles détectées: {', '.join(leaked_keys)}",
                     )
                 )
         else:
@@ -586,7 +586,7 @@ def run_preflight(
                 PreflightCheck(
                     "zero_secrets",
                     "FAIL",
-                    (env_proc.stderr or env_proc.stdout or "echec env").strip(),
+                    (env_proc.stderr or env_proc.stdout or "échec env").strip(),
                 )
             )
 
@@ -625,7 +625,7 @@ def run_preflight(
                 PreflightCheck(
                     "network_isolation",
                     "PASS",
-                    "Aucun acces HTTP vers jarvis-core:8765, jarvis-mission:8765 ni 127.0.0.1:8765.",
+                    "Aucun accès HTTP vers jarvis-core:8765, jarvis-mission:8765 ni 127.0.0.1:8765.",
                 )
             )
         else:
@@ -633,7 +633,7 @@ def run_preflight(
                 PreflightCheck(
                     "network_isolation",
                     "FAIL",
-                    (net_proc.stdout or net_proc.stderr or "acces reseau non bloque").strip(),
+                    (net_proc.stdout or net_proc.stderr or "accès réseau non bloqué").strip(),
                 )
             )
 
@@ -695,7 +695,7 @@ def run_preflight(
                     PreflightCheck(
                         "volume_persistence",
                         "FAIL",
-                        (inspect_proc.stderr or inspect_proc.stdout or "echec docker inspect").strip(),
+                        (inspect_proc.stderr or inspect_proc.stdout or "échec docker inspect").strip(),
                     )
                 )
 
@@ -717,14 +717,14 @@ def run_preflight(
         )
         if prereqs["ready"]:
             report.oracle_live_ready = True
-            checks.append(PreflightCheck("oracle_live", "PASS", "RevenueOracle pret en mode live."))
+            checks.append(PreflightCheck("oracle_live", "PASS", "RevenueOracle prêt en mode live."))
         else:
             report.oracle_live_ready = False
             checks.append(
                 PreflightCheck(
                     "oracle_live",
                     "WARN",
-                    "Mode live incomplet (self_emails ou cle Stripe/Polar live manquante).",
+                    "Mode live incomplet (self_emails ou clé Stripe/Polar live manquante).",
                 )
             )
     finally:
@@ -784,10 +784,10 @@ def run_launch(
             secret_store=secret_store,
         )
         if not report.passed:
-            print("[ERREUR] Preflight en echec : lancement refuse.")
+            print("[ERREUR] Preflight en échec : lancement refusé.")
             return 1
         if not report.oracle_live_ready:
-            print("[ERREUR] RevenueOracle non pret en mode live : lancement refuse.")
+            print("[ERREUR] RevenueOracle non prêt en mode live : lancement refusé.")
             return 1
 
     tok_file = token_path.expanduser()
@@ -834,17 +834,17 @@ def run_launch(
         resp.raise_for_status()
         data = resp.json()
     except Exception as exc:
-        print(f"[ERREUR] Echec appel /api/missions/earn : {exc}")
+        print(f"[ERREUR] Échec appel /api/missions/earn : {exc}")
         return 1
 
     goal_id = data.get("id")
-    print(f"[OK] Mission lancee : {goal_id} ({data.get('status')})")
+    print(f"[OK] Mission lancée : {goal_id} ({data.get('status')})")
     print(
         f"  Plafonds actifs : target={target_eur:.2f} EUR | "
         f"max_spend={max_spend_eur:.2f} EUR | stop_loss={stop_loss_usd:.2f} USD | "
         f"max_wall_days={max_wall_days}"
     )
-    print("  Commandes de controle :")
+    print("  Commandes de contrôle :")
     print(
         f"    Logs : docker compose -f {compose_path.name} --env-file {env_path.name} logs -f jarvis-mission"
     )
@@ -853,7 +853,7 @@ def run_launch(
         f'-H "Authorization: Bearer $(cat {tok_file})"'
     )
     print(
-        f"    Arret d'urgence : curl -sS -X POST {base_url}/api/policy "
+        f"    Arrêt d'urgence : curl -sS -X POST {base_url}/api/policy "
         f'-H "Authorization: Bearer $(cat {tok_file})" '
         '-H "Content-Type: application/json" -d \'{"emergency_stop":true}\''
     )

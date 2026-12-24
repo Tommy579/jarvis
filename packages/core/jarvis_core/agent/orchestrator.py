@@ -868,9 +868,8 @@ class GoalOrchestrator:
                     metadata=rev_res.model_dump(),
                 )
                 if getattr(rev_res, "suspicious", None):
-                    final_summary = (
-                        f"{final_summary}\n\n⚠️ Signaux oracle à vérifier : "
-                        + "; ".join(rev_res.suspicious)
+                    final_summary = f"{final_summary}\n\nSignaux oracle à vérifier : " + "; ".join(
+                        rev_res.suspicious
                     )
                 self._emit_goal()
                 if not rev_res.achieved:
@@ -1790,24 +1789,24 @@ class GoalManager:
         if not goal.notify_on_finish and goal.status == "completed":
             return
         if goal.status == "completed":
-            icon = "🎯"
+            label = "Objectif terminé"
             urgency = UrgencyLevel.IMPORTANT
         elif goal.status in ("waiting_user", "paused_budget", "paused", "sleeping"):
-            icon = "⏸️"
+            label = "Objectif en pause"
             urgency = UrgencyLevel.IMPORTANT
         elif goal.status == "abandoned":
-            icon = "🛑"
+            label = "Objectif abandonné"
             urgency = UrgencyLevel.URGENT
         elif goal.status == "cancelled":
-            icon = "🛑"
+            label = "Objectif annulé"
             urgency = UrgencyLevel.NORMAL
         else:
-            icon = "⚠️"
+            label = "Objectif en échec"
             urgency = UrgencyLevel.URGENT
 
         raw_body = goal.final_summary or goal.pause_reason or ""
         clean_body = sanitize_pushed_message(raw_body)
-        title_line = f"{icon} {goal.title[:100]} (${goal.cost_usd:.4f})"
+        title_line = f"{label} : {goal.title[:100]} (${goal.cost_usd:.4f})"
         msg = f"{title_line}\n{clean_body}" if clean_body else title_line
         tg = self.channels.get("telegram")
         if tg is not None:

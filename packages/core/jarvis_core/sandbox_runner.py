@@ -88,7 +88,7 @@ def execute_local_in_mission_dir(
 
     root = (missions_root.resolve() / mission_id).resolve()
     if not root.is_relative_to(missions_root.resolve()):
-        return {"ok": False, "error": "Evasion de repertoire mission refusee."}
+        return {"ok": False, "error": "Évasion de répertoire mission refusée."}
     root.mkdir(parents=True, exist_ok=True)
 
     if cwd:
@@ -100,7 +100,7 @@ def execute_local_in_mission_dir(
     if target != root and not target.is_relative_to(root):
         return {
             "ok": False,
-            "error": f"Repertoire de travail refuse hors du dossier mission '{root}' : '{target}'.",
+            "error": f"Répertoire de travail refusé hors du dossier mission '{root}' : '{target}'.",
         }
     target.mkdir(parents=True, exist_ok=True)
 
@@ -128,7 +128,7 @@ def execute_local_in_mission_dir(
     except subprocess.TimeoutExpired:
         return {
             "ok": False,
-            "error": f"Delai d'execution depasse ({timeout}s) dans la sandbox.",
+            "error": f"Délai d'exécution dépassé ({timeout}s) dans la sandbox.",
             "cwd": str(target),
             "sandboxed": True,
         }
@@ -251,14 +251,14 @@ async def execute_in_sandbox(
         resp.raise_for_status()
         data = resp.json()
         return (
-            data if isinstance(data, dict) else {"ok": False, "error": "Reponse sandbox invalide."}
+            data if isinstance(data, dict) else {"ok": False, "error": "Réponse sandbox invalide."}
         )
     except Exception as exc:
         return {
             "ok": False,
             "sandbox_error": True,
             "error": (
-                f"Sandbox mission indisponible ({exc}) : execution locale refusee (aucun fallback)."
+                f"Sandbox mission indisponible ({exc}) : exécution locale refusée (aucun fallback)."
             ),
         }
 
@@ -384,7 +384,7 @@ class AutoSandboxManager:
                 self.status = "ready"
                 self.sandbox_url = env_url
                 self.enforce_isolation = True
-                self.detail = "Sandbox externe configure via JARVIS_SANDBOX_URL."
+                self.detail = "Sandbox externe configuré via JARVIS_SANDBOX_URL."
                 return self.status_dict()
 
             if self.sandbox_ready and await self._health_check(self.sandbox_url):
@@ -398,7 +398,7 @@ class AutoSandboxManager:
             if not docker_ok:
                 self.status = "docker_unavailable"
                 self.sandbox_url = ""
-                self.detail = "Docker non detecte localement."
+                self.detail = "Docker non détecté localement."
                 return self.status_dict()
 
             img_ok = await asyncio.to_thread(self._image_exists)
@@ -442,14 +442,14 @@ class AutoSandboxManager:
         except Exception as exc:
             self.status = "error"
             self.sandbox_url = ""
-            self.detail = f"Echec build sandbox : {exc}"
+            self.detail = f"Échec build sandbox : {exc}"
             return
 
         if res.returncode != 0:
             err_tail = (res.stderr or res.stdout or "").strip()[-400:]
             self.status = "error"
             self.sandbox_url = ""
-            self.detail = f"Echec build sandbox (code {res.returncode}) : {err_tail}"
+            self.detail = f"Échec build sandbox (code {res.returncode}) : {err_tail}"
             return
 
         await self._start_container()
@@ -501,14 +501,14 @@ class AutoSandboxManager:
         except Exception as exc:
             self.status = "error"
             self.sandbox_url = ""
-            self.detail = f"Impossible de demarrer le conteneur sandbox : {exc}"
+            self.detail = f"Impossible de démarrer le conteneur sandbox : {exc}"
             return
 
         if res.returncode != 0:
             err_tail = (res.stderr or res.stdout or "").strip()[-400:]
             self.status = "error"
             self.sandbox_url = ""
-            self.detail = f"Echec demarrage conteneur sandbox : {err_tail}"
+            self.detail = f"Échec démarrage conteneur sandbox : {err_tail}"
             return
 
         self.container_id = (res.stdout or "").strip()[:64] or self.container_name
@@ -526,7 +526,7 @@ class AutoSandboxManager:
         self.container_id = None
         self.sandbox_url = ""
         self.status = "error"
-        self.detail = f"Conteneur sandbox demarre mais /health injoignable sur {candidate_url}."
+        self.detail = f"Conteneur sandbox démarré mais /health injoignable sur {candidate_url}."
 
     def _remove_container_sync(self) -> None:
         try:
@@ -540,7 +540,7 @@ class AutoSandboxManager:
         if not docker_ok:
             self.status = "docker_unavailable"
             self.sandbox_url = ""
-            self.detail = "Docker non detecte localement."
+            self.detail = "Docker non détecté localement."
             return self.status_dict()
         self.status = "building"
         self.sandbox_url = ""

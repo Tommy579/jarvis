@@ -369,7 +369,7 @@ export const apiClient = {
       ...(signal ? { signal } : {}),
     });
     if (!resp.ok) {
-      throw new HttpError(`Erreur camera HTTP ${resp.status}`, resp.status);
+      throw new HttpError(`Erreur caméra HTTP ${resp.status}`, resp.status);
     }
     return await resp.blob();
   },
@@ -385,7 +385,7 @@ export const apiClient = {
       ...(signal ? { signal } : {}),
     });
     if (!resp.ok) {
-      throw new HttpError(`Erreur flux camera HTTP ${resp.status}`, resp.status);
+      throw new HttpError(`Erreur du flux caméra HTTP ${resp.status}`, resp.status);
     }
     return resp;
   },

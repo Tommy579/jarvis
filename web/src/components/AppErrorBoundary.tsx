@@ -34,8 +34,8 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
   private readonly copyDetails = (details: string): void => {
     void navigator.clipboard
       .writeText(details)
-      .then(() => toast.ok("Detail copie."))
-      .catch(() => toast.error("Copie impossible : selectionne le texte affiche."));
+      .then(() => toast.ok("Détail copié."))
+      .catch(() => toast.error("Copie impossible : sélectionne le texte affiché."));
   };
 
   render(): ReactNode {
@@ -48,19 +48,19 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
         <div className="card">
           <h1 style={{ fontSize: "var(--fs-xl)" }}>L'interface s'est interrompue</h1>
           <p>
-            Une erreur d'affichage a arrete cette page. Tes donnees ne sont pas perdues : la
-            memoire, les objectifs et les sauvegardes restent dans jarvis-core.
+            Une erreur d'affichage a arrêté cette page. Tes données ne sont pas perdues : la
+            mémoire, les objectifs et les sauvegardes restent dans jarvis-core.
           </p>
           <div className="cluster" style={{ gap: 8 }}>
             <button type="button" className="btn btn--primary" onClick={this.reload}>
               Recharger l'interface
             </button>
             <button type="button" className="btn btn--ghost" onClick={() => this.copyDetails(details)}>
-              Copier le detail
+              Copier le détail
             </button>
           </div>
           <pre
-            aria-label="Detail technique de l'erreur"
+            aria-label="Détail technique de l'erreur"
             style={{
               marginTop: 16,
               maxHeight: 240,

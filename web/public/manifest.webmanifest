@@ -1,14 +1,14 @@
 {
-  "name": "JARVIS 2.0",
+  "name": "JARVIS",
   "short_name": "JARVIS",
-  "description": "Assistant personnel permanent avec sphere vocale 3D et memoire editable.",
+  "description": "Assistant personnel local : voix, conversation, agents et mémoire.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#111316",
-  "theme_color": "#111316",
+  "background_color": "#121416",
+  "theme_color": "#121416",
   "icons": [
     {
-      "src": "/favicon.svg?v=5",
+      "src": "/favicon.svg?v=6",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"

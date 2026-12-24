@@ -216,7 +216,7 @@ function persistActiveArtifact(artifact: VisualArtifactPayload | null): void {
 const DEFAULT_SENSORS: SensorState[] = [
   { sensor: "screen", active: true, paused: false, detail: "Capture a la demande" },
   { sensor: "mic", active: false, paused: true, detail: "Micro en pause" },
-  { sensor: "camera", active: false, paused: true, detail: "Presence desactivee" },
+  { sensor: "camera", active: false, paused: true, detail: "Présence désactivée" },
 ];
 
 function initialTheme(): JarvisTheme {
@@ -735,7 +735,7 @@ export const useJarvisStore = create<JarvisStoreState>((set, get) => ({
         const completedText =
           state.streamingMessageId === message_id && state.streamingText
             ? state.streamingText
-            : "Reponse recue.";
+            : "Réponse reçue.";
         const attachedTools = Object.values(state.pendingTools);
         const existingIdx = state.messages.findIndex((m) => m.id === message_id);
         const message: ChatMessage = {

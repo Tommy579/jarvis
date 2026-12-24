@@ -46,23 +46,23 @@ def is_service_running(port: int = DEFAULT_PORT) -> bool:
 def _database_check(db_path: Path) -> CheckResult:
     if not db_path.is_file():
         return CheckResult(
-            "base memoire",
+            "base mémoire",
             "warn",
-            f"{db_path.name} absent : elle sera creee au premier demarrage.",
+            f"{db_path.name} absent : elle sera créée au premier démarrage.",
         )
     try:
         check_database_integrity(db_path)
     except BackupError as exc:
-        return CheckResult("base memoire", "fail", str(exc))
+        return CheckResult("base mémoire", "fail", str(exc))
     try:
         with sqlite3.connect(str(db_path), timeout=5.0) as conn:
             row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
         version = int(row[0]) if row and row[0] is not None else 0
     except sqlite3.Error as exc:
-        return CheckResult("base memoire", "fail", f"Lecture du schema impossible : {exc}")
+        return CheckResult("base mémoire", "fail", f"Lecture du schema impossible : {exc}")
     if version <= 0:
-        return CheckResult("base memoire", "warn", "Base presente mais sans migration appliquee.")
-    return CheckResult("base memoire", "ok", f"Intege, schema v{version}.")
+        return CheckResult("base mémoire", "warn", "Base presente mais sans migration appliquee.")
+    return CheckResult("base mémoire", "ok", f"Intege, schema v{version}.")
 
 
 def _backup_check(data_dir: Path) -> CheckResult:
@@ -84,7 +84,7 @@ def _backup_check(data_dir: Path) -> CheckResult:
         return CheckResult(
             "sauvegardes",
             "warn",
-            f"Derniere sauvegarde il y a {age_hours:.0f} h ({latest.path.name}).",
+            f"Dernière sauvegarde il y a {age_hours:.0f} h ({latest.path.name}).",
         )
     return CheckResult(
         "sauvegardes",
@@ -109,7 +109,7 @@ def _disk_check(data_dir: Path) -> CheckResult:
 def _data_permissions_check(data_dir: Path) -> CheckResult:
     """Signale une memoire personnelle lisible par les autres utilisateurs locaux."""
     if os.name == "nt" or not data_dir.exists():
-        return CheckResult("permissions donnees", "ok", "non applicable.")
+        return CheckResult("permissions données", "ok", "non applicable.")
     exposed: list[str] = []
     candidates = [data_dir, data_dir / "backups", data_dir / "wiki"]
     candidates += [data_dir / f"jarvis.db{suffix}" for suffix in ("", "-wal", "-shm")]
@@ -121,11 +121,11 @@ def _data_permissions_check(data_dir: Path) -> CheckResult:
             continue
     if exposed:
         return CheckResult(
-            "permissions donnees",
+            "permissions données",
             "warn",
             "lisibles par d'autres : " + ", ".join(exposed) + f" (chmod 700 {data_dir}).",
         )
-    return CheckResult("permissions donnees", "ok", "reservees au proprietaire.")
+    return CheckResult("permissions données", "ok", "reservees au proprietaire.")
 
 
 def collect_checks(
@@ -149,7 +149,7 @@ def collect_checks(
             CheckResult(
                 "python",
                 "fail",
-                f"{version.major}.{version.minor} detecte, 3.12+ requis.",
+                f"{version.major}.{version.minor} détecté, 3.12+ requis.",
             )
         )
 
@@ -172,7 +172,7 @@ def collect_checks(
                 CheckResult(
                     "fichier .env",
                     "warn",
-                    f"permissions {mode:o} : les cles sont lisibles par d'autres (chmod 600).",
+                    f"permissions {mode:o} : les clés sont lisibles par d'autres (chmod 600).",
                 )
             )
     else:
@@ -180,10 +180,10 @@ def collect_checks(
 
     configured = [name for name in LLM_KEY_ENV if os.environ.get(name, "").strip()]
     if configured:
-        checks.append(CheckResult("cle LLM", "ok", ", ".join(configured)))
+        checks.append(CheckResult("clé LLM", "ok", ", ".join(configured)))
     else:
         checks.append(
-            CheckResult("cle LLM", "warn", "aucune cle : JARVIS demarre en mode hors-ligne.")
+            CheckResult("clé LLM", "warn", "aucune clé : JARVIS démarre en mode hors-ligne.")
         )
 
     try:
@@ -212,7 +212,7 @@ def collect_checks(
             CheckResult("port 8765", "ok", f"service actif sur 127.0.0.1:{DEFAULT_PORT}.")
         )
     else:
-        checks.append(CheckResult("port 8765", "ok", "libre : le service n'est pas demarre."))
+        checks.append(CheckResult("port 8765", "ok", "libre : le service n'est pas démarré."))
 
     checks.append(_disk_check(data_path))
     return checks
@@ -234,9 +234,9 @@ def format_report(checks: list[CheckResult]) -> str:
     lines.append("")
     lines.append(
         {
-            "ok": "Diagnostic complet : aucun probleme detecte.",
-            "warn": "Diagnostic termine avec des avertissements (l'appli peut demarrer).",
-            "fail": "Diagnostic en echec : corrige les lignes ECHEC avant de demarrer.",
+            "ok": "Diagnostic complet : aucun problème détecté.",
+            "warn": "Diagnostic terminé avec des avertissements (l'appli peut démarrer).",
+            "fail": "Diagnostic en échec : corrige les lignes ECHEC avant de démarrer.",
         }[summary]
     )
     return "\n".join(lines)

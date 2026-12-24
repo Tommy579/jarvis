@@ -309,7 +309,7 @@ def test_runtime_and_telegram_skills_wiring(
     assert len(rt.skills) == len(EXPECTED_SKILL_DIRS) == 79
 
     summary = _tg_format_skills(state)
-    assert "Skills & Outils" in summary
+    assert "Skills et outils" in summary
     assert "79 skill(s)" in summary
 
     filtered = _tg_format_skills(state, query="notion")

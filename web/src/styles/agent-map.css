@@ -390,7 +390,7 @@
     background: var(--accent);
   }
   .mission-dock .btn--primary:hover:not(:disabled) {
-    background: color-mix(in oklch, var(--accent) 88%, var(--text));
+    background: color-mix(in oklab, var(--accent) 88%, var(--text));
   }
 
   .mission-dock__mission {
@@ -769,8 +769,6 @@
     margin: 0;
     font-size: var(--fs-xs);
     font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
     color: var(--text-2);
   }
   .agent-panel__subblock {

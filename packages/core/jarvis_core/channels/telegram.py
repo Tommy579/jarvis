@@ -385,10 +385,10 @@ TELEGRAM_MENU_COMMANDS: tuple[tuple[str, str], ...] = (
 )
 
 TELEGRAM_HELP_TEXT = (
-    "👋 Bonjour ! Je suis Jarvis, votre assistant personnel.\n\n"
-    "Vous pouvez m'écrire directement, m'envoyer des notes vocales ou des photos, "
+    "Bonjour, je suis Jarvis, ton assistant personnel.\n\n"
+    "Tu peux m'écrire directement, m'envoyer des notes vocales ou des photos, "
     "ou utiliser les commandes suivantes :\n\n"
-    "💬 Conversation & Mémoire\n"
+    "Conversation et mémoire\n"
     "- /clear (ou /new) : démarrer une nouvelle conversation et vider le contexte\n"
     "- /context (ou /ctx) : afficher la répartition du contexte actuel\n"
     "- /compact : compacter l'historique pour alléger le contexte\n"
@@ -396,19 +396,19 @@ TELEGRAM_HELP_TEXT = (
     "- /remember <fait> : mémoriser un fait\n"
     "- /forget <fait> : oublier un fait\n"
     "- /vocal <message> : demander une réponse vocale\n\n"
-    "🧠 Modèles & Workspace\n"
+    "Modèles et workspace\n"
     "- /model (ou /models) [modèle] : afficher les modèles ou changer le modèle actif\n"
     "- /local [message] : activer le modèle local (qwen3.5:2b)\n"
     "- /council (ou /moa) [message] : activer le mode conseil avancé\n"
     "- /auto [objectif] : rétablir le routage auto (sans argument) ou lancer une tâche autonome\n"
     "- /ask <demande> : notifier et demander approbation pour les commandes terminal niveau 3+\n"
     "- /workspace [dossier | reset] : définir ou afficher le dossier de travail actif\n\n"
-    "🎯 Objectifs & Tâches\n"
+    "Objectifs et tâches\n"
     "- /goal <objectif> : lancer un objectif autonome supervisé\n"
     "- /goals : lister les objectifs récents\n"
     "- /tasks : lister les tâches autonomes récentes\n"
     "- /stop : arrêt d'urgence des tâches et objectifs\n\n"
-    "⚙️ Système & Suivi\n"
+    "Système et suivi\n"
     "- /status : état des services, modèle, capteurs, workspace et MCP\n"
     "- /usage (ou /tokens) : jetons consommés et coût IA du jour\n"
     "- /skills (ou /skill) : serveurs MCP, outils et intégrations actifs\n"
@@ -500,7 +500,7 @@ class TelegramGateway:
                 authorized=True,
                 reply_text=TELEGRAM_HELP_TEXT,
             )
-        return TelegramMessageResult(authorized=True, reply_text=f"Commande /{cmd} recue.")
+        return TelegramMessageResult(authorized=True, reply_text=f"Commande /{cmd} reçue.")
 
     async def handle_text(
         self,
@@ -548,7 +548,7 @@ class TelegramGateway:
                 media_filename=visual[1] if visual else None,
                 media_kind=visual[2] if visual else None,
             )
-        return TelegramMessageResult(authorized=True, reply_text=f"Recu : {stripped}")
+        return TelegramMessageResult(authorized=True, reply_text=f"Reçu : {stripped}")
 
     async def handle_voice(
         self, chat_id: int, audio_bytes: bytes, *, user_id: int | None = None
@@ -570,7 +570,7 @@ class TelegramGateway:
                 media_filename=visual[1] if visual else None,
                 media_kind=visual[2] if visual else None,
             )
-        return TelegramMessageResult(authorized=True, reply_text="Message vocal recu.")
+        return TelegramMessageResult(authorized=True, reply_text="Message vocal reçu.")
 
     async def handle_photo(
         self, chat_id: int, image_bytes: bytes, caption: str = "", *, user_id: int | None = None
@@ -719,7 +719,7 @@ class TelegramGateway:
             if self.on_text_progress is not None and not clean_text.lstrip().startswith("/"):
                 status = TelegramStatusMessage(bot, message.chat.id)
                 try:
-                    await status.start("🔎 Analyse de la demande…")
+                    await status.start("Analyse de la demande…")
                 except Exception as exc:  # noqa: BLE001 - on retombe sur le flux simple
                     logger.warning(
                         "Echec envoi message de statut Telegram: %s",

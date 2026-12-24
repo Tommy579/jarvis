@@ -61,12 +61,8 @@ function SphereCoreMesh({
   const coreMeshRef = useRef<THREE.Mesh | null>(null);
   const wireMeshRef = useRef<THREE.Mesh | null>(null);
   const pointsRef = useRef<THREE.Points | null>(null);
-  const ringOuterRef = useRef<THREE.Mesh | null>(null);
-  const ringInnerRef = useRef<THREE.Mesh | null>(null);
 
   const wireMatRef = useRef<THREE.MeshBasicMaterial | null>(null);
-  const ringOuterMatRef = useRef<THREE.MeshBasicMaterial | null>(null);
-  const ringInnerMatRef = useRef<THREE.MeshBasicMaterial | null>(null);
 
   const colorA = useMemo(() => new THREE.Color("#0c2233"), []);
   const colorB = useMemo(() => new THREE.Color("#38bdf8"), []);
@@ -138,12 +134,6 @@ function SphereCoreMesh({
       sphereState === "offline" ? 0.22 : 0.34,
       lerpAlpha
     );
-    if (ringOuterMatRef.current) {
-      ringOuterMatRef.current.color.lerp(targetAccent, lerpAlpha);
-    }
-    if (ringInnerMatRef.current) {
-      ringInnerMatRef.current.color.lerp(targetB, lerpAlpha);
-    }
 
     const motionScale = reducedMotion ? 0.15 : 1.0;
     if (sphereState !== "offline") {
@@ -213,40 +203,6 @@ function SphereCoreMesh({
         pointsRef.current.rotation.copy(wireMeshRef.current.rotation);
         pointsRef.current.scale.set(shellScale, shellScale, shellScale);
       }
-
-      const thinkingBoost = sphereState === "thinking" ? 1.55 : isSpeaking ? 1.6 + speechCadence * 2.5 : 1.0;
-      if (ringOuterRef.current) {
-        ringOuterRef.current.rotation.z += dt * cfg.ringSpeed * 0.65 * thinkingBoost * motionScale;
-        ringOuterRef.current.rotation.x =
-          0.72 + py * 0.05 + Math.sin(uniforms.uTime.value * 0.5) * 0.08 + speechJitter * 1.4;
-        ringOuterRef.current.rotation.y = px * 0.05 + uniforms.uTime.value * 0.22 * cfg.ringSpeed;
-        ringOuterRef.current.position.x = px * 0.01;
-        ringOuterRef.current.position.y = py * 0.008;
-
-        // Vibration et expansion de l'anneau externe
-        const ringOuterScale =
-          1.0 + (isSpeaking ? speechCadence * 0.28 + speechJitter * 2.4 : activeAmp * 0.035);
-        ringOuterRef.current.scale.set(ringOuterScale, ringOuterScale, ringOuterScale);
-        if (ringOuterMatRef.current) {
-          ringOuterMatRef.current.opacity = 0.42 + (isSpeaking ? speechCadence * 0.5 : 0);
-        }
-      }
-
-      if (ringInnerRef.current) {
-        ringInnerRef.current.rotation.z -= dt * cfg.ringSpeed * 0.85 * thinkingBoost * motionScale;
-        ringInnerRef.current.rotation.x = -0.58 + py * 0.04 - speechJitter * 1.0;
-        ringInnerRef.current.rotation.y = -px * 0.05 - uniforms.uTime.value * 0.28 * cfg.ringSpeed;
-        ringInnerRef.current.position.x = px * 0.012;
-        ringInnerRef.current.position.y = py * 0.01;
-
-        // Vibration de l'anneau intérieur
-        const ringInnerScale =
-          1.0 + (isSpeaking ? speechCadence * 0.22 - speechJitter * 1.8 : activeAmp * 0.03);
-        ringInnerRef.current.scale.set(ringInnerScale, ringInnerScale, ringInnerScale);
-        if (ringInnerMatRef.current) {
-          ringInnerMatRef.current.opacity = 0.28 + (isSpeaking ? speechCadence * 0.45 : 0);
-        }
-      }
     }
   });
 
@@ -265,7 +221,7 @@ function SphereCoreMesh({
         <icosahedronGeometry args={[1.34, 4]} />
         <meshBasicMaterial
           ref={wireMatRef}
-          color="#38bdf8"
+          color="#5aa3cf"
           wireframe
           transparent
           opacity={0.22}
@@ -283,24 +239,6 @@ function SphereCoreMesh({
           blending={THREE.AdditiveBlending}
         />
       </points>
-      <mesh ref={ringOuterRef}>
-        <torusGeometry args={[1.58, 0.008, 16, 128]} />
-        <meshBasicMaterial
-          ref={ringOuterMatRef}
-          color="#7dd3fc"
-          transparent
-          opacity={0.42}
-        />
-      </mesh>
-      <mesh ref={ringInnerRef}>
-        <torusGeometry args={[1.68, 0.006, 16, 128]} />
-        <meshBasicMaterial
-          ref={ringInnerMatRef}
-          color="#38bdf8"
-          transparent
-          opacity={0.28}
-        />
-      </mesh>
     </group>
   );
 }

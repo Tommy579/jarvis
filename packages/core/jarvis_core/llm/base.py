@@ -21,7 +21,7 @@ class ProviderError(Exception):
 class RateLimitError(ProviderError):
     """Erreur 429 / depassement de quota."""
 
-    def __init__(self, message: str = "Quota depasse (429)"):
+    def __init__(self, message: str = "Quota dépassé (429)"):
         super().__init__(message, status_code=429, retryable=True)
 
 

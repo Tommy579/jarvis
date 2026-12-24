@@ -40,7 +40,7 @@ class SecretVault:
     def _validate_key(self, key: str) -> str:
         clean = (key or "").strip()
         if not clean or not _VAULT_KEY_RE.match(clean):
-            raise ValueError(f"Cle de coffre-fort invalide : {key!r}")
+            raise ValueError(f"Clé de coffre-fort invalide : {key!r}")
         return clean
 
     def _load_index(self) -> None:
@@ -148,7 +148,7 @@ class SecretVault:
                     k = match.group(1)
                     if k.upper() in BLIND_ONLY_VAULT_KEYS:
                         raise KeyError(
-                            "Secret carte virtuelle reserve au paiement a l'aveugle : injection directe interdite."
+                            "Secret carte virtuelle réservé au paiement à l'aveugle : injection directe interdite."
                         )
                     val = self.get_secret_value(k)
                     if val is None or val == "":
@@ -230,7 +230,7 @@ class VaultToolkit:
             ToolSpec(
                 name="vault_list_keys",
                 description=(
-                    "Liste les cles de secrets disponibles dans le coffre-fort (mots de passe, IBAN, cles API) "
+                    "Liste les clés de secrets disponibles dans le coffre-fort (mots de passe, IBAN, clés API) "
                     "sans jamais exposer leurs valeurs. Utilise ensuite {{vault:CLE}} dans browser_fill."
                 ),
                 risk=RiskLevel.READ_ONLY,
@@ -252,7 +252,7 @@ def save_virtual_card(
     """Enregistre la carte virtuelle dans le coffre-fort sans jamais renvoyer le numero complet."""
     digits = re.sub(r"[\s-]+", "", (number or "").strip())
     if not digits.isdigit() or not (12 <= len(digits) <= 19):
-        raise ValueError("Numero de carte invalide (12 a 19 chiffres attendus).")
+        raise ValueError("Numéro de carte invalide (12 à 19 chiffres attendus).")
     clean_exp = (exp or "").strip()
     m_exp = re.fullmatch(r"(0[1-9]|1[0-2])/?(\d{2}|\d{4})", clean_exp)
     if not m_exp:
@@ -267,7 +267,7 @@ def save_virtual_card(
         raise ValueError("Nom du titulaire requis.")
 
     vault.put_secret(
-        "VIRTUAL_CARD_NUMBER", digits, category="card", label="Carte virtuelle (numero)"
+        "VIRTUAL_CARD_NUMBER", digits, category="card", label="Carte virtuelle (numéro)"
     )
     vault.put_secret(
         "VIRTUAL_CARD_EXP", normalized_exp, category="card", label="Carte virtuelle (exp)"

@@ -42,7 +42,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
     >
       <div className="msg__meta">
         {!isUser && <JarvisLogo size={16} className="msg__avatar" />}
-        <span className="msg__author">{isUser ? "Vous" : "Jarvis"}</span>
+        <span className="msg__author">{isUser ? "Toi" : "Jarvis"}</span>
         <time dateTime={msg.created_at}>
           {new Date(msg.created_at).toLocaleTimeString("fr-FR", {
             hour: "2-digit",
@@ -270,8 +270,8 @@ export function ConversationPage({ onSendText, onOpenGoals }: ConversationPagePr
 
       {messages.length === 0 && !query.isLoading && !query.isError && !streamingText && (
         <div className="card">
-          <EmptyState title="Aucun échange enregistré pour le moment.">
-            Écrivez un message ci-dessous pour démarrer une discussion avec Jarvis.
+          <EmptyState title="Aucun échange pour le moment">
+            Écris un message ci-dessous pour démarrer la conversation.
           </EmptyState>
         </div>
       )}
@@ -386,7 +386,7 @@ export function ConversationPage({ onSendText, onOpenGoals }: ConversationPagePr
           placeholder={
             goalMode
               ? "Décris l'objectif autonome que Jarvis doit atteindre…"
-              : "Écrire un message à Jarvis ou / pour les commandes…"
+              : "Écrire à Jarvis, ou / pour les commandes"
           }
           aria-label="Nouveau message"
           value={draft}

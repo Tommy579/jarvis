@@ -307,11 +307,11 @@ class OpenRouterProvider(LLMProvider):
                     decoded = json.loads(raw_args)
                 except json.JSONDecodeError as e:
                     raise ProviderError(
-                        f"JSON d'outil invalide retourne par le modele : {e}"
+                        f"JSON d'outil invalide retourné par le modèle : {e}"
                     ) from e
                 if not isinstance(decoded, dict):
                     raise ProviderError(
-                        f"Arguments d'outil JSON non objet ({type(decoded).__name__}) retournes par le modele."
+                        f"Arguments d'outil JSON non objet ({type(decoded).__name__}) retournés par le modèle."
                     )
                 args = decoded
             parsed.append(
@@ -364,7 +364,7 @@ class OpenRouterProvider(LLMProvider):
         latency_ms = (time.perf_counter() - t0) * 1000.0
         choices = data.get("choices") or []
         if not choices:
-            raise ProviderError("Reponse OpenRouter vide (aucun choice).")
+            raise ProviderError("Réponse OpenRouter vide (aucun choice).")
         msg = choices[0].get("message") or {}
         text = msg.get("content") or ""
         raw_tcs = msg.get("tool_calls") or []

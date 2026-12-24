@@ -222,7 +222,7 @@ class MCPStdioConnection:
     async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
         async with self._lock:
             if not self._proc or not self._proc.stdin:
-                raise RuntimeError(f"Serveur MCP '{self.config.name}' non connecte.")
+                raise RuntimeError(f"Serveur MCP '{self.config.name}' non connecté.")
             msg = {"jsonrpc": "2.0", "method": method, "params": params or {}}
             line = (json.dumps(msg) + "\n").encode("utf-8")
             self._proc.stdin.write(line)
@@ -237,7 +237,7 @@ class MCPStdioConnection:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 self.connected = False
-                raise TimeoutError(f"Delai depasse en lecture MCP '{self.config.name}'.")
+                raise TimeoutError(f"Délai dépassé en lecture MCP '{self.config.name}'.")
             raw_line = await asyncio.wait_for(self._proc.stdout.readline(), timeout=remaining)
             if not raw_line:
                 self.connected = False
@@ -262,14 +262,14 @@ class MCPStdioConnection:
                     rem_hdr = deadline - loop.time()
                     if rem_hdr <= 0:
                         self.connected = False
-                        raise TimeoutError(f"Delai depasse sur en-tetes MCP '{self.config.name}'.")
+                        raise TimeoutError(f"Délai dépassé sur en-têtes MCP '{self.config.name}'.")
                     hdr = await asyncio.wait_for(self._proc.stdout.readline(), timeout=rem_hdr)
                     if not hdr or hdr.strip() == b"":
                         break
                 rem_body = deadline - loop.time()
                 if rem_body <= 0:
                     self.connected = False
-                    raise TimeoutError(f"Delai depasse sur corps MCP '{self.config.name}'.")
+                    raise TimeoutError(f"Délai dépassé sur corps MCP '{self.config.name}'.")
                 body = await asyncio.wait_for(
                     self._proc.stdout.readexactly(length), timeout=rem_body
                 )
@@ -286,7 +286,7 @@ class MCPStdioConnection:
         async with self._lock:
             if not self._proc or not self._proc.stdin:
                 self.connected = False
-                raise RuntimeError(f"Serveur MCP '{self.config.name}' non connecte.")
+                raise RuntimeError(f"Serveur MCP '{self.config.name}' non connecté.")
             req_id = self._next_id
             self._next_id += 1
             payload = {
@@ -371,7 +371,7 @@ class MCPClientManager:
         if not cfg:
             raise KeyError(f"Serveur MCP '{server_name}' inconnu.")
         if cfg.transport != "stdio":
-            msg = f"Transport '{cfg.transport}' non demarre automatiquement pour '{server_name}'."
+            msg = f"Transport '{cfg.transport}' non démarré automatiquement pour '{server_name}'."
             self.errors_by_server[server_name] = msg
             return []
         existing = self.connections.get(server_name)

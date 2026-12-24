@@ -38,6 +38,13 @@ export function CommandPalette({ open, onClose, commands }: CommandPaletteProps)
     }
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    listRef.current
+      ?.querySelector<HTMLElement>('[data-active="true"]')
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [open, active]);
+
   if (!open) return null;
 
   const q = normalize(query.trim());
@@ -84,7 +91,7 @@ export function CommandPalette({ open, onClose, commands }: CommandPaletteProps)
             aria-controls="palette-list"
             aria-activedescendant={filtered[safeActive] ? `cmd-${filtered[safeActive].id}` : undefined}
             aria-label="Rechercher une commande"
-            placeholder="Aller à un écran ou lancer une commande…"
+            placeholder="Écran ou commande"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);

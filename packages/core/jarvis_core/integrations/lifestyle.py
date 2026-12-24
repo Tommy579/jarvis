@@ -23,7 +23,7 @@ class SpotifyIntegration(BaseIntegration):
     id = "spotify"
     name = "Spotify"
     priority = 3
-    description = "Preferences musicales et lecture via l'API Spotify."
+    description = "Préférences musicales et lecture via l'API Spotify."
     auth_type: Literal["oauth", "api_key", "url", "csv"] = "oauth"
     oauth_provider: str | None = "spotify"
 
@@ -102,7 +102,7 @@ class LibreFmIntegration(BaseIntegration):
             if resp.status_code == 429:
                 return {
                     "error": 429,
-                    "message": "Libre.fm limite les requetes, reessaie plus tard.",
+                    "message": "Libre.fm limite les requêtes, réessaie plus tard.",
                 }
             data = resp.json()
         except Exception as exc:
@@ -111,7 +111,7 @@ class LibreFmIntegration(BaseIntegration):
             return data
         if resp.status_code >= 400:
             return {"error": resp.status_code, "message": resp.text[:200]}
-        return data if isinstance(data, dict) else {"error": 0, "message": "Reponse invalide"}
+        return data if isinstance(data, dict) else {"error": 0, "message": "Réponse invalide"}
 
     @staticmethod
     def _as_list(value: Any) -> list[Any]:
@@ -183,7 +183,7 @@ class LibreFmIntegration(BaseIntegration):
             summary_parts.append(f"Artistes favoris ({period}) : {artist_names}")
         if track_names:
             summary_parts.append(f"Titres recents/favoris : {track_names}")
-        summary = " ; ".join(summary_parts) if summary_parts else "Aucune ecoute trouvee."
+        summary = " ; ".join(summary_parts) if summary_parts else "Aucune écoute trouvée."
 
         return {
             "ok": True,
@@ -240,10 +240,10 @@ class LibreFmIntegration(BaseIntegration):
 
 class HealthIntegration(BaseIntegration):
     id = "health"
-    name = "Sante (Health Connect)"
+    name = "Santé (Health Connect)"
     priority = 3
     description = (
-        "Sommeil, pas et activite via Health Connect / Home Assistant (donnees tres privees)."
+        "Sommeil, pas et activité via Health Connect / Home Assistant (données très privées)."
     )
 
     def __init__(self, enabled: bool = False) -> None:
@@ -264,7 +264,7 @@ class FinanceIntegration(BaseIntegration):
     id = "finance"
     name = "Finances (CSV / DSP2)"
     priority = 3
-    description = "Import CSV bancaire ou agregateur DSP2 classe strictement en tres prive."
+    description = "Import CSV bancaire ou agrégateur DSP2 classé strictement en très privé."
     auth_type: Literal["oauth", "api_key", "url", "csv"] = "csv"
 
     def __init__(self, enabled: bool = False) -> None:

@@ -24,7 +24,7 @@ async def test_telegram_gateway_permissions() -> None:
     # Autorisé
     res_auth = await gw.handle_text(123456, "Hello Jarvis")
     assert res_auth.authorized is True
-    assert "Recu" in res_auth.reply_text
+    assert "Reçu" in res_auth.reply_text
 
 
 @pytest.mark.asyncio
@@ -241,7 +241,7 @@ async def test_telegram_execute_gui_commands(tmp_path: Path, monkeypatch) -> Non
     assert "Usage IA du jour" in await execute_telegram_command(state, "usage", "")
     assert "Jarvis opérationnel" in await execute_telegram_command(state, "status", "")
     assert "Configuration des modèles" in await execute_telegram_command(state, "models", "")
-    assert "Skills & Outils" in await execute_telegram_command(state, "skills", "")
+    assert "Skills et outils" in await execute_telegram_command(state, "skills", "")
     assert "Paramètres actuels" in await execute_telegram_command(state, "settings", "")
     tint_out = await execute_telegram_command(state, "tint", "")
     assert "Accent" in tint_out

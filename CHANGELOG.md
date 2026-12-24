@@ -2,6 +2,24 @@
 
 Format inspire de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
 
+## [Non publié]
+
+### Modifié
+
+- **Interface** : nouveau logo, neutres graphite, police IBM Plex embarquée (plus aucun appel à
+  Google Fonts), page Utilisation en français, sphère plus sobre, emojis décoratifs retirés de
+  l'interface et des messages Telegram, accents rétablis dans les messages du service.
+- Environ 2 500 lignes de CSS inutilisées supprimées.
+
+### Corrigé
+
+- Une approbation, une alerte ou une dépense dont l'enregistrement échoue n'est plus affichée
+  comme traitée : l'erreur est signalée et la liste rechargée.
+- Un changement de modèle ou de raisonnement refusé par le service affiche une erreur.
+- Maj+Tab retrouve son rôle de navigation clavier en dehors du champ de message.
+- La page Utilisation ne déborde plus sur mobile.
+- Hook React appelé après un retour conditionnel dans `App.tsx`.
+
 ## [2.1.0] - 2026-12-22
 
 ### Ajoute

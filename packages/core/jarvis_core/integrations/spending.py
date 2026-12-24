@@ -53,15 +53,15 @@ def derive_idempotency_key(
 
 
 class SpendRequestArgs(BaseModel):
-    amount_eur: float = Field(gt=0.0, le=10000.0, description="Montant de la depense en EUR.")
+    amount_eur: float = Field(gt=0.0, le=10000.0, description="Montant de la dépense en EUR.")
     merchant: str = Field(
         min_length=1, max_length=200, description="Nom ou domaine du marchand / fournisseur."
     )
-    purpose: str = Field(min_length=1, max_length=500, description="Objet precis de la depense.")
+    purpose: str = Field(min_length=1, max_length=500, description="Objet precis de la dépense.")
     idempotency_key: str | None = Field(
         default=None,
         max_length=200,
-        description="Cle d'idempotence unique pour eviter tout double paiement lors d'un retry.",
+        description="Clé d'idempotence unique pour eviter tout double paiement lors d'un retry.",
     )
 
 
@@ -384,7 +384,7 @@ class LedgerOnlyProvider:
             if entry is None:
                 return None
             if entry.get("status") == "rejected":
-                raise ValueError(f"La depense '{reference}' a deja ete rejetee.")
+                raise ValueError(f"La dépense '{reference}' a déjà ete rejetée.")
             entry["status"] = "confirmed"
             entry["requires_human_payment"] = False
             entry["confirmed_at"] = utc_now_iso()
@@ -397,9 +397,9 @@ class LedgerOnlyProvider:
             if entry is None:
                 return None
             if entry.get("status") in ("confirmed", "paid"):
-                raise ValueError(f"La depense '{reference}' est deja confirmee.")
+                raise ValueError(f"La dépense '{reference}' est déjà confirmée.")
             if entry.get("status") == "rejected":
-                raise ValueError(f"La depense '{reference}' est deja rejetee.")
+                raise ValueError(f"La dépense '{reference}' est déjà rejetée.")
             entry["status"] = "rejected"
             entry["rejected_at"] = utc_now_iso()
             self._upsert_entry(entry)
@@ -466,7 +466,7 @@ class LedgerOnlyProvider:
                     ok=True,
                     paid=st in ("paid", "confirmed"),
                     status=res_status,
-                    message=f"Rejeu idempotent de la depense {existing['reference']}.",
+                    message=f"Rejeu idempotent de la dépense {existing['reference']}.",
                     amount_eur=float(existing["amount_eur"]),
                     merchant=str(existing["merchant"]),
                     purpose=str(existing["purpose"]),
@@ -515,7 +515,7 @@ class LedgerOnlyProvider:
                             status=(
                                 "pending_human_payment" if st == "pending" else st  # type: ignore[arg-type]
                             ),
-                            message=f"Rejeu idempotent de la depense {d['reference']}.",
+                            message=f"Rejeu idempotent de la dépense {d['reference']}.",
                             amount_eur=float(d["amount_eur"]),
                             merchant=str(d["merchant"]),
                             purpose=str(d["purpose"]),
@@ -554,7 +554,7 @@ class LedgerOnlyProvider:
                     idempotency_key=idem,
                     requires_human_payment=False,
                     blocked_by="daily_max_eur",
-                    error=f"Plafond journalier depasse ({daily_spent + amt:.2f} EUR > {policy.daily_max_eur:.2f} EUR).",
+                    error=f"Plafond journalier dépassé ({daily_spent + amt:.2f} EUR > {policy.daily_max_eur:.2f} EUR).",
                 )
             if monthly_spent + amt > policy.global_monthly_max_eur + 1e-9:
                 return PaymentResult(
@@ -568,7 +568,7 @@ class LedgerOnlyProvider:
                     idempotency_key=idem,
                     requires_human_payment=False,
                     blocked_by="global_monthly_max_eur",
-                    error=f"Plafond mensuel global depasse ({monthly_spent + amt:.2f} EUR > {policy.global_monthly_max_eur:.2f} EUR).",
+                    error=f"Plafond mensuel global dépassé ({monthly_spent + amt:.2f} EUR > {policy.global_monthly_max_eur:.2f} EUR).",
                 )
 
             # Escalade ou reservation autonome
@@ -611,7 +611,7 @@ class LedgerOnlyProvider:
                     paid=False,
                     status="pending_human_payment",
                     message=(
-                        f"Depense de {amt:.2f} EUR chez {clean_merchant} reservee "
+                        f"Dépense de {amt:.2f} EUR chez {clean_merchant} reservee "
                         f"(ref {ref}), NON payee : en attente de paiement et confirmation par Tom ({escalation_reason})."
                     ),
                     amount_eur=amt,
@@ -721,7 +721,7 @@ class SpendingToolkit:
             return {
                 "ok": False,
                 "paid": False,
-                "error": "Arret d'urgence actif : toute depense est bloquee.",
+                "error": "Arrêt d'urgence actif : toute dépense est bloquée.",
                 "blocked_by": "emergency_stop",
             }
         policy = self.get_policy()
@@ -738,7 +738,7 @@ class SpendingToolkit:
             return {
                 "ok": False,
                 "paid": False,
-                "error": "Aucun scope de depense actif pour cet objectif.",
+                "error": "Aucun scope de dépense actif pour cet objectif.",
                 "blocked_by": "missing_scope",
             }
 
@@ -771,7 +771,7 @@ class SpendingToolkit:
                 return {
                     "ok": False,
                     "paid": False,
-                    "error": err or "Plafond de depense mission refuse.",
+                    "error": err or "Plafond de dépense mission refusé.",
                     "blocked_by": "mission_max_spend_eur",
                     "spent_eur": scope.spent_eur,
                     "max_spend_eur": scope.max_spend_eur,
@@ -833,7 +833,7 @@ class SpendingToolkit:
             return {
                 "ok": False,
                 "paid": False,
-                "error": "Arret d'urgence actif : toute depense est bloquee.",
+                "error": "Arrêt d'urgence actif : toute dépense est bloquée.",
                 "blocked_by": "emergency_stop",
             }
         policy = self.get_policy()
@@ -850,7 +850,7 @@ class SpendingToolkit:
             return {
                 "ok": False,
                 "paid": False,
-                "error": "Aucun scope de depense actif pour cet objectif (spend_money refuse).",
+                "error": "Aucun scope de dépense actif pour cet objectif (spend_money refusé).",
                 "blocked_by": "missing_scope",
             }
 
@@ -867,7 +867,7 @@ class SpendingToolkit:
                         "ok": True,
                         "paid": st in ("paid", "confirmed"),
                         "status": "pending_human_payment" if st == "pending" else st,
-                        "message": f"Rejeu idempotent de la depense {existing['reference']}.",
+                        "message": f"Rejeu idempotent de la dépense {existing['reference']}.",
                         "amount_eur": float(existing["amount_eur"]),
                         "merchant": str(existing["merchant"]),
                         "purpose": str(existing["purpose"]),
@@ -887,7 +887,7 @@ class SpendingToolkit:
                 return {
                     "ok": False,
                     "paid": False,
-                    "error": err or "Plafond de depense refuse.",
+                    "error": err or "Plafond de dépense refusé.",
                     "spent_eur": scope.spent_eur,
                     "max_spend_eur": scope.max_spend_eur,
                 }
@@ -905,7 +905,7 @@ class SpendingToolkit:
                         res.status = "paid"
                         res.paid = True
                         res.message = (
-                            f"Depense de {res.amount_eur:.2f} EUR chez {res.merchant} autorisee "
+                            f"Dépense de {res.amount_eur:.2f} EUR chez {res.merchant} autorisée "
                             f"(ref {res.reference})."
                         )
                 else:
@@ -920,7 +920,7 @@ class SpendingToolkit:
                 return {
                     "ok": False,
                     "paid": False,
-                    "error": f"Echec fournisseur de paiement : {exc}",
+                    "error": f"Échec fournisseur de paiement : {exc}",
                 }
 
             if not res.ok:
@@ -972,8 +972,8 @@ class SpendingToolkit:
             ToolSpec(
                 name="spend_money",
                 description=(
-                    "Reserve une depense en EUR strictement bornee par les plafonds durs et la whitelist "
-                    "(sans carte visible par le LLM ; en mode registre ou hors plafond, la depense reste NON payee "
+                    "Reserve une dépense en EUR strictement bornee par les plafonds durs et la whitelist "
+                    "(sans carte visible par le LLM ; en mode registre ou hors plafond, la dépense reste NON payee "
                     "jusqu'a validation humaine par Tom)."
                 ),
                 risk=RiskLevel.SENSITIVE,

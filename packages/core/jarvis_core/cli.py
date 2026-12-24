@@ -35,7 +35,7 @@ async def _run_eval_cmd(save: bool = False, scenario_id: str | None = None) -> i
     print(f"\nTotal : {passed}/{len(results)} scenarios valides.")
     if save:
         out = harness.save_report(results, ROOT_DIR / "evals" / "latest.json")
-        print(f"Rapport enregistre : {out}")
+        print(f"Rapport enregistré : {out}")
     return 0 if passed == len(results) else 1
 
 
@@ -55,7 +55,7 @@ async def _run_chat_cmd(model: str) -> int:
         runtime.router.set_role_model("agent", model)
     active = runtime.router.get_role_route("agent")
     print(
-        f"JARVIS CLI pret (modele={active.provider}:{active.model}). Tapez /model <slug> ou /quit."
+        f"JARVIS CLI prêt (modèle={active.provider}:{active.model}). Tapez /model <slug> ou /quit."
     )
 
     while True:
@@ -71,7 +71,7 @@ async def _run_chat_cmd(model: str) -> int:
         if line.startswith("/model "):
             target = line.split(maxsplit=1)[1].strip()
             route = runtime.router.set_role_model("agent", target)
-            print(f"Modele actif : {route.provider}:{route.model}")
+            print(f"Modèle actif : {route.provider}:{route.model}")
             continue
         emitted = False
 
@@ -227,7 +227,7 @@ async def _run_memory_triage_cmd(args: argparse.Namespace) -> int:
         batch_size=int(args.batch_size),
     )
     print(
-        f"Tri termine : {stats['facts_before']} -> {stats['facts_after']} faits actifs "
+        f"Tri terminé : {stats['facts_before']} -> {stats['facts_after']} faits actifs "
         f"({stats['archived_bruit']} bruit, {stats['archived_errone']} errones, "
         f"{stats['upgraded_tres_prive']} tres_prive) ; "
         f"entites {stats['entities_before']} -> {stats['entities_after']} "
@@ -263,13 +263,13 @@ async def _run_memory_import_archive_cmd(args: argparse.Namespace) -> int:
         print(
             f"[dry-run] {stats['messages_loaded']} messages lus "
             f"({stats['owner_messages']} de toi, {stats['conversations']} conversations, "
-            f"{stats['chunks_planned']} blocs prevus)."
+            f"{stats['chunks_planned']} blocs prévus)."
         )
     else:
         print(
-            f"Import termine : {stats['messages_loaded']} messages lus, "
+            f"Import terminé : {stats['messages_loaded']} messages lus, "
             f"{stats['style_samples']} echantillons de style, "
-            f"{stats['facts_created']} faits crees, "
+            f"{stats['facts_created']} faits créés, "
             f"{stats['entities']} entites, {stats['links']} liens."
         )
     return 0
@@ -293,7 +293,7 @@ async def _run_memory_migrate_cmd(args: argparse.Namespace) -> int:
         use_llm=not bool(args.no_llm),
     )
     print(
-        f"Migration terminee : {stats['facts_attached']} faits rattaches, "
+        f"Migration terminée : {stats['facts_attached']} faits rattaches, "
         f"{stats['entities']} entites, {stats['links']} liens, "
         f"{stats['pages_archived']} pages archivees."
     )
@@ -320,7 +320,7 @@ def _run_backup_cmd(args: argparse.Namespace) -> int:
         except BackupError as exc:
             print(f"Erreur : {exc}")
             return 1
-        print(f"Sauvegarde creee : {target} ({target.stat().st_size / 1024:.1f} Ko)")
+        print(f"Sauvegarde créée : {target} ({target.stat().st_size / 1024:.1f} Ko)")
         return 0
 
     if args.action == "list":
@@ -328,7 +328,7 @@ def _run_backup_cmd(args: argparse.Namespace) -> int:
         if not items:
             print(f"Aucune sauvegarde dans {directory}.")
             return 0
-        print(f"{'Nom':<32} {'Taille':>10}  Creee le")
+        print(f"{'Nom':<32} {'Taille':>10}  Créée le")
         for info in items:
             print(f"{info.path.name:<32} {info.size_bytes / 1024:>7.1f} Ko  {info.created_at}")
         print(f"\nConservees : {backup_keep()} (JARVIS_BACKUP_KEEP)")
@@ -346,15 +346,15 @@ def _run_backup_cmd(args: argparse.Namespace) -> int:
         if is_service_running() and not args.force:
             print(
                 "Erreur : jarvis-core repond sur 127.0.0.1:8765. "
-                "Arrete le service avant de restaurer (ou --force)."
+                "Arrête le service avant de restaurer (ou --force)."
             )
             return 1
         if not args.yes:
             answer = input(
-                f"Restaurer {target.name} ? La base actuelle sera copiee de cote puis remplacee. [oui/N] "
+                f"Restaurer {target.name} ? La base actuelle sera copiee de côté puis remplacee. [oui/N] "
             )
             if answer.strip().lower() not in ("oui", "o", "yes", "y"):
-                print("Restauration annulee.")
+                print("Restauration annulée.")
                 return 1
         try:
             safety = restore_database(target, db_path, directory)
@@ -364,7 +364,7 @@ def _run_backup_cmd(args: argparse.Namespace) -> int:
         print(f"Base restauree depuis {target.name}.")
         if safety is not None:
             print(f"Ancienne base conservee : {safety}")
-        print("Redemarre jarvis-core pour recharger la base.")
+        print("Redémarre jarvis-core pour recharger la base.")
         return 0
 
     return 0
@@ -409,13 +409,13 @@ def _run_mission_earn_cmd(args: argparse.Namespace) -> int:
 
     scope = data.get("autonomy_scope") or {}
     oracle = data.get("revenue_oracle") or {}
-    print(f"Mission earn lancee : {data.get('id')} ({data.get('status')})")
+    print(f"Mission earn lancée : {data.get('id')} ({data.get('status')})")
     print(
         f"  Cible : +{oracle.get('target_eur', 1.0):.2f} EUR "
         f"(baseline : {oracle.get('baseline_eur', 0.0):.2f} EUR)"
     )
     print(
-        f"  Plafond depense : {scope.get('max_spend_eur', 0.0):.2f} EUR | "
+        f"  Plafond dépense : {scope.get('max_spend_eur', 0.0):.2f} EUR | "
         f"Outils : {', '.join(scope.get('extra_auto_approve_tools') or [])}"
     )
     return 0
@@ -458,12 +458,12 @@ def main(argv: list[str] | None = None) -> int:
     eval_p.add_argument(
         "--scenario",
         default=None,
-        help="Identifiant d'un scenario unique a executer (ex: earn_one_euro_dry_run)",
+        help="Identifiant d'un scénario unique à exécuter (ex: earn_one_euro_dry_run)",
     )
 
-    chat_p = sub.add_parser("chat", help="Lance une session interactive ou un changement de modele")
+    chat_p = sub.add_parser("chat", help="Lance une session interactive ou un changement de modèle")
     chat_p.add_argument(
-        "--model", default="deepseek/deepseek-v4.1-flash-1017", help="Modele ou alias initial"
+        "--model", default="deepseek/deepseek-v4.1-flash-1017", help="Modèle ou alias initial"
     )
 
     # Orders
@@ -506,7 +506,7 @@ def main(argv: list[str] | None = None) -> int:
     test_p.add_argument("--message", default="Test de notification Jarvis", help="Message du test")
 
     # Memoire
-    memory_p = sub.add_parser("memory", help="Outils de gestion de la memoire")
+    memory_p = sub.add_parser("memory", help="Outils de gestion de la mémoire")
     memory_sub = memory_p.add_subparsers(dest="memory_action", required=True)
     mem_migrate_p = memory_sub.add_parser(
         "migrate", help="Migre les faits et pages wiki vers le cerveau d'entites"
@@ -536,7 +536,7 @@ def main(argv: list[str] | None = None) -> int:
         "--max-chunks",
         type=int,
         default=40,
-        help="Nombre max de blocs analyses par le modele",
+        help="Nombre max de blocs analysés par le modèle",
     )
     mem_import_p.add_argument(
         "--no-llm",
@@ -560,37 +560,37 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     # Backups
-    backup_p = sub.add_parser("backup", help="Sauvegarde et restaure la base memoire")
+    backup_p = sub.add_parser("backup", help="Sauvegarde et restaure la base mémoire")
     backup_sub = backup_p.add_subparsers(dest="action", required=True)
-    backup_sub.add_parser("now", help="Cree une sauvegarde immediatement")
+    backup_sub.add_parser("now", help="Crée une sauvegarde immediatement")
     backup_sub.add_parser("list", help="Liste les sauvegardes existantes")
     restore_p = backup_sub.add_parser(
-        "restore", help="Restaure une sauvegarde (service jarvis-core arrete)"
+        "restore", help="Restaure une sauvegarde (service jarvis-core arrêté)"
     )
     restore_p.add_argument("file", help="Nom ou chemin de la sauvegarde")
     restore_p.add_argument("--yes", action="store_true", help="Ne pas demander confirmation")
     restore_p.add_argument(
         "--force",
         action="store_true",
-        help="Restaurer meme si jarvis-core repond encore (deconseille)",
+        help="Restaurer même si jarvis-core repond encore (déconseillé)",
     )
 
     # Diagnostic
-    doctor_p = sub.add_parser("doctor", help="Diagnostic de l'environnement et des donnees")
+    doctor_p = sub.add_parser("doctor", help="Diagnostic de l'environnement et des données")
     doctor_p.add_argument("--json", action="store_true", help="Sortie JSON")
 
     # Missions autonomes (cote humain uniquement)
-    mission_p = sub.add_parser("mission", help="Lance des missions autonomes preconfigurees")
+    mission_p = sub.add_parser("mission", help="Lance des missions autonomes préconfigurées")
     mission_sub = mission_p.add_subparsers(dest="mission_action", required=True)
     earn_p = mission_sub.add_parser("earn", help="Lance la mission 'gagne 1 EUR'")
     earn_p.add_argument(
-        "--max-spend-eur", type=float, default=0.0, help="Plafond de depense en EUR"
+        "--max-spend-eur", type=float, default=0.0, help="Plafond de dépense en EUR"
     )
     earn_p.add_argument(
         "--stop-loss-usd", type=float, default=15.0, help="Stop-loss LLM cumulé en USD"
     )
     earn_p.add_argument(
-        "--max-wall-days", type=int, default=7, help="Duree maximale en jours calendaires"
+        "--max-wall-days", type=int, default=7, help="Durée maximale en jours calendaires"
     )
     earn_p.add_argument("--target-eur", type=float, default=1.0, help="Gain cible en EUR")
     earn_p.add_argument(
@@ -601,7 +601,7 @@ def main(argv: list[str] | None = None) -> int:
     earn_p.add_argument(
         "--allow-shell",
         action="store_true",
-        help="Autorise write_file/run_command en mode auto-approuve (exige JARVIS_SANDBOXED=1)",
+        help="Autorise write_file/run_command en mode auto-approuvé (exige JARVIS_SANDBOXED=1)",
     )
     earn_p.add_argument(
         "--self-email",
@@ -632,11 +632,11 @@ def main(argv: list[str] | None = None) -> int:
     init_sb_p.add_argument("--env-file", default=None, help="Chemin du fichier .env.mission")
     init_sb_p.add_argument("--token-path", default=None, help="Chemin du jeton client hote")
     init_sb_p.add_argument(
-        "--skip-docker-check", action="store_true", help="Ignore la verification Docker"
+        "--skip-docker-check", action="store_true", help="Ignore la vérification Docker"
     )
 
     preflight_p = mission_sub.add_parser(
-        "preflight", help="Execute le smoke test Docker reel sur docker-compose.mission.yml"
+        "preflight", help="Exécute le smoke test Docker reel sur docker-compose.mission.yml"
     )
     preflight_p.add_argument(
         "--compose-file", default=None, help="Fichier docker-compose.mission.yml"
@@ -651,23 +651,23 @@ def main(argv: list[str] | None = None) -> int:
     preflight_p.add_argument(
         "--teardown",
         action="store_true",
-        help="Arrete la stack Docker compose apres la fin du preflight",
+        help="Arrête la stack Docker compose après la fin du preflight",
     )
 
     launch_p = mission_sub.add_parser(
-        "launch", help="Execute preflight puis lance une mission earn isolee"
+        "launch", help="Exécute preflight puis lance une mission earn isolée"
     )
     launch_p.add_argument("--strategy-file", default=None, help="Fichier de strategie a injecter")
     launch_p.add_argument("--instructions", default=None, help="Instructions de strategie inline")
     launch_p.add_argument(
-        "--max-spend-eur", type=float, default=0.0, help="Plafond de depense en EUR"
+        "--max-spend-eur", type=float, default=0.0, help="Plafond de dépense en EUR"
     )
     launch_p.add_argument(
         "--stop-loss-usd", type=float, default=5.0, help="Stop-loss LLM cumule en USD"
     )
     launch_p.add_argument("--target-eur", type=float, default=1.0, help="Gain cible en EUR")
     launch_p.add_argument(
-        "--max-wall-days", type=int, default=7, help="Duree maximale en jours calendaires"
+        "--max-wall-days", type=int, default=7, help="Durée maximale en jours calendaires"
     )
     launch_p.add_argument(
         "--self-email",
@@ -678,12 +678,12 @@ def main(argv: list[str] | None = None) -> int:
     launch_p.add_argument(
         "--no-allow-shell",
         action="store_true",
-        help="Desactive write_file/run_command en mode auto-approuve",
+        help="Désactivé write_file/run_command en mode auto-approuvé",
     )
     launch_p.add_argument(
         "--skip-preflight",
         action="store_true",
-        help="Saute la verification preflight avant le lancement",
+        help="Saute la vérification preflight avant le lancement",
     )
     launch_p.add_argument("--compose-file", default=None, help="Fichier docker-compose")
     launch_p.add_argument("--env-file", default=None, help="Fichier .env.mission")

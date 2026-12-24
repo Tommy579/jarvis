@@ -71,7 +71,7 @@ def check_database_integrity(path: str | Path) -> None:
         if conn is not None:
             conn.close()
     if not row or str(row[0]).strip().lower() != "ok":
-        detail = row[0] if row else "aucun resultat"
+        detail = row[0] if row else "aucun résultat"
         raise BackupError(f"Base SQLite corrompue ({candidate}) : {detail}")
 
 
@@ -125,7 +125,7 @@ def backup_database(
             source.backup(destination)
     except sqlite3.Error as exc:
         target.unlink(missing_ok=True)
-        raise BackupError(f"Echec de la sauvegarde : {exc}") from exc
+        raise BackupError(f"Échec de la sauvegarde : {exc}") from exc
     finally:
         if destination is not None:
             destination.close()
@@ -228,9 +228,9 @@ def restore_database(
     target = Path(db_path)
     # Un lien symbolique ferait lire ou ecrire hors du dossier de donnees : refus net.
     if source.is_symlink():
-        raise BackupError(f"Sauvegarde refusee (lien symbolique) : {source}")
+        raise BackupError(f"Sauvegarde refusée (lien symbolique) : {source}")
     if target.is_symlink():
-        raise BackupError(f"Base cible refusee (lien symbolique) : {target}")
+        raise BackupError(f"Base cible refusée (lien symbolique) : {target}")
     if not source.is_file():
         raise BackupError(f"Sauvegarde introuvable : {source}")
     check_database_integrity(source)
@@ -255,7 +255,7 @@ def restore_database(
         staging.unlink(missing_ok=True)
         if isinstance(exc, BackupError):
             raise
-        raise BackupError(f"Echec de la restauration : {exc}") from exc
+        raise BackupError(f"Échec de la restauration : {exc}") from exc
     for suffix in ("-wal", "-shm"):
         staging.with_name(staging.name + suffix).unlink(missing_ok=True)
 

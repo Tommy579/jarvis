@@ -11,6 +11,11 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { AnimatePresence, motion } from "motion/react";
 import * as THREE from "three";
 import { apiClient } from "../api/client";
+import {
+  type ResolvedScheme,
+  setSchemePreference,
+  useColorScheme,
+} from "../lib/colorScheme";
 import type { AudioEngine } from "../sphere/AudioEngine";
 import { useJarvisStore } from "../store/useJarvisStore";
 import type {
@@ -35,6 +40,107 @@ interface VisualArtifactWindowProps {
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const SVG_PATH_RE = /^[Mm][MmLlHhVvCcSsQqTtAaZz0-9.,+\-\s]*$/;
 const DEFAULT_SAFE_COLOR = "#38bdf8";
+
+export interface ArtifactPalette {
+  scheme: ResolvedScheme;
+  isLight: boolean;
+  // 2D SVG
+  gridStroke: string;
+  arrowFill: string;
+  connLabelBg: string;
+  connLabelStroke: string;
+  connLabelText: string;
+  nodeFill: string;
+  boardFill: string;
+  boardRailFill: string;
+  boardRailStroke: string;
+  boardSocFill: string;
+  ledLegStroke: string;
+  ledDomeStroke: string;
+  resistorLeadStroke: string;
+  labelText: string;
+  sublabelText: string;
+  // 3D Three.js
+  sceneBg: string;
+  ambientIntensity: number;
+  keyLightIntensity: number;
+  keyLightColor: string;
+  fillLightIntensity: number;
+  fillLightColor: string;
+  gridPrimary: string;
+  gridSecondary: string;
+  highlightRing: string;
+  board3dColor: string;
+  metalLeadColor: string;
+  wirePulse3d: string;
+}
+
+export function getArtifactPalette(scheme: ResolvedScheme): ArtifactPalette {
+  if (scheme === "light") {
+    return {
+      scheme: "light",
+      isLight: true,
+      gridStroke: "rgba(15, 23, 42, 0.075)",
+      arrowFill: "#0284c7",
+      connLabelBg: "rgba(255, 255, 255, 0.94)",
+      connLabelStroke: "rgba(15, 23, 42, 0.16)",
+      connLabelText: "#0f172a",
+      nodeFill: "rgba(255, 255, 255, 0.94)",
+      boardFill: "#13523e",
+      boardRailFill: "#1e293b",
+      boardRailStroke: "#64748b",
+      boardSocFill: "#334155",
+      ledLegStroke: "#64748b",
+      ledDomeStroke: "rgba(15, 23, 42, 0.45)",
+      resistorLeadStroke: "#64748b",
+      labelText: "#0f172a",
+      sublabelText: "#475569",
+      sceneBg: "#f4f6f9",
+      ambientIntensity: 1.05,
+      keyLightIntensity: 1.35,
+      keyLightColor: "#ffffff",
+      fillLightIntensity: 0.65,
+      fillLightColor: "#bae6fd",
+      gridPrimary: "#cbd5e1",
+      gridSecondary: "#e2e8f0",
+      highlightRing: "#0284c7",
+      board3dColor: "#145c46",
+      metalLeadColor: "#94a3b8",
+      wirePulse3d: "#0369a1",
+    };
+  }
+  return {
+    scheme: "dark",
+    isLight: false,
+    gridStroke: "rgba(148, 163, 184, 0.045)",
+    arrowFill: "#38bdf8",
+    connLabelBg: "rgba(6, 10, 16, 0.88)",
+    connLabelStroke: "rgba(148, 163, 184, 0.28)",
+    connLabelText: "#e2e8f0",
+    nodeFill: "rgba(15, 23, 42, 0.9)",
+    boardFill: "#0f3d2e",
+    boardRailFill: "#111827",
+    boardRailStroke: "#94a3b8",
+    boardSocFill: "#1e293b",
+    ledLegStroke: "#94a3b8",
+    ledDomeStroke: "#ffffff",
+    resistorLeadStroke: "#cbd5e1",
+    labelText: "#f8fafc",
+    sublabelText: "#94a3b8",
+    sceneBg: "#060a10",
+    ambientIntensity: 0.7,
+    keyLightIntensity: 1.3,
+    keyLightColor: "#e0f2fe",
+    fillLightIntensity: 0.5,
+    fillLightColor: "#38bdf8",
+    gridPrimary: "#142235",
+    gridSecondary: "#0b1422",
+    highlightRing: "#38bdf8",
+    board3dColor: "#0f4c3a",
+    metalLeadColor: "#cbd5e1",
+    wirePulse3d: "#ffffff",
+  };
+}
 
 export function sanitizeHexColor(value: string | null | undefined): string {
   const candidate = (value ?? "").trim();
@@ -153,11 +259,13 @@ function Scene2DMotion({
   visibleIds,
   highlightedIds,
   activeConnIds,
+  palette,
 }: {
   artifact: VisualArtifactPayload;
   visibleIds: Set<string>;
   highlightedIds: Set<string>;
   activeConnIds: Set<string>;
+  palette: ArtifactPalette;
 }) {
   const byId = useMemo(
     () => new Map(artifact.elements.map((el) => [el.id, el])),
@@ -190,7 +298,7 @@ function Scene2DMotion({
             <path
               d="M 40 0 L 0 0 0 40"
               fill="none"
-              stroke="rgba(148, 163, 184, 0.045)"
+              stroke={palette.gridStroke}
               strokeWidth="1"
             />
           </pattern>
@@ -209,7 +317,7 @@ function Scene2DMotion({
             refY="3.5"
             orient="auto"
           >
-            <polygon points="0 0, 10 3.5, 0 7" fill="#38bdf8" />
+            <polygon points="0 0, 10 3.5, 0 7" fill={palette.arrowFill} />
           </marker>
         </defs>
 
@@ -272,14 +380,14 @@ function Scene2DMotion({
                           width={labelW}
                           height={22}
                           rx={6}
-                          fill="rgba(6, 10, 16, 0.88)"
-                          stroke="rgba(148, 163, 184, 0.28)"
+                          fill={palette.connLabelBg}
+                          stroke={palette.connLabelStroke}
                           strokeWidth={1}
                         />
                         <text
                           textAnchor="middle"
                           y={3}
-                          fill="#e2e8f0"
+                          fill={palette.connLabelText}
                           fontSize="11"
                           fontFamily="var(--font-mono)"
                         >
@@ -347,7 +455,7 @@ function Scene2DMotion({
                       width={w}
                       height={h}
                       rx={12}
-                      fill="#0f3d2e"
+                      fill={palette.boardFill}
                       stroke={color}
                       strokeWidth={2}
                     />
@@ -358,8 +466,8 @@ function Scene2DMotion({
                       width={w - 24}
                       height={14}
                       rx={3}
-                      fill="#111827"
-                      stroke="#94a3b8"
+                      fill={palette.boardRailFill}
+                      stroke={palette.boardRailStroke}
                       strokeWidth={1}
                     />
                     {Array.from({ length: 10 }).map((_, idx) => (
@@ -378,7 +486,7 @@ function Scene2DMotion({
                       width={36}
                       height={28}
                       rx={4}
-                      fill="#1e293b"
+                      fill={palette.boardSocFill}
                       stroke="#64748b"
                     />
                   </g>
@@ -389,13 +497,13 @@ function Scene2DMotion({
                     {isPowered && (
                       <circle cx={cx} cy={cy} r={34} fill={color} fillOpacity={0.28} />
                     )}
-                    <line x1={cx - 8} y1={cy + 14} x2={cx - 8} y2={cy + 30} stroke="#94a3b8" strokeWidth={2.5} />
-                    <line x1={cx + 8} y1={cy + 14} x2={cx + 8} y2={cy + 26} stroke="#94a3b8" strokeWidth={2.5} />
+                    <line x1={cx - 8} y1={cy + 14} x2={cx - 8} y2={cy + 30} stroke={palette.ledLegStroke} strokeWidth={2.5} />
+                    <line x1={cx + 8} y1={cy + 14} x2={cx + 8} y2={cy + 26} stroke={palette.ledLegStroke} strokeWidth={2.5} />
                     <path
                       d={`M ${cx - 16} ${cy + 12} L ${cx - 16} ${cy - 4} A 16 16 0 0 1 ${cx + 16} ${cy - 4} L ${cx + 16} ${cy + 12} Z`}
                       fill={color}
                       fillOpacity={isPowered ? 0.95 : 0.55}
-                      stroke="#ffffff"
+                      stroke={palette.ledDomeStroke}
                       strokeWidth={1.6}
                     />
                   </g>
@@ -403,7 +511,7 @@ function Scene2DMotion({
 
                 {el.kind === "resistor" && (
                   <g>
-                    <line x1={cx - 44} y1={cy} x2={cx + 44} y2={cy} stroke="#cbd5e1" strokeWidth={3} />
+                    <line x1={cx - 44} y1={cy} x2={cx + 44} y2={cy} stroke={palette.resistorLeadStroke} strokeWidth={3} />
                     <rect
                       x={cx - 26}
                       y={cy - 10}
@@ -437,7 +545,7 @@ function Scene2DMotion({
                           cx={cx}
                           cy={cy}
                           r={Math.min(w, h) * 0.48}
-                          fill="rgba(15, 23, 42, 0.9)"
+                          fill={palette.nodeFill}
                           stroke={color}
                           strokeWidth={2}
                         />
@@ -448,7 +556,7 @@ function Scene2DMotion({
                           width={w}
                           height={h}
                           rx={el.kind === "button" ? 18 : 10}
-                          fill="rgba(15, 23, 42, 0.9)"
+                          fill={palette.nodeFill}
                           stroke={color}
                           strokeWidth={2}
                         />
@@ -461,7 +569,7 @@ function Scene2DMotion({
                   x={cx}
                   y={cy + h / 2 + 18}
                   textAnchor="middle"
-                  fill="#f8fafc"
+                  fill={palette.labelText}
                   fontSize="13"
                   fontWeight={600}
                   fontFamily="var(--font-sans)"
@@ -473,7 +581,7 @@ function Scene2DMotion({
                     x={cx}
                     y={cy + h / 2 + 34}
                     textAnchor="middle"
-                    fill="#94a3b8"
+                    fill={palette.sublabelText}
                     fontSize="11"
                     fontFamily="var(--font-mono)"
                   >
@@ -528,11 +636,13 @@ function WireMesh3D({
   to,
   color,
   isActive,
+  palette,
 }: {
   from: THREE.Vector3;
   to: THREE.Vector3;
   color: string;
   isActive: boolean;
+  palette: ArtifactPalette;
 }) {
   const pulseRef = useRef<THREE.Mesh | null>(null);
   const { curve, geometry } = useMemo(() => {
@@ -567,7 +677,7 @@ function WireMesh3D({
       {isActive && (
         <mesh ref={pulseRef}>
           <sphereGeometry args={[0.13, 12, 12]} />
-          <meshBasicMaterial color="#ffffff" />
+          <meshBasicMaterial color={palette.wirePulse3d} />
         </mesh>
       )}
     </group>
@@ -578,10 +688,12 @@ function ComponentMesh3D({
   el,
   isHighlighted,
   isPowered,
+  palette,
 }: {
   el: VisualElementPayload;
   isHighlighted: boolean;
   isPowered: boolean;
+  palette: ArtifactPalette;
 }) {
   const pos = toWorldPos(el);
   const w = Math.max(0.7, el.width * 0.12);
@@ -601,7 +713,7 @@ function ComponentMesh3D({
       {isHighlighted && (
         <mesh ref={ringRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
           <ringGeometry args={[Math.max(w, d) * 0.62, Math.max(w, d) * 0.72, 32]} />
-          <meshBasicMaterial color="#38bdf8" transparent opacity={0.85} side={THREE.DoubleSide} />
+          <meshBasicMaterial color={palette.highlightRing} transparent opacity={0.85} side={THREE.DoubleSide} />
         </mesh>
       )}
 
@@ -609,7 +721,7 @@ function ComponentMesh3D({
         <group>
           <mesh position={[0, 0.12, 0]}>
             <boxGeometry args={[w, 0.16, d]} />
-            <meshStandardMaterial color="#0f4c3a" roughness={0.4} metalness={0.2} />
+            <meshStandardMaterial color={palette.board3dColor} roughness={0.4} metalness={0.2} />
           </mesh>
           {/* SoC */}
           <mesh position={[0, 0.24, 0.1]}>
@@ -637,11 +749,11 @@ function ComponentMesh3D({
         <group>
           <mesh position={[-0.12, 0.22, 0]}>
             <cylinderGeometry args={[0.025, 0.025, 0.45, 8]} />
-            <meshStandardMaterial color="#cbd5e1" metalness={0.9} roughness={0.2} />
+            <meshStandardMaterial color={palette.metalLeadColor} metalness={0.9} roughness={0.2} />
           </mesh>
           <mesh position={[0.12, 0.22, 0]}>
             <cylinderGeometry args={[0.025, 0.025, 0.45, 8]} />
-            <meshStandardMaterial color="#cbd5e1" metalness={0.9} roughness={0.2} />
+            <meshStandardMaterial color={palette.metalLeadColor} metalness={0.9} roughness={0.2} />
           </mesh>
           <mesh position={[0, 0.52, 0]}>
             <cylinderGeometry args={[0.26, 0.28, 0.3, 18]} />
@@ -663,7 +775,14 @@ function ComponentMesh3D({
               opacity={0.88}
             />
           </mesh>
-          {isPowered && <pointLight position={[0, 0.85, 0]} color={color} intensity={2.2} distance={4} />}
+          {isPowered && (
+            <pointLight
+              position={[0, 0.85, 0]}
+              color={color}
+              intensity={palette.isLight ? 1.5 : 2.2}
+              distance={4}
+            />
+          )}
         </group>
       )}
 
@@ -671,7 +790,7 @@ function ComponentMesh3D({
         <group>
           <mesh rotation={[0, 0, Math.PI / 2]} position={[0, 0.22, 0]}>
             <cylinderGeometry args={[0.025, 0.025, 1.3, 8]} />
-            <meshStandardMaterial color="#cbd5e1" metalness={0.85} roughness={0.25} />
+            <meshStandardMaterial color={palette.metalLeadColor} metalness={0.85} roughness={0.25} />
           </mesh>
           <mesh rotation={[0, 0, Math.PI / 2]} position={[0, 0.22, 0]}>
             <cylinderGeometry args={[0.14, 0.14, 0.65, 14]} />
@@ -698,7 +817,15 @@ function ComponentMesh3D({
           <meshStandardMaterial
             color={color}
             emissive={isHighlighted ? color : "#000000"}
-            emissiveIntensity={isHighlighted ? 0.55 : 0.12}
+            emissiveIntensity={
+              isHighlighted
+                ? palette.isLight
+                  ? 0.3
+                  : 0.55
+                : palette.isLight
+                  ? 0.04
+                  : 0.12
+            }
             roughness={0.35}
             metalness={0.3}
           />
@@ -713,11 +840,13 @@ function Scene3DInteractive({
   visibleIds,
   highlightedIds,
   activeConnIds,
+  palette,
 }: {
   artifact: VisualArtifactPayload;
   visibleIds: Set<string>;
   highlightedIds: Set<string>;
   activeConnIds: Set<string>;
+  palette: ArtifactPalette;
 }) {
   const [orbit, setOrbit] = useState({ theta: 0.35, phi: 0.92, distance: 10.5 });
   const [interacted, setInteracted] = useState(false);
@@ -797,11 +926,11 @@ function Scene3DInteractive({
         frameloop={tabVisible ? "always" : "never"}
         camera={{ position: [3, 5.5, 8.5], fov: 42 }}
       >
-        <color attach="background" args={["#060a10"]} />
-        <ambientLight intensity={0.7} />
-        <directionalLight position={[6, 10, 5]} intensity={1.3} color="#e0f2fe" />
-        <directionalLight position={[-6, 4, -5]} intensity={0.5} color="#38bdf8" />
-        <gridHelper args={[18, 20, "#142235", "#0b1422"]} />
+        <color key={palette.sceneBg} attach="background" args={[palette.sceneBg]} />
+        <ambientLight intensity={palette.ambientIntensity} />
+        <directionalLight position={[6, 10, 5]} intensity={palette.keyLightIntensity} color={palette.keyLightColor} />
+        <directionalLight position={[-6, 4, -5]} intensity={palette.fillLightIntensity} color={palette.fillLightColor} />
+        <gridHelper key={palette.scheme} args={[18, 20, palette.gridPrimary, palette.gridSecondary]} />
 
         <CameraRig focusTarget={focusTarget} orbit={orbit} />
 
@@ -820,6 +949,7 @@ function Scene3DInteractive({
               el={el}
               isHighlighted={isHighlighted}
               isPowered={isPowered}
+              palette={palette}
             />
           );
         })}
@@ -840,6 +970,7 @@ function Scene3DInteractive({
               to={to}
               color={sanitizeHexColor(conn.color)}
               isActive={activeConnIds.has(conn.id)}
+              palette={palette}
             />
           );
         })}
@@ -875,6 +1006,8 @@ export function VisualArtifactWindow({
   const [fullscreen, setFullscreen] = useState(false);
   const [speakingStep, setSpeakingStep] = useState(false);
   const webglAvailable = useMemo(() => detectWebGLSupport(), []);
+  const { resolved: resolvedScheme, system: systemScheme } = useColorScheme();
+  const palette = useMemo(() => getArtifactPalette(resolvedScheme), [resolvedScheme]);
 
   // Synchronisation Voix <-> Étape visuelle (active seulement en autonome sans fenêtre principale)
   useEffect(() => {
@@ -964,6 +1097,7 @@ export function VisualArtifactWindow({
     <motion.aside
       className={`artifact-window ${standalone ? "artifact-window--standalone" : fullscreen ? "artifact-window--fullscreen" : ""}`}
       data-testid="visual-artifact-window"
+      data-scheme={resolvedScheme}
       aria-label={`Fenêtre visuelle : ${artifact.title}`}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
@@ -979,6 +1113,7 @@ export function VisualArtifactWindow({
                 visibleIds={visibleIds}
                 highlightedIds={highlightedIds}
                 activeConnIds={activeConnIds}
+                palette={palette}
               />
             }
           >
@@ -987,6 +1122,7 @@ export function VisualArtifactWindow({
               visibleIds={visibleIds}
               highlightedIds={highlightedIds}
               activeConnIds={activeConnIds}
+              palette={palette}
             />
           </Scene3DErrorBoundary>
         ) : (
@@ -995,6 +1131,7 @@ export function VisualArtifactWindow({
             visibleIds={visibleIds}
             highlightedIds={highlightedIds}
             activeConnIds={activeConnIds}
+            palette={palette}
           />
         )}
       </div>
@@ -1027,6 +1164,19 @@ export function VisualArtifactWindow({
               3D
             </button>
           </div>
+
+          <button
+            type="button"
+            className="icon-btn icon-btn--sm"
+            aria-label={palette.isLight ? "Passer en mode sombre" : "Passer en mode clair"}
+            title={palette.isLight ? "Passer en mode sombre" : "Passer en mode clair"}
+            onClick={() => {
+              const nextScheme = palette.isLight ? "dark" : "light";
+              setSchemePreference(nextScheme === systemScheme ? "system" : nextScheme);
+            }}
+          >
+            <Icon name={palette.isLight ? "moon" : "sun"} size={14} />
+          </button>
 
           {!standalone && (
             <button

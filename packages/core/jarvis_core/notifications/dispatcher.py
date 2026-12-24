@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+from datetime import datetime, timezone
 from typing import Any
 
 from jarvis_shared.models import ApprovalRequest, RiskLevel
@@ -82,8 +83,17 @@ class ChannelDispatcher:
     async def _send_approval(
         self, channel: str, req: ApprovalRequest
     ) -> NotificationAttempt | None:
-        token_approve = sign_action_token(self.action_token_secret, req.id, "approve", ttl=900)
-        token_deny = sign_action_token(self.action_token_secret, req.id, "deny", ttl=900)
+        link_ttl = 900
+        try:
+            expires_dt = datetime.fromisoformat(str(req.expires_at).replace("Z", "+00:00"))
+            if expires_dt.tzinfo is None:
+                expires_dt = expires_dt.replace(tzinfo=timezone.utc)
+            remaining = int((expires_dt - datetime.now(timezone.utc)).total_seconds())
+            link_ttl = max(900, remaining + 60)
+        except Exception:
+            link_ttl = 900
+        token_approve = sign_action_token(self.action_token_secret, req.id, "approve", ttl=link_ttl)
+        token_deny = sign_action_token(self.action_token_secret, req.id, "deny", ttl=link_ttl)
         base = self.public_base_url or "http://127.0.0.1:8765"
         url_approve = f"{base}/actions/{token_approve}"
         url_deny = f"{base}/actions/{token_deny}"
@@ -93,8 +103,12 @@ class ChannelDispatcher:
                 logger.debug("Telegram ignoré : expéditeur non configuré.")
                 return None
             cmd_line = f"\n`{req.exact_command}`" if req.exact_command else ""
+            if req.tool_name == "ceo_propose_venture":
+                header = "*Nouvelle idée SaaS du CEO*"
+            else:
+                header = f"*Approbation requise* (niveau {int(req.risk)})"
             text = (
-                f"*Approbation requise* (niveau {int(req.risk)})\n"
+                f"{header}\n"
                 f"{req.description}{cmd_line}\n"
                 f"[Accepter]({url_approve}) | [Refuser]({url_deny})"
             )

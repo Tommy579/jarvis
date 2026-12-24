@@ -18,7 +18,7 @@ class HomeAssistantIntegration(BaseIntegration):
     id = "home_assistant"
     name = "Home Assistant"
     priority = 2
-    description = "Presence maison, capteurs, eclairage et annonces vocales media_player."
+    description = "Présence maison, capteurs, eclairage et annonces vocales media_player."
 
     def __init__(
         self,
@@ -66,7 +66,7 @@ class HomeAssistantIntegration(BaseIntegration):
 
     async def call_service(self, domain: str, service: str, data: dict[str, Any]) -> dict[str, Any]:
         if not (self.base_url and self.token):
-            return {"ok": False, "error": "Home Assistant non configure."}
+            return {"ok": False, "error": "Home Assistant non configuré."}
         if not _HA_IDENT_RE.match(domain) or not _HA_IDENT_RE.match(service):
             return {"ok": False, "error": "Nom de domaine ou service Home Assistant invalide."}
         async with httpx.AsyncClient(timeout=10.0) as client:

@@ -15,8 +15,8 @@ describe("describeApiError", () => {
   });
 
   it("distingue un refus d'autorisation d'une panne serveur", () => {
-    expect(describeApiError(new HttpError("nope", 401), "Echec.")).toContain("Acces refuse");
-    expect(describeApiError(new HttpError("nope", 403), "Echec.")).toContain("Acces refuse");
+    expect(describeApiError(new HttpError("nope", 401), "Echec.")).toContain("Accès refusé");
+    expect(describeApiError(new HttpError("nope", 403), "Echec.")).toContain("Accès refusé");
     expect(describeApiError(new HttpError("boom", 500), "Echec.")).toContain("erreur interne");
   });
 

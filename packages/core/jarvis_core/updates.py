@@ -53,7 +53,7 @@ async def check_for_update(current_version: str | None = None) -> UpdateStatus:
         status = UpdateStatus(
             current_version=current,
             checked_at=checked_at,
-            detail="Verification des mises a jour desactivee (JARVIS_UPDATE_CHECK=0).",
+            detail="Vérification des mises à jour désactivée (JARVIS_UPDATE_CHECK=0).",
         )
         _cache = (now, status)
         return status
@@ -74,7 +74,7 @@ async def check_for_update(current_version: str | None = None) -> UpdateStatus:
         status = UpdateStatus(
             current_version=current,
             checked_at=checked_at,
-            detail=f"Verification impossible : {exc}",
+            detail=f"Vérification impossible : {exc}",
         )
         _cache = (now, status)
         return status

@@ -29,22 +29,22 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 const THINKING_OPTIONS: { value: ThinkingMode; label: string }[] = [
-  { value: "auto", label: "Raisonnement : Auto" },
-  { value: "off", label: "Raisonnement : Off" },
-  { value: "low", label: "Raisonnement : Léger" },
-  { value: "medium", label: "Raisonnement : Moyen" },
-  { value: "high", label: "Raisonnement : Profond" },
+  { value: "auto", label: "Raisonnement : auto" },
+  { value: "off", label: "Raisonnement : désactivé" },
+  { value: "low", label: "Raisonnement : léger" },
+  { value: "medium", label: "Raisonnement : moyen" },
+  { value: "high", label: "Raisonnement : profond" },
 ];
 
 type ConfigTab = "appearance" | "models" | "skills" | "autonomy" | "integrations" | "alerts";
 
 const CONFIG_TABS: { value: ConfigTab; label: string }[] = [
-  { value: "appearance", label: "Apparence & Système" },
+  { value: "appearance", label: "Apparence et système" },
   { value: "models", label: "Modèles" },
   { value: "skills", label: "Skills" },
   { value: "autonomy", label: "Autonomie" },
   { value: "integrations", label: "Intégrations" },
-  { value: "alerts", label: "Alertes, Voix & Capteurs" },
+  { value: "alerts", label: "Alertes, voix et capteurs" },
 ];
 
 const HASH_TO_TAB: Record<string, ConfigTab> = {
@@ -307,8 +307,8 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
   return (
     <section className="page" aria-label="Modèles, intégrations, règles et capteurs">
       <PageHeader
-        title="Modèles, Intégrations, Règles et Capteurs"
-        description="Apparence de l'interface, routage des modèles, coûts, connecteurs et règles de confidentialité."
+        title="Configuration"
+        description="Apparence, modèles, budget, connecteurs et capteurs."
       />
 
       <div className="tabs-bar">
@@ -331,7 +331,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
           <section id="apparence" className="settings__section">
             <h2>Apparence</h2>
             <p>
-              Le thème suit automatiquement le réglage du système. Vous pouvez aussi forcer le
+              Le thème suit automatiquement le réglage du système. Tu peux aussi forcer le
               mode clair ou sombre pour cet appareil.
             </p>
             <div className="card card--flush">
@@ -616,7 +616,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
             />
             {/* Autonomie */}
           <section id="autonomie" className="settings__section">
-            <h2>Autonomie &amp; Contrôle PC</h2>
+            <h2>Autonomie et contrôle du PC</h2>
             <p>
               Autorise l'agent à interagir de façon autonome (niveaux 0 à 2) avec le navigateur et
               les applications sans captures d'écran, tout en bloquant le niveau 3.
@@ -695,7 +695,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
 
               <div className="setting" style={{ borderTop: "1px solid var(--line)" }}>
                 <div className="setting__text">
-                  <div className="setting__label">Arrêt d'urgence (Kill Switch)</div>
+                  <div className="setting__label">Arrêt d'urgence</div>
                   <div className="setting__desc">
                     {autonomyQuery.data?.emergency_stop
                       ? "Arrêt d'urgence ACTIF — toutes les tâches autonomes sont bloquées."
@@ -755,9 +755,9 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
 
             {/* Coffre & Monétisation */}
             <section id="coffre" className="settings__section" style={{ marginTop: "1.25rem" }}>
-              <h2>Coffre &amp; Monétisation</h2>
+              <h2>Coffre et monétisation</h2>
               <p>
-                Clés stockées dans le coffre-fort chiffré (jamais exposées en clair). Utilisez
+                Clés stockées dans le coffre-fort chiffré (jamais exposées en clair). Utilise
                 uniquement des clés live pour les paiements réels.
               </p>
               <div className="card card--flush">
@@ -962,7 +962,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
 
             {/* Budget & Moyens de paiement */}
             <section id="budget-paiement" className="settings__section" style={{ marginTop: "1.25rem" }}>
-              <h2>Budget &amp; Moyens de paiement</h2>
+              <h2>Budget et moyens de paiement</h2>
               <p>
                 Plafonds durs appliqués côté serveur (jamais modifiables par l'agent). Toute dépense
                 hors plafond ou hors liste blanche bascule en validation manuelle.
@@ -1056,7 +1056,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
                     gap: "0.65rem",
                   }}
                 >
-                  <div className="setting__label">Plafonds durs (€) &amp; Marchands autorisés</div>
+                  <div className="setting__label">Plafonds (€) et marchands autorisés</div>
                   <div className="cluster" style={{ flexWrap: "wrap", gap: "0.5rem" }}>
                     <label className="cluster" style={{ gap: "0.35rem" }}>
                       <span className="muted" style={{ fontSize: "var(--fs-xs)" }}>
@@ -1250,7 +1250,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
 
             {/* Sandbox isolé, Sessions navigateur persistantes & Auto-OTP */}
             <section id="sandbox-navigateur" className="settings__section" style={{ marginTop: "1.25rem" }}>
-              <h2>Sandbox isolé, Sessions navigateur &amp; Auto-OTP</h2>
+              <h2>Sandbox, sessions navigateur et codes OTP</h2>
               <div className="card card--flush">
                 <div className="setting">
                   <div className="setting__text">
@@ -1507,7 +1507,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
             <div>
               <h2>Clés API des fournisseurs</h2>
               <p>
-                Ajoutez ou supprimez manuellement vos clés OpenRouter, Console Cloud et FreeLLM API.
+                Ajoute ou supprime tes clés OpenRouter, Console Cloud et FreeLLM API.
                 Les clés enregistrées restent toujours masquées.
               </p>
             </div>
@@ -2117,7 +2117,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
             {/* Integrations */}
           <section id="integrations" className="settings__section">
             <h2>Intégrations externes</h2>
-            <p>Connecteurs locaux synchronisés avec la mémoire d'JARVIS.</p>
+            <p>Connecteurs locaux synchronisés avec la mémoire de Jarvis.</p>
             {!integrationsQuery.isLoading &&
               !integrationsQuery.isError &&
               (integrationsQuery.data ?? []).length === 0 && (
@@ -2535,7 +2535,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
                   <div>
                     <strong>Seuil pendant les heures calmes</strong>
                     <div className="muted" style={{ fontSize: "var(--fs-xs)" }}>
-                      Niveau d'urgence minimal autorisé à vous interrompre la nuit.
+                      Niveau d'urgence minimal autorisé à t'interrompre la nuit.
                     </div>
                   </div>
                   <Segmented<"3" | "4">
@@ -2586,7 +2586,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
 
                 <div className="muted" style={{ fontSize: "var(--fs-xs)" }}>
                   Canaux de transmission actifs :{" "}
-                  <code className="mono">Interface Web & Voix locale → Telegram</code>
+                  <code className="mono">Interface web et voix locale → Telegram</code>
                 </div>
               </div>
 
@@ -2902,7 +2902,7 @@ export function ConfigPage({ onOpenGoals }: ConfigPageProps = {}) {
           <section id="voix" className="settings__section">
             <h2 style={{ fontSize: "var(--fs-lg)" }}>Voix reconnues</h2>
             <p>
-              Ajoutez votre voix ainsi que celles de votre entourage (compagne, amis) pour que Jarvis
+              Ajoute ta voix et celles de ton entourage (compagne, amis) pour que Jarvis
               ignore automatiquement toute autre source sonore.
             </p>
             <VoiceProfilesCard />

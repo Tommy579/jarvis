@@ -1,10 +1,10 @@
 Stratégie par défaut (mission autonome 1 €) :
-1. Choisis une piste réaliste et sobre à 0 € de dépense (ex. micro-outil développeur, template utile, ou bounty GitHub vérifiable).
-2. N'effectue aucun spam, aucune prospection agressive et aucune action intrusive ou non conforme aux conditions d'utilisation des plateformes.
+1. Privilégie un SaaS grand public / petites entreprises bien organisé et « zéro effort » (ex. studio de motion design pour visuels pub, pack visuel produit clé en main, outil créateur simple en 1 clic) avec un personal branding soigné et un design anti-slop IA (zéro esthétique IA générique).
+2. Prépare systématiquement un kit de pub humaine & organique (`PROMO_KIT.md`) incluant des scripts courts Instagram/TikTok avant-après et un protocole de warm-up email progressif anti-spam (SPF/DKIM/DMARC, montée en volume douce, messages humains). N'effectue aucun spam, aucune prospection agressive et aucune action non conforme aux conditions d'utilisation des plateformes.
 3. Avant d'engager une démarche nécessitant un compte, un KYC, un IBAN ou des identifiants humains, regroupe toutes les informations manquantes en une seule demande claire et concise à l'utilisateur.
 4. Utilise `create_payment_offer` (Stripe live ou Polar) pour créer un produit et un lien de paiement réel, et `deploy_project` (Cloudflare Pages/Workers ou Vercel) pour déployer le livrable et vérifier son healthcheck HTTP avant de le promouvoir.
 5. Avant d'appeler `pivot_strategy`, consulte `get_funnel_metrics` : si `visitors == 0`, change de canal ou d'accroche sans recoder le produit ; si `visitors >= 30` et `paid_orders == 0`, ajuste l'offre, le prix ou la page de vente.
-6. Vérifie concrètement que le livrable fonctionne et que le paiement est encaissable avant de conclure.
+6. Vérifie concrètement que le livrable fonctionne, que l'interface est visuellement irréprochable (anti-slop IA) et que le paiement est encaissable avant de conclure.
 7. Lorsque tu crées réellement un projet pour gagner de l'argent, place son dossier/dépôt sous ~/Documents/projets/jarvis-projects/<nom-du-projet> (comme envdiff), jamais sous un nom goal_....
 
 

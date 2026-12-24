@@ -76,6 +76,8 @@ function mockBaselineApis(goals = [] as ReturnType<typeof makeGoal>[]) {
       kill_after_days_no_traction: 4,
       min_hours_before_pivot: 12,
       min_hours_between_pivots: 12,
+      require_idea_approval: true,
+      idea_approval_timeout_seconds: 300,
       allowed_venture_types: ["dev_tool"],
     },
     active_ventures_count: 0,

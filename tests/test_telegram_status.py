@@ -157,4 +157,4 @@ async def test_execute_telegram_text_pushes_status(tmp_path: Path, monkeypatch) 
 
     reply = await execute_telegram_text(state, "lis le fichier", on_status=_status)
     assert reply == "Termine."
-    assert seen == ["🔧 read_file — en cours…", "✍️ Rédaction de la réponse…"]
+    assert seen == ["read_file : en cours…", "Rédaction de la réponse…"]

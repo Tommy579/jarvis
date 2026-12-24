@@ -154,7 +154,7 @@ async def test_scoped_goal_autonomy_and_spend_cap() -> None:
     assert scope.spent_eur == 3.5
     ok_s2, err_s2 = check_and_record_spend(scope, 2.0)
     assert ok_s2 is False
-    assert "depasse" in (err_s2 or "").lower()
+    assert "dépassé" in (err_s2 or "").lower()
 
 
 @pytest.mark.asyncio

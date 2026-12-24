@@ -32,7 +32,7 @@ def search_files_linux(
                 matches = [line for line in proc.stdout.splitlines() if line.strip()][:limit]
                 return {"matches": matches, "method": "fd"}
         except subprocess.TimeoutExpired:
-            return {"error": "Delai depasse lors de la recherche avec fd."}
+            return {"error": "Délai dépassé lors de la recherche avec fd."}
 
     if shutil.which("plocate") and root_dir is None:
         try:
@@ -47,7 +47,7 @@ def search_files_linux(
                 matches = [line for line in proc.stdout.splitlines() if line.strip()][:limit]
                 return {"matches": matches, "method": "plocate"}
         except subprocess.TimeoutExpired:
-            return {"error": "Delai depasse lors de la recherche avec plocate."}
+            return {"error": "Délai dépassé lors de la recherche avec plocate."}
 
     matches: list[str] = []
     q_lower = cleaned.lower()
@@ -140,7 +140,7 @@ def media_control_linux(action: str, timeout: float = 3.0) -> dict:
             check=False,
         )
         if proc.returncode != 0:
-            return {"ok": False, "error": proc.stderr.strip() or "Echec playerctl"}
+            return {"ok": False, "error": proc.stderr.strip() or "Échec playerctl"}
         return {"ok": True, "action": cmd_arg}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

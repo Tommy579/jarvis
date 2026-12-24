@@ -15,7 +15,7 @@ class NotionIntegration(BaseIntegration):
     id = "notion"
     name = "Notion"
     priority = 2
-    description = "Synchronisation des bases de taches et notes Notion via REST ou MCP."
+    description = "Synchronisation des bases de tâches et notes Notion via REST ou MCP."
 
     def __init__(self, api_key: str | None = None, enabled: bool = False) -> None:
         super().__init__(enabled=enabled)
@@ -39,7 +39,7 @@ class NotionIntegration(BaseIntegration):
         if not self.enabled:
             return {"skipped": True, "reason": "disabled"}
         if not self.api_key:
-            return {"ok": False, "error": "Cle NOTION_API_KEY manquante."}
+            return {"ok": False, "error": "Clé NOTION_API_KEY manquante."}
         results = await self.search_pages(query="")
         for item in results[:10]:
             db.add_event(

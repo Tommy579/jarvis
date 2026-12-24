@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from jarvis_shared.models import RiskLevel
 from jarvis_shared.rest_models import (
     CeoDecisionAction,
     CeoDecisionRecord,
@@ -33,6 +34,7 @@ from jarvis_core.sandbox_runner import is_sandbox_ready
 STUDIO_CONFIG_SETTING_KEY = "venture_studio_config"
 STUDIO_LESSONS_SETTING_KEY = "venture_studio_lessons"
 STUDIO_STATE_SETTING_KEY = "venture_studio_state"
+CEO_IDEA_APPROVAL_TOOL = "ceo_propose_venture"
 logger = logging.getLogger(__name__)
 ACTIVE_VENTURE_STATUSES: frozenset[str] = frozenset(
     {"ideating", "building", "launching", "measuring", "scaling"}
@@ -74,6 +76,7 @@ class VentureStudioManager:
         autonomy_policy: Any = None,
         sandbox_manager: Any = None,
         ideator: StrategicIdeator | None = None,
+        approvals: Any = None,
         on_ws_event: Callable[[str, dict[str, Any]], Any] | None = None,
         now_fn: Callable[[], datetime] | None = None,
         funnel_metrics_fetcher: Callable[[VentureRecord], Awaitable[dict[str, Any]]] | None = None,
@@ -95,6 +98,7 @@ class VentureStudioManager:
         self.integration_toolkit = integration_toolkit
         self.autonomy_policy = autonomy_policy
         self.sandbox_manager = sandbox_manager
+        self.approvals = approvals
         self.on_ws_event = on_ws_event
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
         self._funnel_metrics_fetcher = funnel_metrics_fetcher
@@ -111,6 +115,8 @@ class VentureStudioManager:
         self._debounce_seconds = max(0.0, float(debounce_seconds))
         self._loop_task: asyncio.Task[Any] | None = None
         self._wakeup_task: asyncio.Task[Any] | None = None
+        self._pending_idea_approvals: dict[str, dict[str, Any]] = {}
+        self._approval_tasks: dict[str, asyncio.Task[Any]] = {}
         self._config = self._load_config()
         persisted_state = self._load_state()
         self._ceo_status: CeoStatusLiteral = "active" if self._config.enabled else "idle"
@@ -435,6 +441,7 @@ class VentureStudioManager:
     def emergency_stop(self) -> VentureStudioOverview:
         with self._state_lock:
             self.stop_background_loop()
+            self._cancel_pending_approvals()
             cfg = self.get_config()
             self._config = cfg.model_copy(update={"enabled": False})
             self._save_config()
@@ -678,12 +685,158 @@ class VentureStudioManager:
 
         return visitors, paid_orders, round(revenue_eur, 2), diagnosis
 
+    @staticmethod
+    def _format_idea_approval_description(proposal: VentureProposal, timeout_s: int) -> str:
+        audience = proposal.target_audience or "Grand public, créateurs et petites entreprises"
+        branding = (
+            proposal.branding_direction
+            or "Vitrine soignée, design anti-slop IA, aperçu réel avant achat"
+        )
+        channels = ", ".join(proposal.distribution_channels) or "Instagram, TikTok, email chauffé"
+        return (
+            f"Nouvelle idée SaaS proposée par le CEO : « {proposal.name} » "
+            f"({proposal.venture_type}, {proposal.paid_offer_price_eur:.2f} €).\n"
+            f"Concept : {proposal.problem_statement}\n"
+            f"Audience : {audience}\n"
+            f"Branding : {branding}\n"
+            f"Canaux : {channels}\n"
+            f"Sans réponse après {timeout_s}s, l'idée sera acceptée et lancée automatiquement."
+        )
+
+    def _cancel_pending_approvals(self) -> None:
+        for task in list(self._approval_tasks.values()):
+            if task is not None and not task.done():
+                task.cancel()
+        self._approval_tasks.clear()
+        self._pending_idea_approvals.clear()
+
+    def _request_idea_approval(
+        self,
+        *,
+        proposal: VentureProposal,
+        cfg: VentureStudioConfig,
+        venture_budget_usd: float,
+    ) -> str:
+        timeout_s = int(cfg.idea_approval_timeout_seconds)
+        description = self._format_idea_approval_description(proposal, timeout_s)
+        req = self.approvals.create_request(
+            tool_name=CEO_IDEA_APPROVAL_TOOL,
+            arguments={
+                "name": proposal.name,
+                "venture_type": proposal.venture_type,
+                "paid_offer_price_eur": proposal.paid_offer_price_eur,
+                "target_audience": proposal.target_audience,
+                "branding_direction": proposal.branding_direction,
+                "distribution_channels": list(proposal.distribution_channels),
+                "timeout_seconds": timeout_s,
+            },
+            description=description,
+            risk=RiskLevel.SENSITIVE,
+            ttl_seconds=float(timeout_s),
+        )
+        self._pending_idea_approvals[req.id] = {
+            "proposal": proposal,
+            "venture_budget_usd": venture_budget_usd,
+            "requested_at": self._now_fn().isoformat(),
+        }
+        self.log_decision(
+            action="hold",
+            rationale=(
+                f"Idée proposée pour validation : '{proposal.name}' "
+                f"({proposal.paid_offer_price_eur:.2f} €) — "
+                f"acceptation automatique après {timeout_s}s."
+            ),
+            metrics_snapshot={
+                "approval_id": req.id,
+                "timeout_seconds": timeout_s,
+                "venture_type": proposal.venture_type,
+            },
+        )
+        self._approval_tasks[req.id] = asyncio.create_task(
+            self._await_idea_approval(req.id, proposal, cfg, venture_budget_usd),
+            name=f"jarvis-ceo-idea-approval-{req.id[:12]}",
+        )
+        return req.id
+
+    async def _await_idea_approval(
+        self,
+        approval_id: str,
+        proposal: VentureProposal,
+        cfg: VentureStudioConfig,
+        venture_budget_usd: float,
+    ) -> VentureRecord | None:
+        timeout_s = float(cfg.idea_approval_timeout_seconds)
+        try:
+            status = await self.approvals.wait_for_decision(approval_id, timeout=timeout_s)
+        except asyncio.CancelledError:
+            return None
+        finally:
+            self._pending_idea_approvals.pop(approval_id, None)
+            self._approval_tasks.pop(approval_id, None)
+
+        if status == "denied":
+            self.record_lesson(
+                f"Idée refusée par l'utilisateur : '{proposal.name}' "
+                f"({proposal.venture_type}) — {proposal.problem_statement[:140]}"
+            )
+            self.log_decision(
+                action="hold",
+                rationale=f"Idée '{proposal.name}' refusée par l'utilisateur : lancement annulé.",
+                metrics_snapshot={"approval_id": approval_id, "decision": "denied"},
+            )
+            self._emit_ceo_status()
+            return None
+
+        if status in ("approved", "expired"):
+            if status == "expired":
+                mem_req = self.approvals.get_request(approval_id)
+                if mem_req is not None:
+                    mem_req.status = "approved"
+                try:
+                    self.database.decide_approval(approval_id, True)
+                except Exception:
+                    pass
+                self._emit_ws(
+                    "approval.resolved",
+                    {
+                        "id": approval_id,
+                        "approved": True,
+                        "status": "approved",
+                        "channel": "timeout_auto_accept",
+                    },
+                )
+            if self.autonomy_policy is not None and getattr(
+                self.autonomy_policy, "emergency_stop", False
+            ):
+                self.log_decision(
+                    action="pause",
+                    rationale=(f"Lancement de '{proposal.name}' annulé : arrêt d'urgence actif."),
+                )
+                return None
+            live_cfg = self.get_config()
+            note = (
+                "Approuvée par l'utilisateur"
+                if status == "approved"
+                else "Acceptée automatiquement après expiration de l'alerte"
+            )
+            spawned = await self._spawn_one_venture(
+                proposal=proposal,
+                cfg=live_cfg,
+                venture_budget_usd=venture_budget_usd,
+                approval_note=note,
+            )
+            self._emit_ceo_status()
+            return spawned
+
+        return None
+
     async def _spawn_one_venture(
         self,
         *,
         proposal: VentureProposal,
         cfg: VentureStudioConfig,
         venture_budget_usd: float,
+        approval_note: str = "",
     ) -> VentureRecord | None:
         if self.goal_manager is None:
             return None
@@ -691,6 +844,15 @@ class VentureStudioManager:
         slug = _slugify(proposal.name)
         sandbox_ok = is_sandbox_ready()
         plan_lines = "\n".join(f"- {step}" for step in proposal.first_48h_plan)
+        promo_lines = "\n".join(f"- {step}" for step in proposal.promo_kit_plan)
+        audience_text = (
+            proposal.target_audience
+            or "Public large : particuliers, vendeurs en ligne, créateurs et petites entreprises."
+        )
+        branding_text = (
+            proposal.branding_direction
+            or "Direction éditoriale soignée, typographie nette, aperçu réel avant achat, zéro cliché slop IA."
+        )
         if proposal.venture_type in ("micro_saas", "dev_tool", "digital_product"):
             arch_block = (
                 f"Offre V1 obligatoire : achat unique {proposal.paid_offer_price_eur:.2f} EUR "
@@ -702,12 +864,21 @@ class VentureStudioManager:
             )
         else:
             arch_block = f"Offre / Monétisation : {proposal.paid_offer_price_eur:.2f} EUR\n"
+        promo_block = (
+            "Kit Pub Humaine & Organique (PROMO_KIT.md obligatoire) :\n"
+            "- Protocole de warm-up email progressif anti-spam (SPF/DKIM/DMARC, montée en volume douce, 3 modèles d'emails courts humains).\n"
+            "- Scripts courts Instagram Reels & TikTok avant/après réalisables de manière humaine et organique.\n"
+            + (f"{promo_lines}\n" if promo_lines else "")
+        )
         extra_instructions = (
             f"[VENTURE STUDIO - BRIEF CEO]\n"
             f"Projet : {proposal.name} (type: {proposal.venture_type}, dossier: {slug})\n"
             f"Probleme cible : {proposal.problem_statement}\n"
+            f"Audience cible : {audience_text} (expérience « zéro effort » : résultat bluffant et bien organisé en 1–2 clics).\n"
+            f"Personal branding & design anti-slop IA : {branding_text} (zéro dégradé violet néon, zéro emoji décoratif, typographie et hiérarchie soignées, vrai aperçu produit).\n"
             f"{arch_block}"
             f"Canaux cibles : {', '.join(proposal.distribution_channels)}\n"
+            f"{promo_block}"
             f"Plan 48h :\n{plan_lines}\n"
             f"Critere d'arret chiffre : {proposal.kill_criteria}"
         )
@@ -749,12 +920,13 @@ class VentureStudioManager:
             allocated_spend_eur=cfg.default_venture_spend_eur,
             status="building",
         )
+        note_suffix = f" [{approval_note}]" if approval_note else ""
         self.log_decision(
             action="spawn",
             venture_id=venture.id,
             rationale=(
                 f"Lancement '{venture.name}' ({venture.venture_type}, offre "
-                f"{proposal.paid_offer_price_eur:.2f} EUR) -> mission {goal_rec.id}."
+                f"{proposal.paid_offer_price_eur:.2f} EUR){note_suffix} -> mission {goal_rec.id}."
             ),
             metrics_snapshot=self._snapshot_for(venture),
         )
@@ -816,6 +988,7 @@ class VentureStudioManager:
 
     def stop_background_loop(self) -> None:
         self._cancel_wakeup()
+        self._cancel_pending_approvals()
         if self._loop_task is not None and not self._loop_task.done():
             self._loop_task.cancel()
         self._loop_task = None
@@ -1063,20 +1236,36 @@ class VentureStudioManager:
             # Phase SPAWN uniquement si des slots sont disponibles (Python-first: 0 appel LLM au repos)
             refreshed = self.list_ventures(limit=100)
             active_count = sum(1 for v in refreshed if v.status in ACTIVE_VENTURE_STATUSES)
+            pending_count = len(self._pending_idea_approvals)
+            occupied_count = active_count + pending_count
             total_llm_cost = round(sum(v.llm_cost_usd for v in refreshed), 4)
             remaining_portfolio = round(cfg.portfolio_stop_loss_usd - total_llm_cost, 4)
 
             llm_calls = 0
             spawn_attempted = False
-            if active_count < cfg.max_active_ventures and remaining_portfolio >= 0.5:
+            if occupied_count < cfg.max_active_ventures and remaining_portfolio >= 0.5:
                 spawn_attempted = True
-                slots_free = cfg.max_active_ventures - active_count
+                slots_free = cfg.max_active_ventures - occupied_count
                 if self.router is not None:
                     llm_calls += 1
+                existing_for_ideator = list(refreshed)
+                for pid, pending_item in self._pending_idea_approvals.items():
+                    pending_prop = pending_item["proposal"]
+                    existing_for_ideator.append(
+                        VentureRecord(
+                            id=f"pending_{pid}",
+                            name=pending_prop.name,
+                            venture_type=pending_prop.venture_type,
+                            status="ideating",
+                            thesis=pending_prop.to_thesis(),
+                            created_at=str(pending_item.get("requested_at") or now_iso),
+                            updated_at=now_iso,
+                        )
+                    )
                 proposals = await self.ideator.generate_proposals(
                     count=slots_free,
                     allowed_types=list(cfg.allowed_venture_types),
-                    existing_ventures=refreshed,
+                    existing_ventures=existing_for_ideator,
                     lessons=self.get_lessons(),
                 )
                 if not proposals:
@@ -1088,15 +1277,30 @@ class VentureStudioManager:
                     if remaining_portfolio < 0.5:
                         break
                     venture_budget = min(cfg.default_venture_llm_budget_usd, remaining_portfolio)
-                    spawned = await self._spawn_one_venture(
-                        proposal=prop,
-                        cfg=cfg,
-                        venture_budget_usd=venture_budget,
-                    )
-                    if spawned is None:
-                        break
-                    remaining_portfolio = round(remaining_portfolio - venture_budget, 4)
-                    actions_taken.append({"venture_id": spawned.id, "action": "spawn"})
+                    if self.approvals is not None and cfg.require_idea_approval:
+                        approval_id = self._request_idea_approval(
+                            proposal=prop,
+                            cfg=cfg,
+                            venture_budget_usd=venture_budget,
+                        )
+                        remaining_portfolio = round(remaining_portfolio - venture_budget, 4)
+                        actions_taken.append(
+                            {
+                                "action": "propose_pending",
+                                "approval_id": approval_id,
+                                "name": prop.name,
+                            }
+                        )
+                    else:
+                        spawned = await self._spawn_one_venture(
+                            proposal=prop,
+                            cfg=cfg,
+                            venture_budget_usd=venture_budget,
+                        )
+                        if spawned is None:
+                            break
+                        remaining_portfolio = round(remaining_portfolio - venture_budget, 4)
+                        actions_taken.append({"venture_id": spawned.id, "action": "spawn"})
 
             self._last_cycle_at = now_iso
             if cfg.enabled:

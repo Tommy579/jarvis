@@ -28,13 +28,13 @@ const VENTURE_TYPE_LABELS: Record<VentureType, string> = {
 };
 
 const VENTURE_STATUS_META: Record<VentureStatus, { label: string; cls: string }> = {
-  ideating: { label: "ideating", cls: "badge badge--info" },
-  building: { label: "building", cls: "badge badge--info" },
-  launching: { label: "launching", cls: "badge badge--info" },
-  measuring: { label: "measuring", cls: "badge badge--warn" },
-  scaling: { label: "scaling", cls: "badge badge--ok" },
-  paused: { label: "paused", cls: "badge" },
-  killed: { label: "killed", cls: "badge badge--danger" },
+  ideating: { label: "Idéation", cls: "badge badge--info" },
+  building: { label: "Construction", cls: "badge badge--info" },
+  launching: { label: "Lancement", cls: "badge badge--info" },
+  measuring: { label: "Mesure", cls: "badge badge--warn" },
+  scaling: { label: "Croissance", cls: "badge badge--ok" },
+  paused: { label: "En pause", cls: "badge" },
+  killed: { label: "Arrêtée", cls: "badge badge--danger" },
 };
 
 const DECISION_BADGE: Record<CeoDecisionAction, string> = {
@@ -103,6 +103,12 @@ export function CeoSidePanelSection({
     String(cfg.default_venture_llm_budget_usd)
   );
   const [ventureSpendEur, setVentureSpendEur] = useState(String(cfg.default_venture_spend_eur));
+  const [requireIdeaApproval, setRequireIdeaApproval] = useState(
+    Boolean(cfg.require_idea_approval)
+  );
+  const [ideaApprovalTimeoutS, setIdeaApprovalTimeoutS] = useState(
+    String(cfg.idea_approval_timeout_seconds)
+  );
   const [allowedTypes, setAllowedTypes] = useState<VentureType[]>(cfg.allowed_venture_types);
 
   useEffect(() => {
@@ -112,6 +118,8 @@ export function CeoSidePanelSection({
     setIntervalMin(String(cfg.review_interval_minutes));
     setVentureLlmBudget(String(cfg.default_venture_llm_budget_usd));
     setVentureSpendEur(String(cfg.default_venture_spend_eur));
+    setRequireIdeaApproval(Boolean(cfg.require_idea_approval));
+    setIdeaApprovalTimeoutS(String(cfg.idea_approval_timeout_seconds));
     setAllowedTypes(cfg.allowed_venture_types);
   }, [cfg]);
 
@@ -136,6 +144,11 @@ export function CeoSidePanelSection({
       review_interval_minutes: Math.max(5, Number.parseInt(intervalMin, 10) || 60),
       default_venture_llm_budget_usd: Math.max(0.5, Number.parseFloat(ventureLlmBudget) || 5),
       default_venture_spend_eur: Math.max(0, Number.parseFloat(ventureSpendEur) || 0),
+      require_idea_approval: requireIdeaApproval,
+      idea_approval_timeout_seconds: Math.min(
+        86400,
+        Math.max(10, Number.parseInt(ideaApprovalTimeoutS, 10) || 300)
+      ),
       allowed_venture_types: allowedTypes,
     });
     setConfigOpen(false);
@@ -282,6 +295,26 @@ export function CeoSidePanelSection({
                 step="0.5"
                 value={ventureSpendEur}
                 onChange={(e) => setVentureSpendEur(e.target.value)}
+              />
+            </label>
+            <label className="ceo-studio__type-check">
+              <input
+                type="checkbox"
+                checked={requireIdeaApproval}
+                onChange={(e) => setRequireIdeaApproval(e.target.checked)}
+              />
+              <span>Valider chaque nouvelle idée CEO par alerte (auto-acceptée après timeout)</span>
+            </label>
+            <label className="ceo-studio__field">
+              <span>Timeout validation idée (s)</span>
+              <input
+                className="input input--sm"
+                type="number"
+                min={10}
+                max={86400}
+                step={10}
+                value={ideaApprovalTimeoutS}
+                onChange={(e) => setIdeaApprovalTimeoutS(e.target.value)}
               />
             </label>
             <div className="ceo-studio__types">

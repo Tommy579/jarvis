@@ -81,9 +81,11 @@ class ApprovalManager:
         exact_command: str | None = None,
         *,
         raw_arguments: dict[str, Any] | None = None,
+        ttl_seconds: float | None = None,
     ) -> ApprovalRequest:
         self._prune_old_requests()
-        expires = (datetime.now(timezone.utc) + timedelta(seconds=self.ttl_seconds)).isoformat()
+        effective_ttl = float(ttl_seconds) if ttl_seconds is not None else float(self.ttl_seconds)
+        expires = (datetime.now(timezone.utc) + timedelta(seconds=effective_ttl)).isoformat()
         req = ApprovalRequest(
             tool_name=tool_name,
             arguments=arguments,

@@ -111,7 +111,7 @@ def test_doctor_detects_corrupted_database(tmp_path: Path) -> None:
     data_dir.mkdir()
     (data_dir / "jarvis.db").write_bytes(b"pas une base" * 20)
     checks = collect_checks(data_dir, tmp_path)
-    db_check = next(check for check in checks if check.name == "base memoire")
+    db_check = next(check for check in checks if check.name == "base mémoire")
     assert db_check.status == "fail"
     assert worst_status(checks) == "fail"
 

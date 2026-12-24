@@ -1030,6 +1030,8 @@ export interface VentureStudioConfig {
   kill_after_days_no_traction: number;
   min_hours_before_pivot: number;
   min_hours_between_pivots: number;
+  require_idea_approval: boolean;
+  idea_approval_timeout_seconds: number;
   allowed_venture_types: ("micro_saas" | "dev_tool" | "tiktok_channel" | "digital_product")[];
 }
 
@@ -1043,6 +1045,8 @@ export interface VentureStudioConfigUpdate {
   kill_after_days_no_traction: number | null;
   min_hours_before_pivot: number | null;
   min_hours_between_pivots: number | null;
+  require_idea_approval: boolean | null;
+  idea_approval_timeout_seconds: number | null;
   allowed_venture_types: ("micro_saas" | "dev_tool" | "tiktok_channel" | "digital_product")[] | null;
 }
 

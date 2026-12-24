@@ -20,7 +20,7 @@ test.describe("JARVIS 2.0 Real Core E2E", () => {
     await page
       .locator('nav[aria-label="Navigation principale"] button', { hasText: "Mémoire" })
       .click();
-    await expect(page.getByRole("heading", { name: "Mémoire et Onboarding" })).toBeVisible();
+    await page.locator("main").getByText("Faits", { exact: true }).first().click();
 
     await page
       .getByPlaceholder("Ex : Préfère les réponses concises le matin")
@@ -34,6 +34,7 @@ test.describe("JARVIS 2.0 Real Core E2E", () => {
     await page
       .locator('nav[aria-label="Navigation principale"] button', { hasText: "Mémoire" })
       .click();
+    await page.locator("main").getByText("Faits", { exact: true }).first().click();
     await expect(page.getByText("Tom utilise Arch Linux")).toBeVisible();
   });
 });

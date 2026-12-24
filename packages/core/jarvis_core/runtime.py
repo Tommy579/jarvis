@@ -396,7 +396,7 @@ def build_runtime(
         active_providers.setdefault("openrouter", offline)
         active_providers.setdefault("gemini", offline)
     if not active_providers:
-        raise RuntimeError("Aucune cle LLM configuree (OPENROUTER_API_KEY ou GEMINI_API_KEY).")
+        raise RuntimeError("Aucune clé LLM configurée (OPENROUTER_API_KEY ou GEMINI_API_KEY).")
     if providers is None and "ollama" not in active_providers:
         active_providers["ollama"] = OllamaProvider()
 
@@ -606,7 +606,7 @@ def build_runtime(
         purp = str(entry.get("purpose") or "")
         gid = str(entry.get("goal_id") or "")
         msg = (
-            f"💳 Dépense en attente de paiement par Tom ({amt:.2f} EUR chez {merch})\n"
+            f"Dépense en attente de paiement par Tom ({amt:.2f} EUR chez {merch})\n"
             f"Objet : {purp}\nRéférence : {ref} | Objectif : {gid}"
         )
         tg = senders.get("telegram")
@@ -706,7 +706,7 @@ def build_runtime(
             f"malgré {goal_manager.max_auto_restarts} relances automatiques.\n"
             f"Erreur rencontrée : {error_text}\n\n"
             "Analyse la cause de l'erreur (inspecte l'état avec `get_goal_status` si besoin) et essaie de la résoudre :\n"
-            "- Si c'est une erreur de modèle ou de contexte, relance l'objectif via `resume_goal` ou ajuste ce qui bloque.\n"
+            "- Si c'est une erreur de modèle ou de contexte, relance l'objectif via `resume_goal` ou ajuste ce qui bloqué.\n"
             "- Si tu n'arrives vraiment pas à résoudre l'erreur, explique brièvement pourquoi."
         )
         try:
@@ -738,6 +738,7 @@ def build_runtime(
         integration_toolkit=integration_toolkit,
         autonomy_policy=autonomy_policy,
         sandbox_manager=sandbox_manager,
+        approvals=approvals,
         on_ws_event=on_ws_event,
     )
 

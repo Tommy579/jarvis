@@ -30,7 +30,7 @@ export function installGlobalErrorHandlers(target: Window = window): () => void 
   const onRejection = (event: PromiseRejectionEvent): void => {
     console.error("[JARVIS] promesse rejetee", event.reason);
     const reason = event.reason instanceof Error ? event.reason.message : String(event.reason);
-    reportGlobalError(`Operation interrompue : ${reason}`);
+    reportGlobalError(`Opération interrompue : ${reason}`);
   };
 
   target.addEventListener("error", onError);

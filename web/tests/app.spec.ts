@@ -68,7 +68,7 @@ test.describe("JARVIS 2.0 Web E2E", () => {
 
     await page.locator('nav[aria-label="Navigation principale"] button', { hasText: "Configuration" }).click();
     await expect(
-      page.getByRole("heading", { name: "Modèles, Intégrations, Règles et Capteurs" })
+      page.getByRole("heading", { name: "Configuration", exact: true })
     ).toBeVisible();
     const configOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth
@@ -84,7 +84,7 @@ test.describe("JARVIS 2.0 Web E2E", () => {
 
     const canvas2d = sphere.locator("canvas");
     await expect(canvas2d).toBeVisible();
-    await expect(canvas2d).toHaveAttribute("aria-label", /Sphere JARVIS en mode Canvas 2D/);
+    await expect(canvas2d).toHaveAttribute("aria-label", /Sphère vocale/);
   });
 
   test("navigation vers Objectifs autonomes et bascule Mode Objectif", async ({ page }) => {
@@ -98,9 +98,9 @@ test.describe("JARVIS 2.0 Web E2E", () => {
 
     await goalWidget.click();
 
-    const goalDialog = page.getByRole("dialog", { name: "Mode Objectif" });
+    const goalDialog = page.getByRole("dialog", { name: "Mode objectif" });
     await expect(goalDialog).toBeVisible();
-    await expect(goalDialog).toContainText("Mode Objectif autonome");
+    await expect(goalDialog).toContainText("Mode objectif");
 
     const goalToggle = goalDialog.locator("button.goal-popover__toggle");
     await expect(goalToggle).toHaveAttribute("aria-pressed", "false");
@@ -279,7 +279,7 @@ test.describe("Erreurs HTTP 500 des API", () => {
     await expect(banner.getByRole("button", { name: "Réessayer" })).toBeVisible();
 
     // Pas de faux « aucune alerte » et pas de bandeau en double.
-    await expect(page.getByText("Aucune alerte envoyée.")).toHaveCount(0);
+    await expect(page.getByText("Aucune alerte envoyée")).toHaveCount(0);
     await expect(page.getByTestId("section-error-alerts")).toHaveCount(0);
 
     // La section voisine (approbations) n'est pas contaminee par le 500.
@@ -293,7 +293,7 @@ test.describe("Erreurs HTTP 500 des API", () => {
     await banner.getByRole("button", { name: "Réessayer" }).click();
 
     await expect(banner).toHaveCount(0);
-    await expect(page.getByText("Aucune alerte envoyée.")).toBeVisible();
+    await expect(page.getByText("Aucune alerte envoyée")).toBeVisible();
     expect(alertsCalls).toBeGreaterThan(callsBefore);
   });
 
@@ -318,7 +318,7 @@ test.describe("Erreurs HTTP 500 des API", () => {
     await page.goto("/config#modeles");
 
     await expect(
-      page.getByRole("heading", { name: "Modèles, Intégrations, Règles et Capteurs" })
+      page.getByRole("heading", { name: "Configuration", exact: true })
     ).toBeVisible();
 
     const banner = page

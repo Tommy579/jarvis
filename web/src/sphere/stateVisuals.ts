@@ -15,9 +15,9 @@ export interface StateVisualConfig {
 
 export function getStateVisualConfig(state: SphereState, theme: JarvisTheme): StateVisualConfig {
   const isBlue = theme === "jarvis-blue";
-  const quietCore = isBlue ? "#0c2233" : "#2e1a05";
-  const accentSoft = isBlue ? "#38bdf8" : "#d97706";
-  const accentBright = isBlue ? "#7dd3fc" : "#fbbf24";
+  const quietCore = isBlue ? "#14212c" : "#291c0d";
+  const accentSoft = isBlue ? "#5aa3cf" : "#c98a3a";
+  const accentBright = isBlue ? "#9cc9e4" : "#e3b86b";
 
   switch (state) {
     case "listening":
@@ -25,30 +25,30 @@ export function getStateVisualConfig(state: SphereState, theme: JarvisTheme): St
         stateIndex: 1,
         colorA: quietCore,
         colorB: accentBright,
-        colorAccent: isBlue ? "#bae6fd" : "#fde68a",
+        colorAccent: isBlue ? "#c9e2f0" : "#efd9a8",
         noiseScale: 1.85,
         noiseSpeed: 0.75,
         ringSpeed: 0.45,
         coreSpeed: 0.28,
-        label: "Ecoute",
+        label: "Écoute",
       };
     case "thinking":
       return {
         stateIndex: 2,
-        colorA: isBlue ? "#0f2d4a" : "#3b2106",
-        colorB: isBlue ? "#38bdf8" : "#f59e0b",
-        colorAccent: isBlue ? "#7dd3fc" : "#fbbf24",
+        colorA: isBlue ? "#17293a" : "#33220f",
+        colorB: isBlue ? "#5aa3cf" : "#d29a45",
+        colorAccent: isBlue ? "#9cc9e4" : "#e3b86b",
         noiseScale: 2.65,
         noiseSpeed: 1.35,
         ringSpeed: 1.25,
         coreSpeed: 0.65,
-        label: "Reflexion",
+        label: "Réflexion",
       };
     case "speaking":
       return {
         stateIndex: 3,
         colorA: quietCore,
-        colorB: isBlue ? "#0ea5e9" : "#f59e0b",
+        colorB: isBlue ? "#4b9ccb" : "#d29a45",
         colorAccent: accentBright,
         noiseScale: 2.15,
         noiseSpeed: 1.1,
@@ -59,9 +59,9 @@ export function getStateVisualConfig(state: SphereState, theme: JarvisTheme): St
     case "alert":
       return {
         stateIndex: 4,
-        colorA: "#3b0d0d",
-        colorB: "#dc2626",
-        colorAccent: "#f87171",
+        colorA: "#331414",
+        colorB: "#c24545",
+        colorAccent: "#e08a85",
         noiseScale: 2.35,
         noiseSpeed: 1.25,
         ringSpeed: 0.95,

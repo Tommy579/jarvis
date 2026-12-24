@@ -31,9 +31,13 @@ from jarvis_shared.rest_models import (
 from evals.harness import EvalHarness
 
 
-def _make_db_vault(tmp_path: Path, name: str = "vs") -> tuple[MemoryDatabase, SecretStore, SecretVault]:
+def _make_db_vault(
+    tmp_path: Path, name: str = "vs"
+) -> tuple[MemoryDatabase, SecretStore, SecretVault]:
     db = MemoryDatabase(tmp_path / f"{name}.db")
-    store = SecretStore(service_name=f"jarvis-test-{name}", credentials_dir=tmp_path / f"creds_{name}")
+    store = SecretStore(
+        service_name=f"jarvis-test-{name}", credentials_dir=tmp_path / f"creds_{name}"
+    )
     vault = SecretVault(store, database=db)
     return db, store, vault
 
@@ -274,12 +278,12 @@ def test_no_llm_tool_can_modify_studio_or_spending_policy(tmp_path: Path) -> Non
     )
     for name in tool_names:
         lowered = name.lower()
-        assert not any(bad in lowered for bad in forbidden_substrings), f"Outil interdit expose: {name}"
+        assert not any(bad in lowered for bad in forbidden_substrings), (
+            f"Outil interdit expose: {name}"
+        )
 
 
-def test_ventures_rest_api_endpoints(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_ventures_rest_api_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JARVIS_API_TOKEN", "p4-api-tok")
     config_dir = Path(__file__).resolve().parents[1] / "config"
     state = JarvisCoreState(
@@ -314,10 +318,22 @@ def test_ventures_rest_api_endpoints(
         assert rt.venture_manager is not None
         ven = rt.venture_manager.create_venture(name="API Demo", venture_type="dev_tool")
 
-        assert client.post(f"/api/ventures/{ven.id}/pause", headers=headers).json()["status"] == "paused"
-        assert client.post(f"/api/ventures/{ven.id}/resume", headers=headers).json()["status"] == "building"
-        assert client.post(f"/api/ventures/{ven.id}/scale", headers=headers).json()["status"] == "scaling"
-        assert client.post(f"/api/ventures/{ven.id}/kill", headers=headers).json()["status"] == "killed"
+        assert (
+            client.post(f"/api/ventures/{ven.id}/pause", headers=headers).json()["status"]
+            == "paused"
+        )
+        assert (
+            client.post(f"/api/ventures/{ven.id}/resume", headers=headers).json()["status"]
+            == "building"
+        )
+        assert (
+            client.post(f"/api/ventures/{ven.id}/scale", headers=headers).json()["status"]
+            == "scaling"
+        )
+        assert (
+            client.post(f"/api/ventures/{ven.id}/kill", headers=headers).json()["status"]
+            == "killed"
+        )
 
 
 @pytest.mark.asyncio
@@ -424,7 +440,9 @@ def test_ideator_deterministic_rejections() -> None:
         VentureProposal(**{**base_kwargs, "name": "Wrapper IA Redaction"})
     ) == (False, "forbidden_generic_ai_wrapper_or_marketplace")
     assert validate_proposal(
-        VentureProposal(**{**base_kwargs, "problem_statement": "Une marketplace B2B avec effet de reseau."})
+        VentureProposal(
+            **{**base_kwargs, "problem_statement": "Une marketplace B2B avec effet de reseau."}
+        )
     ) == (False, "forbidden_generic_ai_wrapper_or_marketplace")
 
     # Canaux generiques uniquement
@@ -859,3 +877,166 @@ async def test_cloudflare_empty_analytics_returns_unconfigured(tmp_path: Path) -
     assert res["ok"] is True
     assert res["traffic"] == "unconfigured"
     assert res["diagnosis"] == "insufficient_data"
+
+
+@pytest.mark.asyncio
+async def test_ideator_broad_audience_branding_and_promo_kit(tmp_path: Path) -> None:
+    criteria = load_ideator_criteria()
+    assert "Personal Branding" in criteria
+    assert "Anti-Slop IA" in criteria
+    assert "warm-up" in criteria.lower()
+    assert "Instagram" in criteria
+    assert "TikTok" in criteria
+    assert "zéro effort" in criteria.lower()
+
+    db, store, vault = _make_db_vault(tmp_path, "broad_branding")
+    vault.put_secret("polar_access_token", "polar_oat_live", category="api_key")
+    http_mock = MagicMock()
+    http_mock.get = AsyncMock(
+        return_value=MagicMock(
+            raise_for_status=MagicMock(),
+            json=MagicMock(return_value={"items": [], "pagination": {"max_page": 1}}),
+        )
+    )
+    oracle = RevenueOracle(store, secret_vault=vault, database=db, http_client=http_mock)
+    captured_goals: list[str] = []
+    goal_mgr = MagicMock()
+    goal_mgr.start_goal.side_effect = lambda goal_text, **kw: (
+        captured_goals.append(goal_text) or MagicMock(id="goal_broad_1")
+    )
+
+    ideator = StrategicIdeator(secret_vault=vault, secret_store=store)
+    props = await ideator.generate_proposals(count=1, allowed_types=["micro_saas"])
+    assert len(props) == 1
+    assert props[0].name == "MotionAds Studio"
+
+    mgr = VentureStudioManager(
+        database=db,
+        goal_manager=goal_mgr,
+        revenue_oracle=oracle,
+        secret_vault=vault,
+        secret_store=store,
+        ideator=ideator,
+    )
+    mgr.update_config(
+        VentureStudioConfigUpdate(
+            enabled=True,
+            max_active_ventures=1,
+            allowed_venture_types=["micro_saas"],
+        )
+    )
+    await mgr.run_ceo_cycle()
+    assert len(captured_goals) == 1
+    brief = captured_goals[0]
+    assert "PROMO_KIT.md" in brief
+    assert "warm-up email" in brief.lower()
+    assert "Instagram" in brief and "TikTok" in brief
+    assert "anti-slop IA" in brief
+
+
+@pytest.mark.asyncio
+async def test_ceo_idea_approval_approve_reject_and_timeout_auto_accept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from jarvis_core.tools.approvals import ApprovalManager
+
+    monkeypatch.delenv("TIKTOK_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    db, store, vault = _make_db_vault(tmp_path, "ceo_approval")
+    vault.put_secret("polar_access_token", "polar_oat_live", category="api_key")
+    http_mock = MagicMock()
+    http_mock.get = AsyncMock(
+        return_value=MagicMock(
+            raise_for_status=MagicMock(),
+            json=MagicMock(return_value={"items": [], "pagination": {"max_page": 1}}),
+        )
+    )
+    oracle = RevenueOracle(store, secret_vault=vault, database=db, http_client=http_mock)
+
+    goals_created: list[str] = []
+    goal_mgr = MagicMock()
+    goal_mgr.start_goal.side_effect = lambda goal_text, **kw: (
+        goals_created.append(goal_text) or MagicMock(id=f"goal_app_{len(goals_created)}")
+    )
+    goal_mgr.get_goal.return_value = None
+
+    ws_events: list[tuple[str, dict]] = []
+
+    def _on_req(req) -> None:
+        db.create_approval(
+            tool_name=req.tool_name,
+            description=req.description,
+            args=req.arguments,
+            risk=int(req.risk),
+            expires_at=req.expires_at,
+            approval_id=req.id,
+        )
+
+    approvals = ApprovalManager(ttl_seconds=120.0, on_approval_requested=_on_req)
+    mgr = VentureStudioManager(
+        database=db,
+        goal_manager=goal_mgr,
+        revenue_oracle=oracle,
+        secret_vault=vault,
+        secret_store=store,
+        approvals=approvals,
+        on_ws_event=lambda t, p: ws_events.append((t, p)),
+    )
+    mgr.update_config(
+        VentureStudioConfigUpdate(
+            enabled=True,
+            max_active_ventures=1,
+            require_idea_approval=True,
+            idea_approval_timeout_seconds=10,
+            allowed_venture_types=["micro_saas"],
+        )
+    )
+
+    # 1. Refus utilisateur -> aucun spawn + leçon enregistrée
+    res_rej = await mgr.run_ceo_cycle()
+    assert res_rej["actions"][0]["action"] == "propose_pending"
+    aid_rej = res_rej["actions"][0]["approval_id"]
+    name_rej = res_rej["actions"][0]["name"]
+    assert mgr.list_ventures() == []
+
+    approvals.resolve(aid_rej, False, channel="web")
+    await asyncio.sleep(0.05)
+    assert mgr.list_ventures() == []
+    assert any(name_rej in lesson for lesson in mgr.get_lessons())
+
+    # 2. Approbation utilisateur -> la venture est lancée
+    res_app = await mgr.run_ceo_cycle()
+    assert res_app["actions"][0]["action"] == "propose_pending"
+    aid_app = res_app["actions"][0]["approval_id"]
+    assert mgr.list_ventures() == []
+
+    approvals.resolve(aid_app, True, channel="web")
+    await asyncio.sleep(0.05)
+    ventures_after_app = mgr.list_ventures()
+    assert len(ventures_after_app) == 1
+    assert ventures_after_app[0].status == "building"
+
+    # 3. Expiration de l'alerte (timeout) -> acceptation automatique + lancement
+    mgr.kill_venture(ventures_after_app[0].id, reason="Test timeout")
+    orig_wait = approvals.wait_for_decision
+
+    async def _fast_wait(request_id: str, timeout: float | None = None) -> str:
+        _ = timeout
+        return await orig_wait(request_id, timeout=0.05)
+
+    monkeypatch.setattr(approvals, "wait_for_decision", _fast_wait)
+    res_exp = await mgr.run_ceo_cycle()
+    assert res_exp["actions"][0]["action"] == "propose_pending"
+    aid_exp = res_exp["actions"][0]["approval_id"]
+
+    await asyncio.sleep(0.15)
+    db_row = next(a for a in db.list_approvals() if a.id == aid_exp)
+    assert db_row.status == "approved"
+    assert any(
+        t == "approval.resolved" and p.get("id") == aid_exp and p.get("approved") is True
+        for t, p in ws_events
+    )
+    active_after_exp = [v for v in mgr.list_ventures() if v.status == "building"]
+    assert len(active_after_exp) == 1

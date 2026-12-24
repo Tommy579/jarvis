@@ -796,6 +796,10 @@ CeoDecisionAction = Literal["spawn", "pivot", "kill", "scale", "pause", "hold"]
 CeoStatusLiteral = Literal["active", "idle", "paused"]
 
 
+def _default_venture_types() -> list[VentureType]:
+    return ["micro_saas", "digital_product", "tiktok_channel"]
+
+
 class VentureStudioConfig(BaseModel):
     enabled: bool = False
     max_active_ventures: int = Field(default=3, ge=1, le=5)
@@ -806,9 +810,9 @@ class VentureStudioConfig(BaseModel):
     kill_after_days_no_traction: int = Field(default=4, ge=1, le=60)
     min_hours_before_pivot: float = Field(default=12.0, ge=0.0, le=168.0)
     min_hours_between_pivots: float = Field(default=12.0, ge=0.0, le=168.0)
-    allowed_venture_types: list[VentureType] = Field(
-        default_factory=lambda: ["micro_saas", "dev_tool", "tiktok_channel"]
-    )
+    require_idea_approval: bool = True
+    idea_approval_timeout_seconds: int = Field(default=300, ge=10, le=86400)
+    allowed_venture_types: list[VentureType] = Field(default_factory=_default_venture_types)
 
 
 class VentureStudioConfigUpdate(BaseModel):
@@ -821,6 +825,8 @@ class VentureStudioConfigUpdate(BaseModel):
     kill_after_days_no_traction: int | None = Field(default=None, ge=1, le=60)
     min_hours_before_pivot: float | None = Field(default=None, ge=0.0, le=168.0)
     min_hours_between_pivots: float | None = Field(default=None, ge=0.0, le=168.0)
+    require_idea_approval: bool | None = None
+    idea_approval_timeout_seconds: int | None = Field(default=None, ge=10, le=86400)
     allowed_venture_types: list[VentureType] | None = None
 
 

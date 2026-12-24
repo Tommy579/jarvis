@@ -7,6 +7,7 @@ import copy
 import inspect
 import re
 import sys
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -249,13 +250,33 @@ TOOL_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("present_visual_artifact",),
         (
             "schema",
+            "schemas",
+            "schematise",
             "dessin",
+            "dessine",
             "animation",
             "artefact",
             "visualise",
+            "visualiser",
+            "2d",
             "3d",
             "diagramme",
             "motion",
+            # Materiel : on demande rarement « un schema », plutot « comment brancher ».
+            "raspberry",
+            "arduino",
+            "esp32",
+            "gpio",
+            "breadboard",
+            "montage",
+            "circuit",
+            "electronique",
+            "cablage",
+            "cabler",
+            "brancher",
+            "branchement",
+            "montre moi comment",
+            "montre-moi comment",
         ),
     ),
     "orders": (
@@ -353,10 +374,19 @@ def _name_in_selection(name: str, selection: set[str]) -> bool:
     return any(entry.endswith("_") and name.startswith(entry) for entry in selection)
 
 
+def _strip_accents(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
 def _keyword_matches(lowered: str, keywords: tuple[str, ...]) -> bool:
-    """Correspondance sur mot entier : « site » ne doit pas matcher « visite »."""
+    """Correspondance sur mot entier : « site » ne doit pas matcher « visite ».
+
+    Les accents sont ignores des deux cotes : « schéma » doit matcher « schema ».
+    """
+    folded = _strip_accents(lowered)
     for keyword in keywords:
-        if re.search(rf"(?<!\w){re.escape(keyword)}(?!\w)", lowered):
+        if re.search(rf"(?<!\w){re.escape(_strip_accents(keyword))}(?!\w)", folded):
             return True
     return False
 

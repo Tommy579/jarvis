@@ -656,7 +656,7 @@ class AgentLoop:
                 body = str(res.get("result") or res.get("error") or "(aucun détail)").strip()
                 if len(body) > 900:
                     body = f"{body[:900].rstrip()}…"
-                prefix = "✅ Sous-agent général terminé" if ok else "⚠️ Échec sous-agent général"
+                prefix = "Sous-agent général terminé" if ok else "Échec sous-agent général"
                 msg = f"{prefix} ({sub_id})\nTâche : {task_text[:140]}\n\n{body}"
                 notif = NotificationRecord(
                     channel="web",

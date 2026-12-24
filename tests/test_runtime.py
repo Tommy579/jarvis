@@ -141,7 +141,7 @@ async def test_alert_state_sends_telegram_with_reason(tmp_path: Path, monkeypatc
     assert len(sent_tg) == 2
     msg_away, urg_away = sent_tg[1]
     assert urg_away == 3
-    assert "Sonde serveur en echec" in msg_away
+    assert "Sonde serveur en échec" in msg_away
     assert "API down" in msg_away
 
 

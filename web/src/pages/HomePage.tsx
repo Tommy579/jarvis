@@ -76,9 +76,7 @@ function buildTimeGreeting(name?: string | null): string {
   const salutation =
     hour >= 5 && hour < 18
       ? "Bonjour"
-      : hour >= 18 && hour < 22
-        ? "Bonsoir"
-        : "Bonne nuit";
+      : "Bonsoir";
   const cleanName = (name || "").trim();
   return cleanName ? `${salutation}, ${cleanName}` : salutation;
 }
@@ -669,10 +667,10 @@ export function HomePage({
               id="home-goal-popover"
               className="goal-popover"
               role="dialog"
-              aria-label="Mode Objectif"
+              aria-label="Mode objectif"
             >
               <div className="goal-popover__head">
-                <span className="goal-popover__title">Mode Objectif autonome</span>
+                <span className="goal-popover__title">Mode objectif</span>
                 <button
                   type="button"
                   className="goal-popover__toggle"
@@ -732,9 +730,11 @@ export function HomePage({
               <span className="model-trigger__think">{currentThinkingLabel}</span>
               <Icon name="chevron" size={13} className="model-trigger__chev" />
             </button>
-            <span className="home__workspace-hint" title={workspace || "Aucun workspace actif"}>
-              Workspace : {workspace || "aucun"}
-            </span>
+            {workspace && (
+              <span className="home__workspace-hint" title={workspace}>
+                Workspace : {workspace}
+              </span>
+            )}
 
             {modelPopoverOpen && (
               <div
@@ -835,7 +835,7 @@ export function HomePage({
               data-live={cameraLive ? "true" : "false"}
             >
               <span className="camera-preview__badge-dot" aria-hidden="true" />
-              {cameraLive ? (cameraFps ? `Live ${cameraFps}fps` : "Live") : "Connexion…"}
+              {cameraLive ? (cameraFps ? `Direct · ${cameraFps} i/s` : "Direct") : "Connexion…"}
             </span>
           </div>
           <figcaption className="sr-only">
@@ -846,7 +846,6 @@ export function HomePage({
 
       <div className="home__stage">
         <div className="sphere-stage" data-state={homeSphereState}>
-          <div className="sphere-orbit" aria-hidden="true" />
           <Suspense
             fallback={
               <div
@@ -961,10 +960,10 @@ export function HomePage({
                   onClick={() => setGoalMode(!goalMode)}
                 >
                   <span className="composer-popover__text">
-                    <span className="composer-popover__title">Mode Objectif</span>
+                    <span className="composer-popover__title">Mode objectif</span>
                     <span className="composer-popover__meta">Orchestration autonome</span>
                   </span>
-                  <span className="composer-popover__pill">{goalMode ? "Actif" : "Off"}</span>
+                  <span className="composer-popover__pill">{goalMode ? "Actif" : "Inactif"}</span>
                 </button>
 
                 <button
@@ -1031,7 +1030,7 @@ export function HomePage({
                   ? "Dites « Jarvis » pour parler, ou écrivez ici…"
                   : voiceMode === "active" && wakeWordEnabled
                     ? "À l'écoute… Dites « coupe le record » pour mettre en veille"
-                    : "Écrire à Jarvis ou / pour les commandes…"
+                    : "Écrire à Jarvis, ou / pour les commandes"
             }
             aria-label="Message pour Jarvis"
             value={input}

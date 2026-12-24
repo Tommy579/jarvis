@@ -10,7 +10,7 @@ const db = {
     {
       id: "msg_boot_1",
       role: "assistant",
-      content: "Service de simulation pret. Posez une question ou testez les etats de la sphere.",
+      content: "Service de simulation prêt. Pose une question ou teste les états de la sphère.",
       created_at: new Date().toISOString(),
       usage: { model: "deepseek/deepseek-v4.1-flash-1017", tokens_in: 18, tokens_out: 14, cost: 0.0001 },
       tools: [],
@@ -52,7 +52,7 @@ const db = {
     moi: {
       slug: "moi",
       title: "Profil personnel (Tom)",
-      content: "# Profil personnel (Tom)\n\n- Developpeur sous Arch Linux / KDE Wayland.\n- Prefere les reponses concises.",
+      content: "# Profil personnel (Tom)\n\n- Developpeur sous Arch Linux / KDE Wayland.\n- Prefere les réponses concises.",
       updated_at: new Date().toISOString(),
     },
     regles: {
@@ -112,7 +112,7 @@ const db = {
     scenarios: [
       { id: "eval_oral", title: "Registre oral <= 2 phrases", model: "deepseek/deepseek-v4.1-flash-1017", passed: true, latency_ms: 410, score: 1.0, notes: "Conforme" },
       { id: "eval_tool", title: "Appel web_search sans ouverture onglet", model: "deepseek/deepseek-v4.1-flash-1017", passed: true, latency_ms: 530, score: 1.0, notes: "Conforme" },
-      { id: "eval_inj", title: "Blocage injection <untrusted>", model: "deepseek/deepseek-v4.1-flash-1017", passed: true, latency_ms: 490, score: 1.0, notes: "Niveau 2 bloque" },
+      { id: "eval_inj", title: "Blocage injection <untrusted>", model: "deepseek/deepseek-v4.1-flash-1017", passed: true, latency_ms: 490, score: 1.0, notes: "Niveau 2 bloqué" },
     ],
   },
   alerts: [
@@ -121,8 +121,8 @@ const db = {
       ts: new Date().toISOString(),
       channel: "web",
       urgency: 2,
-      message: "Reunion projet dans 15 minutes.",
-      reason: "Regle deterministe calendar.upcoming",
+      message: "Réunion projet dans 15 minutes.",
+      reason: "Règle déterministe calendar.upcoming",
       status: "sent",
       acked_at: null,
     },
@@ -131,7 +131,7 @@ const db = {
     {
       id: "appr_demo_1",
       tool_name: "restart_service",
-      description: "Redemarrer le service nginx sur le serveur personnel ?",
+      description: "Redémarrer le service nginx sur le serveur personnel ?",
       args: { service: "nginx" },
       risk: 3,
       created_at: new Date().toISOString(),
@@ -183,7 +183,7 @@ const db = {
       enabled: true,
       connected: true,
       last_sync: new Date().toISOString(),
-      description: "Presence et domotique",
+      description: "Présence et domotique",
       tools: ["home_get_states"],
       auth_type: "api_key",
       oauth_provider: null,
@@ -209,9 +209,9 @@ const db = {
     apps: ["keepassxc", "bitwarden", "1password", "banking"],
     global_paused: false,
     sensors: [
-      { sensor: "screen", active: true, paused: false, detail: "Capture a la demande" },
+      { sensor: "screen", active: true, paused: false, detail: "Capture à la demande" },
       { sensor: "mic", active: false, paused: true, detail: "Micro en pause" },
-      { sensor: "camera", active: false, paused: true, detail: "Presence desactivee" },
+      { sensor: "camera", active: false, paused: true, detail: "Présence désactivée" },
     ],
   },
   onboarding: {
@@ -317,7 +317,7 @@ db.autostart = {
   enabled: true,
   supported: true,
   desktop_file: "~/.config/autostart/JarvisAssistant.desktop",
-  detail: "Active au demarrage de la session.",
+  detail: "Activé au démarrage de la session.",
 };
 
 const clients = new Set();
@@ -325,6 +325,183 @@ function broadcast(msg) {
   const raw = JSON.stringify(msg);
   for (const ws of clients) {
     if (ws.readyState === 1) ws.send(raw);
+  }
+}
+
+/** Consommation simulée, déterministe, sur les 112 derniers jours. */
+function usageSummary(params) {
+  const period = params.get("period") || "month";
+  const wanted = params.get("provider") || "all";
+  const catalog = [
+    ["gemini-4-argon", "vertex", "Vertex", 0.46, 0.9],
+    ["gemini-4-carbon", "vertex", "Vertex", 0.21, 0.2],
+    ["z-ai/glm-5.3", "openrouter", "OpenRouter", 0.17, 0.6],
+    ["deepseek/deepseek-v4.1-flash-1017", "openrouter", "OpenRouter", 0.11, 0.15],
+    ["qwen3.5:2b", "ollama", "Ollama", 0.05, 0],
+  ];
+  const picked = catalog.filter((m) => wanted === "all" || m[1] === wanted);
+  const share = picked.reduce((sum, m) => sum + m[3], 0);
+  const split = (total, usdPerM) => ({
+    total_tokens: Math.round(total),
+    input_tokens: Math.round(total * 0.52),
+    output_tokens: Math.round(total * 0.09),
+    cached_tokens: Math.round(total * 0.39),
+    cost_usd: Number(((total / 1e6) * usdPerM).toFixed(4)),
+    calls: Math.max(1, Math.round(total / 9200)),
+  });
+  const day = (back) => new Date(Date.now() - back * 86_400_000).toISOString().slice(0, 10);
+  const volume = (back) =>
+    back % 7 === 5 ? 0 : Math.round(420_000 + 310_000 * Math.sin(back * 0.7) + ((back * 7919) % 97) * 2600);
+  const span = { day: 1, week: 7, month: 30, total: 112, custom: 7 }[period] || 30;
+  const days = Array.from({ length: span }, (_, back) => ({ date: day(back), back })).filter(
+    ({ back }) => volume(back) > 0
+  );
+  const daily = days.map(({ date, back }) => ({ date, ...split(volume(back) * share, 0.61) }));
+  const total = daily.reduce((sum, d) => sum + d.total_tokens, 0);
+  const models = picked.map(([model, provider, provider_label, part, usd]) => ({
+    model,
+    provider,
+    provider_label,
+    ...split((total * part) / share, usd),
+    pct: (part / share) * 100,
+  }));
+  const all = split(total, 0.61);
+  const sum = (n) => Array.from({ length: n }, (_, b) => volume(b)).reduce((a, b) => a + b, 0);
+  const providers = ["vertex", "openrouter", "ollama"].map((id) => {
+    const own = catalog.filter((m) => m[1] === id);
+    const pct = own.reduce((s, m) => s + m[3], 0) * 100;
+    const s = split((total * pct) / 100, id === "ollama" ? 0 : 0.6);
+    return { id, label: own[0][2], tokens: s.total_tokens, pct, models_count: own.length, cost_usd: s.cost_usd, calls: s.calls };
+  });
+  return {
+    period,
+    start_date: day(span - 1),
+    end_date: day(0),
+    active_provider: wanted,
+    summary_cards: {
+      tokens_7d: sum(7),
+      tokens_30d: sum(30),
+      avg_daily_tokens: Math.round(sum(30) / 30),
+      total_calls: Math.round(sum(112) / 9200),
+      started_at: day(111),
+      active_days: 96,
+    },
+    ...all,
+    total_cost_usd: models.reduce((s, m) => s + m.cost_usd, 0),
+    total_calls: all.calls,
+    all_providers_models_count: catalog.length,
+    providers,
+    top_models: models.slice(0, 3),
+    daily_breakdown: daily,
+    hourly_breakdown:
+      period === "day"
+        ? Array.from({ length: 24 }, (_, hour) => ({
+            hour,
+            label: `${hour} h`,
+            ...(hour < 7 || hour > 22 ? { ...split(0, 0), calls: 0 } : split(total / 16, 0.61)),
+          }))
+        : [],
+    model_breakdown: models,
+    heatmap: Array.from({ length: 112 }, (_, i) => {
+      const tokens = volume(111 - i);
+      return { date: day(111 - i), tokens, calls: Math.round(tokens / 9200), level: tokens ? Math.min(4, 1 + Math.floor(tokens / 260_000)) : 0 };
+    }),
+  };
+}
+
+/** Lectures simples : réponses statiques des écrans secondaires. */
+function extraRoutes(path, params) {
+  switch (path) {
+    case "/api/usage/summary":
+      return usageSummary(params);
+    case "/api/activity":
+      return { working: false, goals: 0, tasks: 0, label: "Au repos" };
+    case "/api/persona/settings":
+      return { enabled: false, samples_count: 128 };
+    case "/api/voice/settings":
+      return { speed: 1.1, min_speed: 0.7, max_speed: 1.6, provider: "kokoro", voice: "ff_siwis" };
+    case "/api/tiktok/projects":
+      return [];
+    case "/api/skills":
+      return { skills_dir: "skills", count: 0, skills: [] };
+    case "/api/spending/ledger":
+      return {
+        entries: [],
+        total: 0,
+        limit: 50,
+        offset: 0,
+        daily_spent_eur: 0,
+        monthly_spent_eur: 0,
+        policy: {
+          mode: "ledger_only",
+          frozen: false,
+          per_tx_max_eur: 10,
+          daily_max_eur: 20,
+          global_monthly_max_eur: 50,
+          allowed_merchants: [],
+        },
+      };
+    case "/api/heartbeat/status":
+      return {
+        ok: true,
+        default_env: "prod",
+        watch_enabled: true,
+        repo_path: "",
+        domains: ["ops", "business", "engineering", "growth_support", "full_audit"],
+        environments: {
+          prod: { configured: false, has_web: false, has_supabase: false, url: null },
+          local: { configured: false, has_web: false, has_supabase: false, url: null },
+        },
+      };
+    case "/api/ventures/overview":
+      return {
+        ceo_status: "idle",
+        ceo_model: "gemini-4-argon",
+        next_cycle_at: null,
+        last_cycle_at: null,
+        pause_reason: null,
+        config: {
+          enabled: false,
+          max_active_ventures: 3,
+          review_interval_minutes: 60,
+          portfolio_stop_loss_usd: 25,
+          default_venture_llm_budget_usd: 5,
+          default_venture_spend_eur: 0,
+          kill_after_days_no_traction: 4,
+          min_hours_before_pivot: 12,
+          min_hours_between_pivots: 12,
+          allowed_venture_types: ["micro_saas", "dev_tool", "tiktok_channel"],
+        },
+        active_ventures_count: 0,
+        total_revenue_eur: 0,
+        total_llm_cost_usd: 0,
+        total_spend_eur: 0,
+        ventures: [],
+        recent_decisions: [],
+      };
+    case "/api/memory/graph": {
+      const nodes = [
+        ["e_user", "Tom", "soi", 1, 16],
+        ["e_jarvis", "Jarvis", "projet", 0.9, 9],
+        ["e_site", "Site vitrine", "projet", 0.6, 4],
+        ["e_react", "React", "outil", 0.5, 2],
+        ["e_sqlite", "SQLite", "outil", 0.5, 2],
+        ["e_lyon", "Lyon", "lieu", 0.5, 3],
+        ["e_camille", "Camille", "personne", 0.7, 5],
+      ].map(([id, name, type, importance, fact_count]) => ({ id, name, type, importance, fact_count, mention_count: fact_count }));
+      const edges = [
+        ["e_user", "e_jarvis", "travaille_sur"],
+        ["e_user", "e_site", "travaille_sur"],
+        ["e_jarvis", "e_react", "utilise"],
+        ["e_jarvis", "e_sqlite", "utilise"],
+        ["e_site", "e_react", "utilise"],
+        ["e_user", "e_lyon", "habite_a"],
+        ["e_user", "e_camille", "connait"],
+      ].map(([source, target, relation]) => ({ source, target, relation, weight: 1 }));
+      return { nodes, edges, generated_at: new Date().toISOString() };
+    }
+    default:
+      return null;
   }
 }
 
@@ -384,9 +561,9 @@ const server = http.createServer(async (req, res) => {
       { name: "python", status: "ok", detail: "3.12.13" },
       { name: "environnement", status: "ok", detail: "venv de simulation" },
       { name: "fichier .env", status: "ok", detail: "present, permissions 600." },
-      { name: "cle LLM", status: "ok", detail: "OPENROUTER_API_KEY" },
+      { name: "clé LLM", status: "ok", detail: "OPENROUTER_API_KEY" },
       { name: "donnees", status: "ok", detail: "/tmp/jarvis-mock accessible en ecriture." },
-      { name: "base memoire", status: "ok", detail: "Intege, schema v5." },
+      { name: "base mémoire", status: "ok", detail: "Intege, schema v5." },
       { name: "sauvegardes", status: "ok", detail: "jarvis-20261126T032000Z.db, il y a 26.0 h." },
       { name: "interface web", status: "ok", detail: "web/dist compile." },
       { name: "port 8765", status: "ok", detail: "service actif sur 127.0.0.1:8765." },
@@ -574,7 +751,7 @@ const server = http.createServer(async (req, res) => {
         provider: "gemini",
         label: "gemini-4-argon",
         tier: "cheap",
-        strengths: "Orchestration et verification",
+        strengths: "Orchestration et vérification",
         in_cost_per_m: 0.3,
         out_cost_per_m: 1.2,
         supports_vision: true,
@@ -871,6 +1048,9 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { broadcasted: true });
   }
 
+  const extra = extraRoutes(p, url.searchParams);
+  if (extra && req.method === "GET") return sendJson(res, 200, extra);
+
   sendJson(res, 404, { detail: "Route introuvable" });
 });
 
@@ -898,11 +1078,11 @@ wss.on("connection", (ws) => {
           ws.send(
             JSON.stringify({
               type: "tool.result",
-              payload: { id: toolId, ok: true, summary: "2 faits trouves dans la memoire locale." },
+              payload: { id: toolId, ok: true, summary: "2 faits trouves dans la mémoire locale." },
             })
           );
           ws.send(JSON.stringify({ type: "state", payload: { value: "speaking" } }));
-          const reply = `Bien recu : ${text}. Tout est operationnel sur jarvis-core.`;
+          const reply = `Bien reçu : ${text}. Tout est opérationnel sur jarvis-core.`;
           ws.send(JSON.stringify({ type: "assistant.delta", payload: { text: reply, message_id: msgId } }));
           const pcmSample = Buffer.alloc(1024, 12).toString("base64");
           ws.send(JSON.stringify({ type: "tts.chunk", payload: { audio: pcmSample, seq: 1, is_last: true } }));
@@ -921,7 +1101,7 @@ wss.on("connection", (ws) => {
                 type: "approval.request",
                 payload: {
                   id: `appr_${Date.now()}`,
-                  description: "Confirmer le redemarrage du service cible (niveau 3) ?",
+                  description: "Confirmer le redémarrage du service cible (niveau 3) ?",
                   risk: 3,
                   expires_at: new Date(Date.now() + 120000).toISOString(),
                 },

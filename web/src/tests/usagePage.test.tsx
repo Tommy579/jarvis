@@ -111,17 +111,17 @@ describe("UsagePage", () => {
       </QueryClientProvider>
     );
 
-    expect(await screen.findByText("VERTEX")).toBeDefined();
-    expect(screen.getByTestId("usage-total-tokens").textContent).toBe("120M");
-    expect(screen.getByText("OPENROUTER")).toBeDefined();
-    expect(screen.getByText("OLLAMA")).toBeDefined();
+    expect(await screen.findByText("Vertex")).toBeDefined();
+    expect(screen.getByTestId("usage-total-tokens").textContent).toBe("120\u00a0M");
+    expect(screen.getByText("OpenRouter")).toBeDefined();
+    expect(screen.getByText("Ollama")).toBeDefined();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Custom" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Période" }));
     expect(screen.getByText("Du")).toBeDefined();
     expect(screen.getByText("Au")).toBeDefined();
 
-    fireEvent.click(screen.getByRole("button", { name: "Model Usage" }));
-    expect(screen.getByText("Provider")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Par modèle" }));
+    expect(screen.getByText("Fournisseur")).toBeDefined();
 
     spy.mockRestore();
   });
@@ -159,19 +159,19 @@ describe("UsagePage", () => {
 
     // Une fois la requête initiale résolue, les scores apparaissent
     resolveWeek(SAMPLE_SUMMARY);
-    expect(await screen.findByText("VERTEX")).toBeDefined();
-    expect(screen.getByTestId("usage-total-tokens").textContent).toBe("120M");
+    expect(await screen.findByText("Vertex")).toBeDefined();
+    expect(screen.getByTestId("usage-total-tokens").textContent).toBe("120\u00a0M");
 
     // Le passage sur Day / Month / Total affiche immédiatement les scores préchargés sans flash à 0
     const callsBeforeSwitch = spy.mock.calls.length;
-    fireEvent.click(screen.getByRole("tab", { name: "Day" }));
-    expect(screen.getByTestId("usage-total-tokens").textContent).toBe("5M");
+    fireEvent.click(screen.getByRole("tab", { name: "Jour" }));
+    expect(screen.getByTestId("usage-total-tokens").textContent).toBe("5\u00a0M");
 
-    fireEvent.click(screen.getByRole("tab", { name: "Month" }));
-    expect(screen.getByTestId("usage-total-tokens").textContent).toBe("450M");
+    fireEvent.click(screen.getByRole("tab", { name: "Mois" }));
+    expect(screen.getByTestId("usage-total-tokens").textContent).toBe("450\u00a0M");
 
     fireEvent.click(screen.getByRole("tab", { name: "Total" }));
-    expect(screen.getByTestId("usage-total-tokens").textContent).toBe("900M");
+    expect(screen.getByTestId("usage-total-tokens").textContent).toBe("900\u00a0M");
 
     // Aucun nouvel appel réseau inutile lors du changement d'onglet
     expect(spy.mock.calls.length).toBe(callsBeforeSwitch);
@@ -179,7 +179,7 @@ describe("UsagePage", () => {
     spy.mockRestore();
   });
 
-  it("affiche une subdivision horaire sur 24h dans Usage Trend en vue Day", async () => {
+  it("affiche une subdivision horaire sur 24h dans la tendance en vue Jour", async () => {
     const hourly = Array.from({ length: 24 }, (_, h) => ({
       hour: h,
       label: `${String(h).padStart(2, "0")}h`,
@@ -211,19 +211,19 @@ describe("UsagePage", () => {
       </QueryClientProvider>
     );
 
-    expect(await screen.findByText("VERTEX")).toBeDefined();
-    fireEvent.click(screen.getByRole("tab", { name: "Day" }));
+    expect(await screen.findByText("Vertex")).toBeDefined();
+    fireEvent.click(screen.getByRole("tab", { name: "Jour" }));
 
     const barsWrap = await screen.findByTestId("usage-trend-bars");
     expect(barsWrap.className).toContain("usage-trend-bars--hourly");
     const bars = barsWrap.querySelectorAll(".usage-trend-bar");
     expect(bars.length).toBe(24);
-    expect(bars[9].getAttribute("title")).toContain("09h · 2.5M tokens ($1.50) · 4 appels");
+    expect(bars[9].getAttribute("title")).toContain("09h · 2,5\u00a0M jetons ($1.50) · 4 appels");
     expect(bars[0].getAttribute("data-empty")).toBe("true");
-    expect(screen.getByText("24h")).toBeDefined();
-    expect(screen.getByText("00h")).toBeDefined();
-    expect(screen.getByText("12h")).toBeDefined();
-    expect(screen.getByText("23h")).toBeDefined();
+    expect(screen.getByText("24 h, heure UTC")).toBeDefined();
+    expect(screen.getByText("0 h")).toBeDefined();
+    expect(screen.getByText("12 h")).toBeDefined();
+    expect(screen.getByText("23 h")).toBeDefined();
 
     spy.mockRestore();
   });

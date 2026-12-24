@@ -65,7 +65,7 @@ describe("useJarvisStore", () => {
   });
 
   it("affiche le travail en cours au lieu de « En veille » quand une tache tourne", () => {
-    const activity = { working: true, goals: 1, tasks: 0, label: "🎯 Rapport — running 42%" };
+    const activity = { working: true, goals: 1, tasks: 0, label: "Rapport — running 42%" };
     expect(spherePillLabel("idle", "off", null)).toBe("En veille");
     expect(spherePillLabel("idle", "off", activity)).toBe("Travaille");
     expect(spherePillLabel("idle", "standby", activity)).toBe("Travaille");
@@ -120,7 +120,7 @@ describe("useJarvisStore", () => {
       working: true,
       goals: 0,
       tasks: 1,
-      label: "🤖 Verifier les dependances — running etape 3/10",
+      label: "Verifier les dependances — running etape 3/10",
     });
     const state = useJarvisStore.getState();
     expect(state.activity?.working).toBe(true);

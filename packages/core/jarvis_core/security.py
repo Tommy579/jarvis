@@ -47,7 +47,7 @@ def validate_http_target_host(url: str, *, allow_private: bool = False) -> tuple
     cleaned = _CTRL_CHARS_RE.sub("", (url or "")).strip()
     parsed = urlparse(cleaned)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-        return False, "Seules les URLs http:// ou https:// valides sont autorisees."
+        return False, "Seules les URLs http:// ou https:// valides sont autorisées."
     host = parsed.hostname.strip().lower().strip(".")
     if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost"):
         return False, f"Hote local interdit ({host})."
@@ -150,7 +150,7 @@ class SecretStore:
             import logging
 
             logging.getLogger(__name__).warning(
-                "Trousseau keyring indisponible (%s) : le secret '%s' n'est conserve qu'en memoire pour ce processus.",
+                "Trousseau keyring indisponible (%s) : le secret '%s' n'est conservé qu'en mémoire pour ce processus.",
                 type(exc).__name__,
                 name,
             )
@@ -170,7 +170,7 @@ def sign_action_token(secret: str, approval_id: str, action: str, ttl: int = 900
     if clean_action not in _VALID_ACTION_DECISIONS:
         raise ValueError(f"Action invalide : {clean_action!r}.")
     if ttl <= 0:
-        raise ValueError("Le TTL du jeton d'action doit etre strictement positif.")
+        raise ValueError("Le TTL du jeton d'action doit être strictement positif.")
     expires_at = int(time.time()) + int(ttl)
     payload = f"{clean_id}:{clean_action}:{expires_at}"
     mac = hmac.new(
@@ -238,7 +238,7 @@ def sign_session_cookie(api_token: str, ttl: int = 43200) -> str:
     """Genere un cookie de session court signe par cle derivee (sans exposer JARVIS_API_TOKEN)."""
     clean_tok = (api_token or "").strip()
     if not clean_tok or ttl <= 0:
-        raise ValueError("Parametres de session invalides.")
+        raise ValueError("Paramètres de session invalides.")
     subkey = hmac.new(
         clean_tok.encode("utf-8"), b"jarvis-session-cookie-v1", hashlib.sha256
     ).digest()
